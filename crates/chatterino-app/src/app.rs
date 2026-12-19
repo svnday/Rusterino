@@ -471,11 +471,12 @@ impl ChatterinoApp {
             http.clone(),
             session.repaint.clone(),
         );
+        let perf = crate::perf::PerfLog::from_env(&session.settings);
         let mut app = Self {
             uploader,
             upload_prompt: None,
             ctx: cc.egui_ctx.clone(),
-            perf: crate::perf::PerfLog::from_env(),
+            perf,
             login: LoginDialog::default(),
             images,
             chat_view: ChatView::pausable(),
@@ -3544,6 +3545,7 @@ impl eframe::App for ChatterinoApp {
     fn on_exit(&mut self) {
         // The logs get their closing lines.
         self.session.shutdown();
+        self.perf.close();
     }
 
     fn auto_save_interval(&self) -> std::time::Duration {
@@ -3562,7 +3564,7 @@ impl ChatterinoApp {
         self.session.apply_frame_settings();
         self.perf.set_enabled(
             self.session.settings.get(&keys::PERFORMANCE_LOG),
-            chatterino_session::performance_log_path,
+            &self.session.settings,
         );
         self.check_token();
         // `Updates::checkForUpdates`: on start, when the beta setting
@@ -3593,7 +3595,7 @@ impl ChatterinoApp {
         let channels = &self.session.state.channels;
         let (egui_textures, egui_texture_bytes, font_atlas) = crate::perf::egui_textures(&self.ctx);
         crate::perf::Snapshot {
-            process: crate::perf::process_memory(),
+            windows: self.ctx.input(|i| i.raw.viewports.len()),
             egui_textures,
             egui_texture_bytes,
             font_atlas,

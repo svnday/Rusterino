@@ -779,14 +779,6 @@ pub fn logs_dir(settings: &Settings) -> Option<PathBuf> {
     }
 }
 
-/// The file the "Performance log" setting writes
-/// (`Misc/performance-log.txt` in the app-data folder).
-pub fn performance_log_path() -> Option<PathBuf> {
-    Paths::new(None)
-        .ok()
-        .map(|p| p.misc.join("performance-log.txt"))
-}
-
 /// The `/logging` settings, and the reply options the log lines depend on.
 fn log_settings(settings: &Settings) -> chatterino_core::logging::LogSettings {
     let listed: Vec<LoggedChannel> = settings.get_serde(keys::LOGGED_CHANNELS);

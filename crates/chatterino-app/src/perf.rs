@@ -1,23 +1,22 @@
 //! A performance log, for finding out what a running app spends its time,
 //! memory and network on.
 //!
-//! With the "Performance log" setting on (it writes
-//! `Misc/performance-log.txt`), or `CHATTERINO_PERF_LOG` set to a file
-//! name, a line is written to that file every few seconds: how often the window was drawn and why, how
-//! long drawing took, how many chat events arrived, and what the image
-//! store holds and downloaded. Without it nothing is counted.
+//! With the "Performance log" setting on (a new file in
+//! `Misc/performance-logs` each start), or `CHATTERINO_PERF_LOG` set to a
+//! file name, a line is written every few seconds: how often the window
+//! was drawn and why, how long drawing took, how many chat events arrived,
+//! and what the image store holds and downloaded. The file itself, its
+//! header and the time/CPU/memory columns are `chatterino_session::perf_log`.
+//! Without it nothing is counted.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Write as _;
 use std::time::{Duration, Instant};
 
+use chatterino_session::perf_log::{LogFile, PERF_LOG_ENV};
+use chatterino_settings::Settings;
 use eframe::egui;
 
 use crate::images::ImageStats;
-
-/// The file to write the log to (truncated at start).
-pub const PERF_LOG: &str = "CHATTERINO_PERF_LOG";
 
 /// How often a line is written.
 const INTERVAL: Duration = Duration::from_secs(5);
@@ -42,7 +41,7 @@ struct Counts {
 }
 
 pub struct PerfLog {
-    file: Option<File>,
+    file: Option<LogFile>,
     /// Set by [`PERF_LOG`]; the setting then changes nothing.
     from_env: bool,
     /// What the "Performance log" setting last said.
@@ -60,21 +59,14 @@ pub struct Snapshot {
     pub channels: usize,
     pub messages: usize,
     pub focused: bool,
-    /// The process's memory in bytes: what is in RAM (Task Manager's
-    /// working set) and what it has committed (private bytes on Windows,
-    /// virtual size elsewhere).
-    pub process: Option<(usize, usize)>,
+    /// Open OS windows (main, popups, settings).
+    pub windows: usize,
     /// Every texture egui holds (ours, the font atlas, icons) and their
     /// bytes.
     pub egui_textures: usize,
     pub egui_texture_bytes: usize,
     /// The font atlas, which grows with each new glyph drawn.
     pub font_atlas: [usize; 2],
-}
-
-/// [`Snapshot::process`] for this process.
-pub fn process_memory() -> Option<(usize, usize)> {
-    memory_stats::memory_stats().map(|m| (m.physical_mem, m.virtual_mem))
 }
 
 /// The egui half of a [`Snapshot`]: texture count, bytes and the atlas.
@@ -92,10 +84,11 @@ pub fn egui_textures(ctx: &egui::Context) -> (usize, usize, [usize; 2]) {
     (manager.num_allocated(), bytes, atlas)
 }
 
-/// "# Rusterino 0.1.1 (commit abc1234) built with rustc 1.x".
-fn build_line() -> String {
+/// "Rusterino 0.1.1 (commit abc1234) built with rustc 1.x", for the log's
+/// header (`chatterino_session::perf_log::set_build_line`).
+pub fn build_line() -> String {
     format!(
-        "# Rusterino {}{} (commit {}{}) built with {}",
+        "Rusterino {}{} (commit {}{}) built with {}",
         env!("CARGO_PKG_VERSION"),
         if cfg!(debug_assertions) { " DEBUG" } else { "" },
         env!("CHATTERINO_GIT_HASH"),
@@ -108,41 +101,11 @@ fn build_line() -> String {
     )
 }
 
-/// A log longer than this starts over when the app starts; a shorter one
-/// is added to, so a restart (an update, a crash, the computer rebooting)
-/// doesn't lose what came before. A line every 5 seconds is about 7 MB a
-/// day.
-const MAX_LOG_BYTES: u64 = 32 * 1024 * 1024;
-
-fn create(path: &std::path::Path) -> Option<File> {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let long = std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOG_BYTES);
-    let opened = std::fs::OpenOptions::new()
-        .create(true)
-        .append(!long)
-        .write(true)
-        .truncate(long)
-        .open(path);
-    match opened {
-        Ok(mut file) => {
-            // Which build each run is from, as the About page says it.
-            let _ = writeln!(file, "{}", build_line()).and_then(|()| file.flush());
-            Some(file)
-        }
-        Err(err) => {
-            tracing::warn!(?path, %err, "could not create the performance log");
-            None
-        }
-    }
-}
-
 impl PerfLog {
-    pub fn from_env() -> Self {
-        let file = std::env::var_os(PERF_LOG)
+    pub fn from_env(settings: &Settings) -> Self {
+        let file = std::env::var_os(PERF_LOG_ENV)
             .filter(|p| !p.is_empty())
-            .and_then(|path| create(std::path::Path::new(&path)));
+            .and_then(|_| LogFile::open("egui", true, settings));
         Self {
             from_env: file.is_some(),
             file,
@@ -154,20 +117,25 @@ impl PerfLog {
         }
     }
 
-    /// The "Performance log" setting: turning it on starts a new log at
-    /// `path`, turning it off closes it.
-    pub fn set_enabled(&mut self, on: bool, path: impl FnOnce() -> Option<std::path::PathBuf>) {
+    /// The "Performance log" setting: turning it on starts a new file,
+    /// turning it off closes it.
+    pub fn set_enabled(&mut self, on: bool, settings: &Settings) {
         if self.from_env || on == self.setting {
             return;
         }
         self.setting = on;
         self.file = if on {
-            path().and_then(|p| create(&p))
+            LogFile::open("egui", false, settings)
         } else {
             None
         };
         self.since = Instant::now();
         self.counts = Counts::default();
+    }
+
+    /// The app is closing: the file gets its end line.
+    pub fn close(&mut self) {
+        self.file = None;
     }
 
     pub fn enabled(&self) -> bool {
@@ -243,10 +211,7 @@ impl PerfLog {
         let counts = std::mem::take(&mut self.counts);
         self.since = Instant::now();
         let line = format_line(elapsed, &counts, snapshot);
-        if writeln!(file, "{line}")
-            .and_then(|()| file.flush())
-            .is_err()
-        {
+        if file.write_line(&line).is_err() {
             self.file = None;
         }
     }
@@ -275,14 +240,10 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
         })
         .collect();
     let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
-    let (ram_mb, committed_mb) = snap.process.map_or((0.0, 0.0), |(ram, c)| (mb(ram), mb(c)));
     let i = &snap.images;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
     format!(
-        "t={now} ram_mb={ram_mb:.1} committed_mb={committed_mb:.1} fps={:.1} logic_only/s={:.1} draw_ms avg={avg_ms:.2} max={:.2} events/s={:.1} \
-         focused={} channels={} messages={} images ready={} loading={} failed={} animated={} \
+        "renderer=egui fps={:.1} logic_only/s={:.1} draw_ms avg={avg_ms:.2} max={:.2} events/s={:.1} \
+         focused={} windows={} channels={} messages={} images ready={} loading={} failed={} animated={} \
          textures={} texture_mb={:.1} downloaded={} downloaded_mb={:.2} egui_textures={} egui_texture_mb={:.1} \
          font_atlas={}x{} causes=[{}] parts_ms=[{}]",
         f64::from(counts.frames) / secs,
@@ -290,6 +251,7 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
         counts.slowest.as_secs_f64() * 1000.0,
         counts.events as f64 / secs,
         snap.focused,
+        snap.windows,
         snap.channels,
         snap.messages,
         i.ready,
@@ -314,8 +276,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_setting_starts_and_stops_the_log() {
-        let path = std::env::temp_dir().join(format!("rusterino-perf-{}.txt", std::process::id()));
+    fn nothing_is_counted_while_off() {
         let mut log = PerfLog {
             file: None,
             from_env: false,
@@ -326,24 +287,10 @@ mod tests {
             part_started: None,
         };
         log.events(3);
-        assert_eq!(log.counts.events, 0, "nothing is counted while off");
-        log.set_enabled(true, || Some(path.clone()));
-        assert!(log.enabled() && path.exists());
-        let text = std::fs::read_to_string(&path).unwrap();
-        let wanted = format!("# Rusterino {} (commit ", env!("CARGO_PKG_VERSION"));
-        assert!(
-            text.replace(" DEBUG", "").starts_with(&wanted),
-            "the log begins with the build: {text}"
-        );
-        log.events(3);
-        assert_eq!(log.counts.events, 3);
-        log.set_enabled(false, || None);
-        assert!(!log.enabled());
-        // Turning it on again (or the next start) adds to the log.
-        log.set_enabled(true, || Some(path.clone()));
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text.matches("# Rusterino ").count(), 2, "{text}");
-        let _ = std::fs::remove_file(path);
+        log.logic();
+        assert_eq!(log.counts.events, 0);
+        assert_eq!(log.counts.logic, 0);
+        assert!(!log.due());
     }
 
     #[test]
@@ -369,14 +316,17 @@ mod tests {
             channels: 4,
             messages: 1000,
             focused: true,
-            process: Some((200 * 1024 * 1024, 250 * 1024 * 1024)),
+            windows: 2,
             egui_textures: 12,
             egui_texture_bytes: 5 * 1024 * 1024,
             font_atlas: [2048, 1024],
         };
         let line = format_line(Duration::from_secs(5), &counts, &snap);
-        assert!(line.contains("fps=10.0"), "{line}");
-        assert!(line.contains("ram_mb=200.0 committed_mb=250.0"), "{line}");
+        assert!(line.starts_with("renderer=egui fps=10.0"), "{line}");
+        assert!(
+            line.contains("windows=2 channels=4 messages=1000"),
+            "{line}"
+        );
         assert!(
             line.contains("egui_textures=12 egui_texture_mb=5.0 font_atlas=2048x1024"),
             "{line}"

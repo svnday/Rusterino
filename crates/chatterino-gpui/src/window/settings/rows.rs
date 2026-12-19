@@ -729,12 +729,10 @@ impl SettingsWindow {
                 }
             }
             Action::ShowPerformanceLog => {
-                // Only the egui renderer writes this log.
-                if let Some(dir) = chatterino_session::performance_log_path()
-                    .as_deref()
-                    .and_then(std::path::Path::parent)
-                {
-                    cx.open_with_system(dir);
+                // The folder with one file per start, newest last.
+                if let Some(dir) = chatterino_session::perf_log::logs_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    cx.open_with_system(&dir);
                 }
             }
             Action::ChooseCachePath => {

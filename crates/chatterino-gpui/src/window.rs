@@ -333,6 +333,7 @@ impl ChatWindow {
             .detach();
         }));
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
+        let perf = perf::PerfLog::from_env(&session.settings);
         // Background work asks to draw through `repaint`; catch up here,
         // on the UI thread.
         let wakes = cx.spawn(async move |this, cx| {
@@ -349,6 +350,7 @@ impl ChatWindow {
             this.session.save_layout();
             this.session.settings.save();
             this.session.shutdown();
+            this.perf.close();
         })
         .detach();
         let theme = Theme::default();
@@ -384,7 +386,7 @@ impl ChatWindow {
             confirm: None,
             overlays: overlay::Overlays::default(),
             split_filters: split_filters::SplitFilters::default(),
-            perf: perf::PerfLog::from_env(),
+            perf,
             tab_highlights: Default::default(),
             paint: Default::default(),
             last_read_watch: Default::default(),
