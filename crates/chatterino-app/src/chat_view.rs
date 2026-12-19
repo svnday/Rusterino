@@ -54,6 +54,20 @@ const COMPACT_EMOTES_OFFSET: f32 = 4.0;
 /// Layouts kept for messages this many entries above and below the view,
 /// so small scrolls don't lay them out again.
 const KEEP_AROUND_VIEW: usize = 20;
+/// The image size tooltips load: 2x, shown as large as the 4x one C++
+/// shows. An animated 4x image has 4 times the pixels of 2x, often 10 MB
+/// or more per hovered emote; with busy chats on Windows, committed memory
+/// jumped while hovering and stayed (Julian chose this on 2026-12-19).
+const TOOLTIP_IMAGE_SCALE: f32 = 2.0;
+
+/// A tooltip's image: the 2x one ([`TOOLTIP_IMAGE_SCALE`]) and how much
+/// to enlarge it so it is as large as the largest image of `set`.
+fn tooltip_image(set: &ImageSet) -> Option<(String, f32)> {
+    let shown = set.best_for(TOOLTIP_IMAGE_SCALE)?;
+    let largest = set.best_for(f32::MAX).unwrap_or(shown);
+    let zoom = (shown.scale / largest.scale.max(f32::EPSILON)).max(1.0);
+    Some((shown.url.clone(), zoom))
+}
 
 enum Item {
     Text {
@@ -554,7 +568,8 @@ impl TextMeasure for FontMeasure {
 
 /// What hovering an emote or badge shows: for each entry, an image (URL)
 /// and text, like Chatterino's `TooltipWidget` entries.
-type Tooltip = Vec<(Option<String>, String)>;
+/// Each entry: an image (its URL and how much to enlarge it) over a text.
+type Tooltip = Vec<(Option<(String, f32)>, String)>;
 
 struct Layout {
     /// What it was laid out for; redone when this changes.
@@ -3497,7 +3512,7 @@ impl LayoutCtx<'_> {
         let mut size = Vec2::ZERO;
         // The emote gets a large image and its full description;
         // zero-width layers a small image and their name.
-        let large = emote.images.best_for(3.0).map(|i| i.url.clone());
+        let large = tooltip_image(&emote.images);
         let mut tooltip = vec![(large, emote.tooltip.clone())];
         if let Some((url, s)) = self.emote_image(&emote.images) {
             size = size.max(s);
@@ -3510,7 +3525,7 @@ impl LayoutCtx<'_> {
                 size = size.max(s);
                 drawn.push((url, s));
             }
-            let small = layer.images.best_for(1.0).map(|i| i.url.clone());
+            let small = layer.images.best_for(1.0).map(|i| (i.url.clone(), 1.0));
             tooltip.push((small, layer.name.clone()));
         }
         if drawn.is_empty() {
@@ -3955,7 +3970,7 @@ impl LayoutCtx<'_> {
         let (tooltip, menu) = if emote.tooltip.is_empty() {
             (Vec::new(), Vec::new())
         } else {
-            let large = emote.images.best_for(3.0).map(|i| i.url.clone());
+            let large = tooltip_image(&emote.images);
             (
                 vec![(large, emote.tooltip.clone())],
                 vec![ImageMenu::emote(None, emote)],
@@ -4011,7 +4026,7 @@ impl LayoutCtx<'_> {
             let Some((url, size)) = self.image(&image.images) else {
                 continue;
             };
-            let large = image.images.best_for(3.0).map(|i| i.url.clone());
+            let large = tooltip_image(&image.images);
             let item = Item::Image {
                 rect: Rect::NOTHING,
                 link: None,
@@ -4091,7 +4106,7 @@ impl LayoutCtx<'_> {
         let Some((url, size)) = self.image(images) else {
             return;
         };
-        let large = images.best_for(3.0).map(|i| i.url.clone());
+        let large = tooltip_image(images);
         let item = Item::Image {
             rect: Rect::NOTHING,
             link: None,
@@ -4181,7 +4196,7 @@ impl LayoutCtx<'_> {
                     } else {
                         &cheer.tier.still
                     };
-                    let large = emote.images.best_for(3.0).map(|i| i.url.clone());
+                    let large = tooltip_image(&emote.images);
                     let amount = cheer.amount.to_string();
                     // An `EmoteElement`: scaled, or text without images.
                     if !self.elements.emote_images {
@@ -4330,10 +4345,14 @@ fn show_tooltip(
 ) {
     let ppp = ctx.pixels_per_point();
     let mut entry =
-        |ui: &mut egui::Ui, images: &mut ImageStore, url: &Option<String>, text: &str| {
+        |ui: &mut egui::Ui, images: &mut ImageStore, url: &Option<(String, f32)>, text: &str| {
             ui.vertical_centered(|ui| {
-                if let Some(img) = url.as_deref().and_then(|u| images.get(u)) {
-                    let mut size = vec2(img.size[0] as f32, img.size[1] as f32) / ppp * style.scale;
+                let image = url
+                    .as_ref()
+                    .and_then(|(u, zoom)| Some((images.get(u)?, *zoom)));
+                if let Some((img, zoom)) = image {
+                    let mut size =
+                        vec2(img.size[0] as f32, img.size[1] as f32) / ppp * style.scale * zoom;
                     if let Some(fit) = style.fit {
                         size *= fit / size.x.max(size.y).max(1.0);
                     }
@@ -4401,7 +4420,8 @@ fn link_tooltip(info: &link_info::LinkInfo, options: link_info::TooltipOptions) 
     let thumbnail = info
         .thumbnail
         .clone()
-        .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails);
+        .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails)
+        .map(|url| (url, 1.0));
     vec![(thumbnail, info.tooltip.clone())]
 }
 
@@ -4681,6 +4701,17 @@ pub fn theme_color([r, g, b, a]: ThemeRgba) -> Color32 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tooltips_load_2x_shown_as_large_as_4x() {
+        let url = |s: &str| Some(s.to_owned());
+        let full = ImageSet::from_urls([url("1x"), url("2x"), url("4x")], [28.0, 28.0]);
+        assert_eq!(tooltip_image(&full), Some(("2x".to_owned(), 2.0)));
+        let small = ImageSet::from_urls([url("1x"), None, None], [28.0, 28.0]);
+        assert_eq!(tooltip_image(&small), Some(("1x".to_owned(), 1.0)));
+        let two = ImageSet::from_urls([url("1x"), url("2x"), None], [28.0, 28.0]);
+        assert_eq!(tooltip_image(&two), Some(("2x".to_owned(), 1.0)));
+    }
     use super::*;
     use chatterino_twitch::Badge;
 
