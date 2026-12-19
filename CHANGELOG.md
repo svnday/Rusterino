@@ -1,0 +1,76 @@
+# Changelog
+
+The major user-facing changes in each version of Rusterino. Full release
+notes (every merged pull request) are on the
+[Releases page](https://github.com/svnday/rusterino/releases).
+
+Versions are listed newest first. **Unreleased** changes are already in the
+beta builds (Settings > General > Beta > Receive beta updates) and will ship
+in the next stable release.
+
+## Unreleased
+
+Nothing yet.
+
+## 0.1.2
+
+- **Browser extension support**: install the Chatterino browser extension and
+  Rusterino can replace Twitch's chat on twitch.tv. A split docks over the
+  page and follows the tab you are watching. Works with Chrome, Edge,
+  Firefox and Helium (set up by the installer; not in portable copies).
+- **GPUI renderer reached close to egui**: nearly every feature and setting
+  now works in both renderers, including message look (alternate rows,
+  separators, last read line), tab highlights, emote scaling and Twitch GIFs,
+  pausing on hover, the Highlights and Hotkeys pages, a custom Windows title
+  bar, animated emotes in every window and 7TV name paints.
+- **7TV name paints** are drawn smoothly, with image paints animated and
+  soft shadows, in both renderers.
+- **Lower memory use**: images get a memory budget (32 MB) with 2x images
+  loaded only for tooltips, hidden tabs stop redrawing the window, and
+  animation frames share one texture.
+- **More settings work**: emote providers, gigantified emotes, chat settings
+  (collapse long messages, ASCII art, join/part lines), input settings (hide
+  empty input box, slow-mode timer), browser settings (private-mode links,
+  start with Windows) and "More messages below" to jump to the newest line.
+- A per-run performance log with the version and commit, and a smaller
+  duplicate-message suffix that no longer shows in chat.
+- The emote button now sits inside the input box.
+
+## 0.1.1
+
+- **Settings folder renamed** to `%APPDATA%\Rusterino`; the old
+  `Chatterino2-Rust` folder is moved over on first start.
+- **Windows custom title bar**, the "Go to message" jump on deleted and
+  pinned lines, user card moderation hotkeys and the Moderate submenu in the
+  message menu.
+- **Fixes**: the timestamps setting, scrollbar dragging no longer selects
+  text, frozen or missing 7TV emotes, dragged tabs no longer bounce between
+  wrapped rows, and the user button toggle.
+- Many chat appearance settings that were saved but never applied now work.
+- **Less CPU and memory**: animations redraw less often, an image memory
+  budget, and a performance log (Settings > Dev).
+- EventSub opens extra connections when one reaches its subscription limit.
+- Update checks run hourly for the first week after a release, then every
+  six hours.
+- A large part of the GPUI renderer was added: clickable chat, user cards,
+  login, settings pages, popup windows, split dragging, notifications and the
+  emote picker.
+
+## 0.1.0
+
+The first stable release: a Windows port of Chatterino7 in Rust.
+
+- Tabs, splits, tab groups, popup windows and an always-on-top overlay window.
+- Twitch, BTTV, FFZ and 7TV emotes and badges, 7TV name paints, personal
+  emotes, animated avatars, cheermotes and third-party badges.
+- Highlights, ignores, filters, mentions, whispers, reply threads, chat
+  commands (including moderator commands, polls and predictions), emote
+  picker and tab completion.
+- User cards, user notes, pronouns, moderation tools and AutoMod.
+- Live notifications, chatter list, followed channels, quick switcher, chat
+  logging, streamer mode, Streamlink and link previews.
+- Technorino extras: client detection, Markdown and file uploads (opt-in).
+- Much lighter than C++ Chatterino: compact message storage, only visible
+  messages laid out, old scrollback kept on disk.
+- Built-in updater with stable and beta channels, and the first (experimental)
+  GPUI renderer.

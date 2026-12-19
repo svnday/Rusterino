@@ -1,6 +1,6 @@
 [package]
 name = "chatterino-cli"
-description = "Terminal tool that prints Twitch chat, for testing the Chatterino Rust core"
+description = "Terminal tool that prints Twitch chat, for testing the Rusterino core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
