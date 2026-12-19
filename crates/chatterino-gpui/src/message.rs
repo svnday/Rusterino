@@ -60,6 +60,8 @@ pub struct Style {
     pub hide_moderated: bool,
     pub hide_moderation_actions: bool,
     pub hide_restricted: bool,
+    /// `showBlockedTermAutomodMessages` set to Never.
+    pub hide_blocked_term_automod: bool,
     pub name_right_click: NameRightClick,
     /// Replies show who they answer (not `hideReplyContext`).
     pub reply_context: bool,
@@ -90,6 +92,8 @@ pub struct Style {
     pub lowercase_links: bool,
     /// `showReplyButton`: a ↩ after each message that can be answered.
     pub reply_button: bool,
+    /// `removeSpacesBetweenEmotes`.
+    pub remove_emote_spaces: bool,
     /// `currentFontWeight`: the weight of normal chat text.
     pub font_weight: FontWeight,
     /// `boldScale`: the weight of names and other bold text.
@@ -377,6 +381,7 @@ impl Style {
             hide_moderated: false,
             hide_moderation_actions: false,
             hide_restricted: false,
+            hide_blocked_term_automod: false,
             reply_context: true,
             moderation: None,
             name_right_click: NameRightClick::default(),
@@ -388,6 +393,7 @@ impl Style {
             zoom: 1.0,
             lowercase_links: true,
             reply_button: false,
+            remove_emote_spaces: false,
             font_weight: FontWeight::NORMAL,
             bold_weight: FontWeight::SEMIBOLD,
             emote_images: true,
@@ -421,6 +427,7 @@ impl Style {
         (self.hide_moderated && msg.disabled)
             || (self.hide_moderation_actions && msg.moderation_action)
             || (self.hide_restricted && msg.traits.restricted)
+            || (self.hide_blocked_term_automod && msg.traits.automod_blocked_term)
     }
 
     fn shows_header(&self, kind: HeaderKind) -> bool {
@@ -547,6 +554,9 @@ struct Row<'a, 'b> {
     msg: Option<&'a Message>,
     /// The word being added is a gigantified emote.
     giant: bool,
+    /// The last item is an emote image (not emoji), for
+    /// `removeSpacesBetweenEmotes`.
+    after_emote: bool,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
 }
@@ -727,6 +737,11 @@ impl Row<'_, '_> {
             self.next_text = Some(emote.name.clone());
         }
         let mut holder = div().flex_none().relative().w(px(size[0])).h(px(size[1]));
+        // `removeSpacesBetweenEmotes`: hug the emote image before.
+        let emoji = emote.provider == chatterino_providers::Provider::Emoji;
+        if self.style.remove_emote_spaces && self.after_emote && !emoji {
+            holder = holder.ml(-(self.style.font_size * 0.28));
+        }
         for (loaded, s) in drawn {
             holder = holder.child(
                 div()
@@ -744,6 +759,7 @@ impl Row<'_, '_> {
             single.name = None;
         }
         self.push_tip(holder, tip, menu);
+        self.after_emote = !emoji;
     }
 
     /// Adds an image that says `tip` while the pointer rests on it; a
@@ -1078,6 +1094,7 @@ impl Row<'_, '_> {
                 .as_ref()
                 .is_some_and(|range| range.contains(&self.count));
         self.count += 1;
+        self.after_emote = false;
         let row = std::mem::replace(&mut self.row, div());
         self.row = if selected {
             row.child(
@@ -1341,6 +1358,7 @@ fn build<'a, 'b>(
         texts: texts.then(Vec::new),
         msg: Some(msg),
         giant: false,
+        after_emote: false,
         style,
         assets,
     };

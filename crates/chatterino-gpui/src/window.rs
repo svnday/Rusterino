@@ -13,6 +13,7 @@ mod go_to_message;
 mod header;
 mod hotkeys;
 mod input_extras;
+mod input_live;
 mod login;
 mod manage;
 mod menu;
@@ -244,6 +245,7 @@ pub struct ChatWindow {
     last_read_watch: message_look::LastReadWatch,
     /// "Pause while holding a key": that key alone is held.
     pause_modifier_held: bool,
+    input_live: input_live::InputLive,
     zoom: zoom::Zoom,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
@@ -371,6 +373,7 @@ impl ChatWindow {
             paint: Default::default(),
             last_read_watch: Default::default(),
             pause_modifier_held: false,
+            input_live: Default::default(),
             zoom: Default::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
@@ -477,6 +480,7 @@ impl ChatWindow {
         self.style.color_usernames = s.get(&keys::COLOR_USERNAMES);
         self.style.lowercase_links = s.get(&keys::LOWERCASE_DOMAINS);
         self.style.reply_button = s.get(&keys::SHOW_REPLY_BUTTON);
+        self.style.remove_emote_spaces = s.get(&keys::REMOVE_SPACES_BETWEEN_EMOTES);
         self.style.font_weight =
             gpui::FontWeight(s.get(&keys::CHAT_FONT_WEIGHT).clamp(100, 900) as f32);
         self.style.bold_weight = gpui::FontWeight(chatterino_settings::username_boldness(
@@ -506,6 +510,8 @@ impl ChatWindow {
             || streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_MOD_ACTIONS);
         self.style.hide_restricted =
             streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS);
+        self.style.hide_blocked_term_automod = s.get(&keys::SHOW_BLOCKED_TERM_AUTOMOD_MESSAGES)
+            == chatterino_settings::enums::ShowModerationState::Never;
         // `moderationActions`: drawn in splits in moderation mode.
         let actions = chatterino_session::moderation_actions(s);
         self.moderation_style = (!actions.is_empty()).then(|| {
@@ -544,6 +550,7 @@ impl ChatWindow {
     fn sync_views(&mut self, cx: &mut Context<Self>) {
         self.record_tab_visit();
         self.watch_last_read_tabs();
+        self.watch_input_pulses(cx);
         let shown = self.session.layout.windows.iter().filter_map(|window| {
             let tabs = &window.tabs;
             tabs.iter().find(|t| t.selected).or(tabs.first())
@@ -833,7 +840,7 @@ impl ChatWindow {
             .font_family(self.style.font.clone())
             .text_size(self.style.font_size)
             .line_height(self.style.font_size * 1.3)
-            .bg(theme_color(splits.input.background))
+            .bg(self.input_background(split.id))
             .border_t_1()
             .border_color(theme_color(splits.header.border))
             .child(

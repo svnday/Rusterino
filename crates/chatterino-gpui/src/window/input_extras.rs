@@ -86,6 +86,9 @@ impl ChatWindow {
                     .child(SharedString::from(length.to_string())),
             );
         }
+        if let Some(wait) = split_channel_name(split).and_then(|name| self.send_wait(&name, cx)) {
+            out.push(wait);
+        }
         if settings.get(&keys::SHOW_SEND_BUTTON) {
             let id = split.id;
             let splits = &self.theme.splits;
