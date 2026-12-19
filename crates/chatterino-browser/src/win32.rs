@@ -16,9 +16,9 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_HWNDNEXT, GW_HWNDPREV, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, IsIconic, IsWindow,
-    IsWindowVisible, MoveWindow, SW_HIDE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
+    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, InternalGetWindowText, IsIconic,
+    IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
 };
 
 use crate::attach::Rect;
@@ -148,25 +148,27 @@ pub fn make_not_topmost(window: isize) {
     }
 }
 
-/// Moves and resizes `window` (physical pixels).
+/// Moves and resizes `window` (physical pixels). Asynchronous: our
+/// windows belong to the UI thread, which may be waiting on the caller.
 pub fn move_window(window: isize, rect: Rect) {
     // SAFETY: plain values; fails harmlessly for a closed window.
     unsafe {
-        MoveWindow(
+        SetWindowPos(
             hwnd(window),
+            ptr::null_mut(),
             rect.left,
             rect.top,
             rect.right - rect.left,
             rect.bottom - rect.top,
-            1,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
     }
 }
 
 /// Shows (without taking the focus) or hides `window`.
 pub fn show_window(window: isize, show: bool) {
-    // SAFETY: plain values.
-    unsafe { ShowWindow(hwnd(window), if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+    // SAFETY: plain values. Asynchronous, as in `move_window`.
+    unsafe { ShowWindowAsync(hwnd(window), if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
 }
 
 /// What `EnumWindows` collects.
@@ -195,8 +197,10 @@ unsafe extern "system" fn enum_window(window: HWND, param: LPARAM) -> i32 {
             if owner != *pid {
                 return 1;
             }
+            // Not which sends our own windows a message
+            // their (maybe waiting) UI thread would have to answer.
             // SAFETY: `buf` holds 256 u16s.
-            let len = unsafe { GetWindowTextW(window, buf.as_mut_ptr(), buf.len() as i32) };
+            let len = unsafe { InternalGetWindowText(window, buf.as_mut_ptr(), buf.len() as i32) };
             if usize::try_from(len).is_ok_and(|len| buf[..len] == title[..]) {
                 search.found.push(window as isize);
                 return 0;
