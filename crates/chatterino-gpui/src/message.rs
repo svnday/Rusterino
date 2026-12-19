@@ -11,6 +11,7 @@
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
+use chatterino_core::client_detection::Client;
 use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
 use chatterino_core::theme::Theme;
 use chatterino_core::threads::Reply;
@@ -60,6 +61,8 @@ pub struct Style {
     pub hide_moderated: bool,
     pub hide_moderation_actions: bool,
     pub hide_restricted: bool,
+    /// `showBlockedTermAutomodMessages` set to Never.
+    pub hide_blocked_term_automod: bool,
     pub name_right_click: NameRightClick,
     /// Replies show who they answer (not `hideReplyContext`).
     pub reply_context: bool,
@@ -86,6 +89,28 @@ pub struct Style {
     /// The zoom (`uiScale`, Ctrl +/-): images are this much bigger; the
     /// font size already has it.
     pub zoom: f32,
+    /// `lowercaseDomains`: links show their domain in lowercase.
+    pub lowercase_links: bool,
+    /// `showReplyButton`: a ↩ after each message that can be answered.
+    pub reply_button: bool,
+    /// `removeSpacesBetweenEmotes`.
+    pub remove_emote_spaces: bool,
+    /// `showTwitchGifs` and `twitchGifScale`.
+    pub twitch_gifs: bool,
+    pub twitch_gif_scale: f32,
+    /// Drawn as a drop shadow: all text in this color, no images or
+    /// backgrounds (`QGraphicsDropShadowEffect` on overlays).
+    pub shadow: Option<Rgba>,
+    /// Technorino's client detection: webchat, Android, iOS and new
+    /// mobile colors, and the icons.
+    pub client_colors: Option<[Rgba; 4]>,
+    pub client_icons: bool,
+    /// `wrapAsciiArt`.
+    pub wrap_ascii_art: bool,
+    /// `currentFontWeight`: the weight of normal chat text.
+    pub font_weight: FontWeight,
+    /// `boldScale`: the weight of names and other bold text.
+    pub bold_weight: FontWeight,
     /// `colorUsernames` and `boldUsernames`, for @mentions.
     pub color_usernames: bool,
     pub bold_usernames: bool,
@@ -118,6 +143,8 @@ fn builtin_button(image: ActionImage<'_>) -> Option<Loaded> {
 /// What a click in a message asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatAction {
+    /// A click on a cut message opens it (`handleMouseClick`).
+    Expand(u64),
     /// `Link::Url`.
     OpenLink(String),
     /// A moderation button (`Link::UserAction`): run its command with
@@ -369,6 +396,7 @@ impl Style {
             hide_moderated: false,
             hide_moderation_actions: false,
             hide_restricted: false,
+            hide_blocked_term_automod: false,
             reply_context: true,
             moderation: None,
             name_right_click: NameRightClick::default(),
@@ -378,6 +406,17 @@ impl Style {
             fade_history: false,
             emote_scale: 1.0,
             zoom: 1.0,
+            lowercase_links: true,
+            reply_button: false,
+            remove_emote_spaces: false,
+            wrap_ascii_art: false,
+            shadow: None,
+            client_colors: None,
+            client_icons: false,
+            twitch_gifs: true,
+            twitch_gif_scale: 1.0,
+            font_weight: FontWeight::NORMAL,
+            bold_weight: FontWeight::SEMIBOLD,
             emote_images: true,
             zero_width: true,
             gigantified_scale: 4.0,
@@ -400,6 +439,11 @@ impl Style {
         }
     }
 
+    /// A text color, or the shadow's.
+    fn ink(&self, color: Rgba) -> Rgba {
+        self.shadow.unwrap_or(color)
+    }
+
     /// `TimestampElement::formatTime`.
     fn timestamp(&self, time: chrono::DateTime<chrono::Local>) -> String {
         chatterino_core::logging::format_qt_time(time, &self.timestamp_format)
@@ -409,6 +453,7 @@ impl Style {
         (self.hide_moderated && msg.disabled)
             || (self.hide_moderation_actions && msg.moderation_action)
             || (self.hide_restricted && msg.traits.restricted)
+            || (self.hide_blocked_term_automod && msg.traits.automod_blocked_term)
     }
 
     fn shows_header(&self, kind: HeaderKind) -> bool {
@@ -467,7 +512,7 @@ fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
         .max_w_full()
         .relative()
         .text_color(color)
-        .font_weight(FontWeight::BOLD);
+        .font_weight(style.bold_weight);
     // An image paint stays plain, shadows included, as in egui until
     // its image is read.
     if style.badges.paint_shadows && !highlights.is_empty() {
@@ -535,6 +580,9 @@ struct Row<'a, 'b> {
     msg: Option<&'a Message>,
     /// The word being added is a gigantified emote.
     giant: bool,
+    /// The last item is an emote image (not emoji), for
+    /// `removeSpacesBetweenEmotes`.
+    after_emote: bool,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
 }
@@ -582,10 +630,16 @@ impl Row<'_, '_> {
         if !self.style.emote_images {
             return None;
         }
-        let mut scale = self.style.emote_scale * self.style.zoom;
+        let mut scale = self.style.emote_scale;
         if self.giant {
             scale *= self.style.gigantified_scale;
         }
+        self.scaled_image(set, scale)
+    }
+
+    /// The image of `set` for `scale` (times the zoom), sized by it.
+    fn scaled_image(&mut self, set: &ImageSet, scale: f32) -> Option<(Option<Loaded>, [f32; 2])> {
+        let scale = scale * self.style.zoom;
         let images = &*self.assets.images;
         let image = set.best_usable(self.style.pixels_per_point * scale, |url| {
             images.failed(url)
@@ -600,6 +654,34 @@ impl Row<'_, '_> {
             None => set.size,
         };
         Some((loaded, [size[0] * scale, size[1] * scale]))
+    }
+
+    /// `addTwitchGif`: the GIF on a line of its own, scaled by
+    /// `twitchGifScale`, or a link to it without `showTwitchGifs`.
+    fn twitch_gif(&mut self, id: &str, original: &str, link_color: Rgba) {
+        let url = chatterino_core::words::twitch_gif_link(id);
+        if !self.style.twitch_gifs {
+            self.link(original, link_color, false, ChatAction::OpenLink(url));
+            return;
+        }
+        let set = chatterino_core::words::twitch_gif_images(id);
+        let Some((loaded, size)) = self.scaled_image(&set, self.style.twitch_gif_scale) else {
+            return;
+        };
+        self.line_break();
+        if self.texts.is_some() {
+            self.next_text = Some(original.to_owned());
+        }
+        let image = self.image_box(loaded, size);
+        let tip = tooltip(vec![(None, SharedString::from(original.to_owned()))]);
+        let image = self
+            .clickable(
+                div().flex_none().child(image),
+                ChatAction::OpenLink(url),
+                None,
+            )
+            .tooltip(tip);
+        self.push_any(image.into_any_element());
     }
 
     /// `appendTwitchBadges` and the third-party badges after them.
@@ -665,7 +747,7 @@ impl Row<'_, '_> {
             return;
         };
         let mut holder = self.image_box(loaded.clone(), size);
-        if let Some(color) = badge.background {
+        if let Some(color) = badge.background.filter(|_| self.style.shadow.is_none()) {
             holder = holder.bg(theme_color(color));
         }
         let menu = vec![ImageMenu::new(None, "badge", images, None)];
@@ -715,6 +797,11 @@ impl Row<'_, '_> {
             self.next_text = Some(emote.name.clone());
         }
         let mut holder = div().flex_none().relative().w(px(size[0])).h(px(size[1]));
+        // `removeSpacesBetweenEmotes`: hug the emote image before.
+        let emoji = emote.provider == chatterino_providers::Provider::Emoji;
+        if self.style.remove_emote_spaces && self.after_emote && !emoji {
+            holder = holder.ml(-(self.style.font_size * 0.28));
+        }
         for (loaded, s) in drawn {
             holder = holder.child(
                 div()
@@ -732,6 +819,7 @@ impl Row<'_, '_> {
             single.name = None;
         }
         self.push_tip(holder, tip, menu);
+        self.after_emote = !emoji;
     }
 
     /// Adds an image that says `tip` while the pointer rests on it; a
@@ -855,7 +943,9 @@ impl Row<'_, '_> {
         bold: bool,
     ) {
         let mut word = self.word_div(text, color, bold);
-        if let Some(paint) = self.paint(login, color) {
+        if self.style.shadow.is_none()
+            && let Some(paint) = self.paint(login, color)
+        {
             word = painted_name(text, color, &paint, self.style);
         }
         let card = ChatAction::UserCard {
@@ -883,10 +973,10 @@ impl Row<'_, '_> {
             .flex_none()
             .max_w_full()
             .overflow_hidden()
-            .text_color(color)
+            .text_color(self.style.ink(color))
             .child(SharedString::from(text.to_owned()));
         if bold {
-            word = word.font_weight(FontWeight::BOLD);
+            word = word.font_weight(self.style.bold_weight);
         }
         word
     }
@@ -921,7 +1011,7 @@ impl Row<'_, '_> {
                     .justify_center()
                     .text_size(px(8.0))
                     .line_height(px(8.0))
-                    .text_color(style.system)
+                    .text_color(style.ink(style.system))
                     .child(SharedString::from(action.line1.clone()))
                     .child(SharedString::from(action.line2.clone())),
             };
@@ -988,7 +1078,7 @@ impl Row<'_, '_> {
             .overflow_hidden();
         let lead = div()
             .flex_none()
-            .text_color(style.system)
+            .text_color(style.ink(style.system))
             .child("Replying to");
         let view = reply.thread.as_ref().map(|root| ChatAction::ViewThread {
             root_id: root.clone(),
@@ -1002,8 +1092,8 @@ impl Row<'_, '_> {
             let color = reply.color.map_or(style.text, rgb);
             let word = div()
                 .flex_none()
-                .text_color(color)
-                .font_weight(FontWeight::BOLD)
+                .text_color(style.ink(color))
+                .font_weight(style.bold_weight)
                 .child(name);
             let action = ChatAction::UserCard {
                 login: reply.login.clone(),
@@ -1020,7 +1110,7 @@ impl Row<'_, '_> {
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_color(color)
+            .text_color(style.ink(color))
             .child(SharedString::from(reply.text.clone()));
         line = match view {
             Some(view) => line.child(self.clickable(text, view, None)),
@@ -1047,6 +1137,8 @@ impl Row<'_, '_> {
 
     fn image_box(&mut self, loaded: Option<Loaded>, size: [f32; 2]) -> Div {
         self.next_image += 1;
+        // A shadow copy keeps the images' room and draws only text.
+        let loaded = loaded.filter(|_| self.style.shadow.is_none());
         image_box(self.next_image, loaded, size)
     }
 
@@ -1066,6 +1158,7 @@ impl Row<'_, '_> {
                 .as_ref()
                 .is_some_and(|range| range.contains(&self.count));
         self.count += 1;
+        self.after_emote = false;
         let row = std::mem::replace(&mut self.row, div());
         self.row = if selected {
             row.child(
@@ -1115,7 +1208,12 @@ impl Row<'_, '_> {
             }
             Word::Link(_) | Word::LinkSpan { .. } => {
                 if let Some(link) = word.link(text) {
-                    let text = format!("{}{}{}", link.prefix, link.lowercase, link.suffix);
+                    let shown = if style.lowercase_links {
+                        &link.lowercase
+                    } else {
+                        &link.original
+                    };
+                    let text = format!("{}{shown}{}", link.prefix, link.suffix);
                     self.link(
                         &text,
                         link_color,
@@ -1124,11 +1222,9 @@ impl Row<'_, '_> {
                     );
                 }
             }
-            // TODO: draw the GIF (`showTwitchGifs`); its link for now.
             Word::TwitchGif { id, start, end } => {
                 let text = text.get(*start as usize..*end as usize).unwrap_or("");
-                let url = chatterino_core::words::twitch_gif_link(id);
-                self.link(text, link_color, false, ChatAction::OpenLink(url));
+                self.twitch_gif(id, text, link_color);
             }
             Word::ChannelLink { .. } => {
                 if let Some((text, name)) = word.channel_link(text) {
@@ -1261,10 +1357,27 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     }
     let mut out = build(msg, style, assets, false);
     let mut row = std::mem::replace(&mut out.row, div());
-    if msg.highlighted
+    if style.shadow.is_some() {
+        // A shadow copy is only the text.
+    } else if msg.highlighted
         && let Some(color) = msg.rare.highlight_color
     {
         row = row.bg(theme_color([color.r, color.g, color.b, color.a]));
+    } else if !msg.highlighted
+        && let Some(color) = client_color(style, msg.client)
+    {
+        // Technorino's client detection color; a highlighted message
+        // never gets it.
+        row = row.bg(color);
+    }
+    // `MessageFlag::AsciiArt`: art wraps where it does on Twitch.
+    if style.wrap_ascii_art
+        && msg.kind == MessageKind::Chat
+        && chatterino_core::ascii_art::is_ascii_art(&msg.text)
+    {
+        row = row.max_w(px(
+            chatterino_core::ascii_art::ASCII_ART_WIDTH * style.zoom + 16.0
+        ));
     }
     if let Some(on_layout) = out.assets.on_layout.cloned() {
         row = row.on_children_prepainted(move |bounds, _, _| on_layout(seq, bounds));
@@ -1279,18 +1392,79 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
             let images = std::mem::take(&mut *image_hit.borrow_mut());
             on(ChatAction::Menu { seq, link, images }, window, cx);
         });
+    // `MessageLayout::paint`: the client icon, 16 px at the right edge,
+    // left of the scrollbar padding.
+    let icon = client_icon(style, msg.client).filter(|_| style.shadow.is_none());
+    let row: AnyElement = match icon {
+        Some(icon) => div()
+            .relative()
+            .child(row)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(20.0))
+                    .flex()
+                    .items_center()
+                    .child(gpui::img(icon).size(px(16.0))),
+            )
+            .into_any_element(),
+        None => row.into_any_element(),
+    };
     // `MessageLayout::paint`: disabled messages (timed out and similar)
     // and, with `fadeMessageHistory`, ones from history are covered with
     // `messages.disabled`.
-    if msg.disabled || (msg.history && style.fade_history) {
+    if style.shadow.is_none() && (msg.disabled || (msg.history && style.fade_history)) {
         div()
             .relative()
             .child(row)
             .child(div().absolute().inset_0().bg(style.disabled))
             .into_any_element()
     } else {
-        row.into_any_element()
+        row
     }
+}
+
+/// Technorino's client detection color for a sender's client.
+fn client_color(style: &Style, client: Client) -> Option<Rgba> {
+    let [webchat, android, ios, mobile] = style.client_colors?;
+    match client {
+        Client::Webchat => Some(webchat),
+        Client::Android => Some(android),
+        Client::Ios => Some(ios),
+        Client::MobileNew => Some(mobile),
+        Client::Unknown | Client::Abnormal => None,
+    }
+}
+
+/// Technorino's client detection icon (`clientDetectionIcon`).
+fn client_icon(style: &Style, client: Client) -> Option<Arc<gpui::Image>> {
+    fn png(bytes: &'static [u8]) -> Arc<gpui::Image> {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            bytes.to_vec(),
+        ))
+    }
+    static WEBCHAT: LazyLock<Arc<gpui::Image>> =
+        LazyLock::new(|| png(include_bytes!("../../../resources/chat/twitch.png")));
+    static ANDROID: LazyLock<Arc<gpui::Image>> =
+        LazyLock::new(|| png(include_bytes!("../../../resources/chat/android.png")));
+    static IOS: LazyLock<Arc<gpui::Image>> =
+        LazyLock::new(|| png(include_bytes!("../../../resources/chat/ios.png")));
+    static MOBILE: LazyLock<Arc<gpui::Image>> =
+        LazyLock::new(|| png(include_bytes!("../../../resources/chat/mobile.png")));
+    if !style.client_icons {
+        return None;
+    }
+    let icon = match client {
+        Client::Webchat => &WEBCHAT,
+        Client::Android => &ANDROID,
+        Client::Ios => &IOS,
+        Client::MobileNew => &MOBILE,
+        Client::Unknown | Client::Abnormal => return None,
+    };
+    Some(Arc::clone(icon))
 }
 
 /// The row's items, in order.
@@ -1312,6 +1486,7 @@ fn build<'a, 'b>(
             .px(px(8.0))
             .py(px(3.0))
             .font_family(style.font.clone())
+            .font_weight(style.font_weight)
             .text_size(style.font_size)
             .line_height(style.font_size * 1.3),
         next_image: 0,
@@ -1323,6 +1498,7 @@ fn build<'a, 'b>(
         texts: texts.then(Vec::new),
         msg: Some(msg),
         giant: false,
+        after_emote: false,
         style,
         assets,
     };
@@ -1418,6 +1594,24 @@ fn build<'a, 'b>(
                 style.text
             };
             out.words(msg, color, style.link);
+            // The reply button, not on whispers, announcements or subs.
+            if style.reply_button
+                && out.assets.can_reply
+                && msg.rare.whisper_to.is_none()
+                && !msg.traits.announcement
+                && !msg.traits.subscription
+                && let Some(id) = &msg.id
+            {
+                let action = match msg.reply.as_ref().and_then(|r| r.thread.clone()) {
+                    Some(root) => ChatAction::ViewThread {
+                        root_id: root.to_string(),
+                    },
+                    None => ChatAction::Reply {
+                        message_id: id.to_string(),
+                    },
+                };
+                out.link("\u{21a9}", style.system, false, action);
+            }
         }
     }
     out

@@ -285,6 +285,7 @@ impl ChatWindow {
         let my_login = my_login.as_deref();
         let settings = &self.session.settings;
         let hide_similar = settings.get(&keys::HIDE_SIMILAR);
+        let usercard_limit = settings.get(&keys::SCROLLBACK_USERCARD_LIMIT).max(1) as usize;
         let hide_avatar =
             streamer_mode::hides(settings, &keys::STREAMER_MODE_HIDE_USERCARD_AVATARS);
         let hide_notes = streamer_mode::hides(settings, &keys::STREAMER_MODE_HIDE_USER_NOTES);
@@ -303,7 +304,9 @@ impl ChatWindow {
         };
         let source = self.session.state.channel(&card.info.channel);
         let has_mod_rights = card.info.is_broadcaster(my_login) || source.is_some_and(|c| c.is_mod);
-        let messages = card.info.messages(source, hide_similar);
+        let mut messages = card.info.messages(source, hide_similar);
+        // `scrollbackUsercardLimit`: the newest ones stay.
+        messages.drain(..messages.len().saturating_sub(usercard_limit));
         // By number: a message read back from disk is another `Arc`.
         let appended = card.shown.len() <= messages.len()
             && card

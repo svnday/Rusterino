@@ -300,6 +300,7 @@ impl ChatWindow {
                 self.open_user_card(split, &login, &channel, cx);
             }
             ChatAction::ViewThread { root_id } => self.open_reply_thread(split, &root_id, cx),
+            ChatAction::Expand(seq) => self.expand_message(split, seq, cx),
             ChatAction::Menu { seq, link, images } => {
                 let shift = window.modifiers().shift;
                 let mut items = image_items(&images);

@@ -138,6 +138,10 @@ pub struct ChatInput {
     /// Enter emits [`InputEvent::Accept`] and leaves the text alone:
     /// set while the owner shows a list Enter picks from.
     pub enter_accepts: bool,
+    /// `messageOverflow`: text past this many characters is drawn in
+    /// the color (Highlight), or can't be typed (Prevent).
+    pub limit: Option<(usize, Rgba)>,
+    pub prevent_overflow: bool,
     /// The text was replaced from outside: input methods need the new
     /// cursor position at the next draw.
     moved: bool,
@@ -162,6 +166,8 @@ impl ChatInput {
             masked: false,
             line: None,
             enter_accepts: false,
+            limit: None,
+            prevent_overflow: false,
             moved: false,
             bounds: None,
             line_height: px(0.0),
@@ -239,6 +245,16 @@ impl ChatInput {
         edit: impl FnOnce(&mut Editor),
     ) {
         edit(&mut self.editor);
+        // `shouldPreventInput`: text past the limit is cut off and the
+        // cursor moves to the end.
+        if let Some((max, _)) = self.limit
+            && self.prevent_overflow
+            && self.editor.marked().is_none()
+            && self.editor.text().chars().count() > max
+        {
+            let text: String = self.editor.text().chars().take(max).collect();
+            self.editor.set(&text, max);
+        }
         self.changed(window, cx);
         cx.emit(InputEvent::Edited);
     }
@@ -642,26 +658,43 @@ impl Element for Line {
             .editor
             .marked()
             .map(|range| input.text_to_display(range.start)..input.text_to_display(range.end));
-        let runs: Vec<TextRun> = match marked {
-            Some(marked) => [
-                (0..marked.start, false),
-                (marked.clone(), true),
-                (marked.end..text.len(), false),
-            ]
-            .into_iter()
-            .filter(|(range, _)| !range.is_empty())
-            .map(|(range, underlined)| TextRun {
-                len: range.len(),
-                underline: underlined.then(|| UnderlineStyle {
-                    color: Some(run.color),
-                    thickness: px(1.0),
-                    wavy: false,
-                }),
-                ..run.clone()
+        // Past `limit` the text has the overflow color.
+        let overflow = input
+            .limit
+            .filter(|_| !input.prevent_overflow && !input.masked)
+            .and_then(|(max, color)| {
+                let at = text.char_indices().nth(max)?.0;
+                Some((at, color))
+            });
+        let mut cuts = vec![0, text.len()];
+        cuts.extend(marked.iter().flat_map(|m| [m.start, m.end]));
+        cuts.extend(overflow.map(|(at, _)| at));
+        cuts.sort_unstable();
+        cuts.dedup();
+        let runs: Vec<TextRun> = cuts
+            .windows(2)
+            .filter(|w| w[0] < w[1])
+            .map(|w| {
+                let underlined = marked
+                    .as_ref()
+                    .is_some_and(|m| m.start <= w[0] && w[1] <= m.end);
+                let color = match overflow {
+                    Some((at, color)) if w[0] >= at => color.into(),
+                    _ => run.color,
+                };
+                TextRun {
+                    len: w[1] - w[0],
+                    color,
+                    underline: underlined.then(|| UnderlineStyle {
+                        color: Some(color),
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                    ..run.clone()
+                }
             })
-            .collect(),
-            None => vec![run],
-        };
+            .collect();
+        let runs = if runs.is_empty() { vec![run] } else { runs };
         let font_size = style.font_size.to_pixels(window.rem_size());
         // The text has no line breaks, so it is one wrapped line.
         window
