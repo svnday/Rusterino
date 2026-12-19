@@ -51,6 +51,8 @@ enum Item {
         id: String,
     },
     ViewThread(String),
+    /// "Hide alerts from …" or "Hide all …" on an activity feed line.
+    HideActivity(chatterino_session::activity::Hide),
     /// Opens these entries in the menu's place (a submenu).
     Submenu(Vec<(SharedString, Item, bool)>),
     /// A moderation action ("Moderate") or a custom command ("Execute
@@ -395,13 +397,19 @@ impl ChatWindow {
                 items.push(("Moderate ›".into(), Item::Submenu(moderate), true));
             }
             let go_to = channel_name == chatterino_core::MENTIONS_CHANNEL
-                || channel_name == chatterino_core::AUTOMOD_CHANNEL;
+                || channel_name == chatterino_core::AUTOMOD_CHANNEL
+                || channel_name == chatterino_core::ACTIVITY_CHANNEL;
             if go_to && let Some(id) = msg.id.as_ref().map(ToString::to_string) {
                 let item = Item::GoToMessage {
                     channel: source.to_owned(),
                     id,
                 };
                 items.push(("Go to message".into(), item, true));
+            }
+            if let Some(channel) = self.session.state.channel(&channel_name) {
+                for (label, hide) in chatterino_session::activity::menu_entries(channel, seq, msg) {
+                    items.push((label.into(), Item::HideActivity(hide), true));
+                }
             }
         }
         // addTwitchLinkContextMenuItems
@@ -631,6 +639,9 @@ impl ChatWindow {
                                     if let Some(split) = split {
                                         this.run_menu_command(split, run, cx);
                                     }
+                                }
+                                Item::HideActivity(hide) => {
+                                    hide.apply(&mut this.session.settings);
                                 }
                                 Item::Submenu(entries) => {
                                     // The menu shows the submenu in its place.

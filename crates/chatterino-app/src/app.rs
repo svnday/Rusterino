@@ -1539,7 +1539,7 @@ impl ChatterinoApp {
                 .filter(|w| w.main)
                 .flat_map(|w| &w.tabs)
                 .flat_map(|t| t.splits.splits())
-                .filter(|s| s.kind != "automod")
+                .filter(|s| s.kind != "automod" && s.kind != "activity")
                 .map(|s| s.id)
                 .collect(),
         };
@@ -2124,6 +2124,7 @@ impl ChatterinoApp {
                 self.focused = Some(id);
                 self.sync_channels();
             }
+            ChatAction::HideActivity(hide) => hide.apply(&mut self.session.settings),
             // TwitchAccount::autoModAllow / autoModDeny
             ChatAction::AutoMod { allow, id, channel } => {
                 let Some(user_id) = self.session.account.as_ref().map(|a| a.user_id.clone()) else {
@@ -3813,6 +3814,7 @@ fn split_channel_name(split: &Split) -> Option<String> {
         "mentions" => Some(MENTIONS_CHANNEL.to_owned()),
         "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
         "live" => Some(LIVE_CHANNEL.to_owned()),
+        "activity" => Some(chatterino_core::ACTIVITY_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
         _ => split.twitch_channel().map(Channel::normalize_name),
     }

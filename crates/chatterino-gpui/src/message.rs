@@ -823,10 +823,15 @@ impl Row<'_, '_> {
                 self.external_badge(b);
                 continue;
             }
-            // A multi-channel split's messages use their own channel's
-            // badges.
+            // A multi-channel split's or a special channel's (mentions,
+            // activity) messages use their own channel's badges.
             let channel = match msg.channel.trim_start_matches('#') {
-                from if self.assets.channel.starts_with("/multi:") && !from.is_empty() => from,
+                from if self.assets.channel.starts_with('/')
+                    && !from.is_empty()
+                    && !from.starts_with('/') =>
+                {
+                    from
+                }
                 _ => self.assets.channel,
             };
             let Some(image) = self.assets.badges.get(channel, &badge.name, &badge.version) else {
@@ -1470,6 +1475,14 @@ pub fn row_texts(msg: &Message, style: &Style, assets: &mut Assets<'_>) -> Vec<O
 }
 
 /// A message as one row that wraps at the width it is given.
+/// `MessageElementFlag::ChannelName` in `ChannelView::getFlags`: the
+/// special channels that gather messages from other channels.
+fn shows_channel_name(split_channel: &str) -> bool {
+    split_channel == chatterino_core::MENTIONS_CHANNEL
+        || split_channel == chatterino_core::AUTOMOD_CHANNEL
+        || split_channel == chatterino_core::ACTIVITY_CHANNEL
+}
+
 pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'_>) -> AnyElement {
     // Every element skipped: the message takes no space.
     if style.hides(msg) {
@@ -1622,6 +1635,14 @@ fn build<'a, 'b>(
         style,
         assets,
     };
+    // `MessageBuilder::appendChannelName`: `#channel` in the splits
+    // several channels meet in.
+    if shows_channel_name(out.assets.channel)
+        && !msg.channel.is_empty()
+        && !msg.channel.starts_with('/')
+    {
+        out.text(&format!("#{}", msg.channel), style.system);
+    }
     // The sub, announcement or watch streak header and its line break.
     if let Some(header) = &msg.rare.header
         && style.shows_header(header.kind)
