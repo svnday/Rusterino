@@ -11,6 +11,7 @@
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
+use chatterino_core::client_detection::Client;
 use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
 use chatterino_core::theme::Theme;
 use chatterino_core::threads::Reply;
@@ -97,6 +98,10 @@ pub struct Style {
     /// `showTwitchGifs` and `twitchGifScale`.
     pub twitch_gifs: bool,
     pub twitch_gif_scale: f32,
+    /// Technorino's client detection: webchat, Android, iOS and new
+    /// mobile colors, and the icons.
+    pub client_colors: Option<[Rgba; 4]>,
+    pub client_icons: bool,
     /// `wrapAsciiArt`.
     pub wrap_ascii_art: bool,
     /// `currentFontWeight`: the weight of normal chat text.
@@ -402,6 +407,8 @@ impl Style {
             reply_button: false,
             remove_emote_spaces: false,
             wrap_ascii_art: false,
+            client_colors: None,
+            client_icons: false,
             twitch_gifs: true,
             twitch_gif_scale: 1.0,
             font_weight: FontWeight::NORMAL,
@@ -1341,6 +1348,12 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
         && let Some(color) = msg.rare.highlight_color
     {
         row = row.bg(theme_color([color.r, color.g, color.b, color.a]));
+    } else if !msg.highlighted
+        && let Some(color) = client_color(style, msg.client)
+    {
+        // Technorino's client detection color; a highlighted message
+        // never gets it.
+        row = row.bg(color);
     }
     // `MessageFlag::AsciiArt`: art wraps where it does on Twitch.
     if style.wrap_ascii_art
@@ -1364,6 +1377,25 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
             let images = std::mem::take(&mut *image_hit.borrow_mut());
             on(ChatAction::Menu { seq, link, images }, window, cx);
         });
+    // `MessageLayout::paint`: the client icon, 16 px at the right edge,
+    // left of the scrollbar padding.
+    let row: AnyElement = match client_icon(style, msg.client) {
+        Some(icon) => div()
+            .relative()
+            .child(row)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(20.0))
+                    .flex()
+                    .items_center()
+                    .child(gpui::img(icon).size(px(16.0))),
+            )
+            .into_any_element(),
+        None => row.into_any_element(),
+    };
     // `MessageLayout::paint`: disabled messages (timed out and similar)
     // and, with `fadeMessageHistory`, ones from history are covered with
     // `messages.disabled`.
@@ -1374,8 +1406,49 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
             .child(div().absolute().inset_0().bg(style.disabled))
             .into_any_element()
     } else {
-        row.into_any_element()
+        row
     }
+}
+
+/// Technorino's client detection color for a sender's client.
+fn client_color(style: &Style, client: Client) -> Option<Rgba> {
+    let [webchat, android, ios, mobile] = style.client_colors?;
+    match client {
+        Client::Webchat => Some(webchat),
+        Client::Android => Some(android),
+        Client::Ios => Some(ios),
+        Client::MobileNew => Some(mobile),
+        Client::Unknown | Client::Abnormal => None,
+    }
+}
+
+/// Technorino's client detection icon (`clientDetectionIcon`).
+fn client_icon(style: &Style, client: Client) -> Option<Arc<gpui::Image>> {
+    fn png(bytes: &'static [u8]) -> Arc<gpui::Image> {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            bytes.to_vec(),
+        ))
+    }
+    static WEBCHAT: LazyLock<Arc<gpui::Image>> =
+        LazyLock::new(|| png(include_bytes!("../../../resources/chat/twitch.png")));
+    static ANDROID: LazyLock<Arc<gpui::Image>> =
+        LazyLock::new(|| png(include_bytes!("../../../resources/chat/android.png")));
+    static IOS: LazyLock<Arc<gpui::Image>> =
+        LazyLock::new(|| png(include_bytes!("../../../resources/chat/ios.png")));
+    static MOBILE: LazyLock<Arc<gpui::Image>> =
+        LazyLock::new(|| png(include_bytes!("../../../resources/chat/mobile.png")));
+    if !style.client_icons {
+        return None;
+    }
+    let icon = match client {
+        Client::Webchat => &WEBCHAT,
+        Client::Android => &ANDROID,
+        Client::Ios => &IOS,
+        Client::MobileNew => &MOBILE,
+        Client::Unknown | Client::Abnormal => return None,
+    };
+    Some(Arc::clone(icon))
 }
 
 /// The row's items, in order.

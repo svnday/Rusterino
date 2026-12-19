@@ -492,6 +492,20 @@ impl ChatWindow {
         self.style.reply_button = s.get(&keys::SHOW_REPLY_BUTTON);
         self.style.remove_emote_spaces = s.get(&keys::REMOVE_SPACES_BETWEEN_EMOTES);
         self.style.wrap_ascii_art = s.get(&keys::WRAP_ASCII_ART);
+        let clients = s.get(&keys::CLIENT_DETECTION);
+        let color = |key: &chatterino_settings::Setting<String>| {
+            chatterino_core::theme::parse_color(&s.get(key)).map_or(gpui::rgba(0), theme_color)
+        };
+        self.style.client_colors =
+            (clients && s.get(&keys::CLIENT_DETECTION_HIGHLIGHTS)).then(|| {
+                [
+                    color(&keys::WEBCHAT_COLOR),
+                    color(&keys::ANDROID_COLOR),
+                    color(&keys::IOS_COLOR),
+                    color(&keys::MOBILE_NEW_COLOR),
+                ]
+            });
+        self.style.client_icons = clients && s.get(&keys::CLIENT_DETECTION_ICON);
         self.style.twitch_gifs = s.get(&keys::SHOW_TWITCH_GIFS);
         self.style.twitch_gif_scale = s.get(&keys::TWITCH_GIF_SCALE);
         self.style.font_weight =
