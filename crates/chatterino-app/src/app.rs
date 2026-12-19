@@ -2,6 +2,7 @@ mod commands;
 mod notebook;
 mod overlay;
 mod pinned_banner;
+mod poll_banner;
 mod room_modes;
 mod split_menu;
 mod title_bar;
@@ -335,6 +336,8 @@ pub struct ChatterinoApp {
     room_mode_prompt: Option<room_modes::RoomModePrompt>,
     /// Each split's `PinnedMessageWidget`.
     pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
+    /// Each split's hidden poll and prediction banners, by their key.
+    dismissed_polls: HashMap<SplitId, HashSet<String>>,
     dragging: Option<ResizeHandle>,
     split_drag: Option<SplitDrag>,
     /// The settings generation highlights and ignores were last built
@@ -490,6 +493,7 @@ impl ChatterinoApp {
             channel_dialog: None,
             room_mode_prompt: None,
             pinned_banners: HashMap::new(),
+            dismissed_polls: HashMap::new(),
             dragging: None,
             split_drag: None,
             applied_settings_generation: None,
@@ -1285,6 +1289,7 @@ impl ChatterinoApp {
             .collect();
         self.inputs.retain(|id, _| live.contains(id));
         self.pinned_banners.retain(|id, _| live.contains(id));
+        self.dismissed_polls.retain(|id, _| live.contains(id));
         self.chat_view.retain(&live);
     }
 
@@ -2970,7 +2975,10 @@ impl ChatterinoApp {
                 egui::pos2(rect.min.x, body_top),
                 egui::pos2(rect.max.x, rect.max.y - input_height),
             );
-            body_top + self.pinned_banner_ui(ui, id, &name, area)
+            let pinned = self.pinned_banner_ui(ui, id, &name, area);
+            let area =
+                egui::Rect::from_min_max(egui::pos2(area.min.x, area.min.y + pinned), area.max);
+            body_top + pinned + self.poll_banners_ui(ui, id, &name, area)
         } else {
             body_top
         };

@@ -1307,6 +1307,10 @@ pub fn layout() -> Vec<Item> {
         Widget::checkbox("Always show pinned channel message", &keys::ALWAYS_SHOW_PINNED_MESSAGE)
             .tooltip("When enabled, pinned messages will stay visible instead of automatically hiding after a few seconds."),
     );
+    l.add(
+        Widget::checkbox("Show poll and prediction banners", &keys::SHOW_POLL_BANNERS)
+            .tooltip("Show the channel's live poll or prediction above chat, with an \"Open on Twitch\" button to vote or predict."),
+    );
     l.add(Widget::checkbox(
         "Display 7TV Paints",
         &keys::DISPLAY_SEVEN_TV_PAINTS,

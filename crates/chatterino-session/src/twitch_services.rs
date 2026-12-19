@@ -293,6 +293,9 @@ pub struct TwitchServices {
     moderation: ModerationOptions,
     /// `TwitchChannel::pinnedMessage_` by channel name.
     pinned: HashMap<String, PinnedChatMessage>,
+    /// The current poll and prediction by channel name.
+    polls: HashMap<String, crate::polls::Poll>,
+    predictions: HashMap<String, crate::polls::Prediction>,
     /// `pinnedMessageRequestId_` by channel name.
     pinned_requests: HashMap<String, u64>,
     next_pinned_request: u64,
@@ -374,6 +377,8 @@ impl TwitchServices {
             moderation: ModerationOptions::default(),
             pinned: HashMap::new(),
             pinned_requests: HashMap::new(),
+            polls: HashMap::new(),
+            predictions: HashMap::new(),
             next_pinned_request: 0,
             pinned_checked: HashSet::new(),
             pinned_mods: HashSet::new(),
@@ -452,6 +457,28 @@ impl TwitchServices {
     /// `TwitchChannel::getPinnedMessage`.
     pub fn pinned(&self, channel: &str) -> Option<&PinnedChatMessage> {
         self.pinned.get(channel)
+    }
+
+    /// The channel's current poll.
+    pub fn current_poll(&self, channel: &str) -> Option<&crate::polls::Poll> {
+        self.polls.get(channel)
+    }
+
+    /// The channel's current prediction.
+    pub fn prediction(&self, channel: &str) -> Option<&crate::polls::Prediction> {
+        self.predictions.get(channel)
+    }
+
+    /// Forgets a poll or prediction that ended [`crate::polls::LINGER`] ago.
+    pub fn expire_polls(&mut self, channel: &str, now: Instant) {
+        let gone =
+            |ended: Option<Instant>| ended.is_some_and(|at| now >= at + crate::polls::LINGER);
+        if self.polls.get(channel).is_some_and(|p| gone(p.ended)) {
+            self.polls.remove(channel);
+        }
+        if self.predictions.get(channel).is_some_and(|p| gone(p.ended)) {
+            self.predictions.remove(channel);
+        }
     }
 
     /// `clearPinnedMessage`: the pin ran out.
@@ -581,6 +608,8 @@ impl TwitchServices {
         self.pinned_mods
             .retain(|c| state.channel(c).is_some_and(|c| c.is_mod));
         self.pinned.retain(|c, _| state.channel(c).is_some());
+        self.polls.retain(|c, _| state.channel(c).is_some());
+        self.predictions.retain(|c, _| state.channel(c).is_some());
         self.pinned_requests
             .retain(|c, _| state.channel(c).is_some());
         if self.user_id.is_empty() || !self.helix.has_credentials() {
@@ -887,6 +916,8 @@ impl TwitchServices {
         // TwitchChannel::refreshPubSub
         self.pubsub.listen_to_channel_point_rewards(room_id);
         self.pubsub.listen_to_pinned_chat_updates(room_id);
+        self.pubsub.listen_to_polls(room_id);
+        self.pubsub.listen_to_predictions(room_id);
         if let Some(bttv) = &self.bttv {
             bttv.join_channel(room_id, &self.user_id);
         }
@@ -1503,6 +1534,54 @@ impl TwitchServices {
                 );
                 state.add_channel_point_reward(channel_id, reward);
             }
+            Update::PubSub(twitch_pubsub::Event::Poll {
+                channel_id,
+                kind,
+                data,
+            }) => {
+                let Some(channel) = channel_by_room(state, &channel_id) else {
+                    return;
+                };
+                let change = crate::polls::parse_poll(
+                    &kind,
+                    &data,
+                    self.polls.get(&channel),
+                    Instant::now(),
+                );
+                match change {
+                    crate::polls::Change::Set(poll) => {
+                        self.polls.insert(channel, poll);
+                    }
+                    crate::polls::Change::Remove => {
+                        self.polls.remove(&channel);
+                    }
+                    crate::polls::Change::Ignore => {}
+                }
+            }
+            Update::PubSub(twitch_pubsub::Event::Prediction {
+                channel_id,
+                kind,
+                data,
+            }) => {
+                let Some(channel) = channel_by_room(state, &channel_id) else {
+                    return;
+                };
+                let change = crate::polls::parse_prediction(
+                    &kind,
+                    &data,
+                    self.predictions.get(&channel),
+                    Instant::now(),
+                );
+                match change {
+                    crate::polls::Change::Set(p) => {
+                        self.predictions.insert(channel, p);
+                    }
+                    crate::polls::Change::Remove => {
+                        self.predictions.remove(&channel);
+                    }
+                    crate::polls::Change::Ignore => {}
+                }
+            }
             Update::PubSub(
                 event @ (twitch_pubsub::Event::Pinned { .. }
                 | twitch_pubsub::Event::Unpinned { .. }),
@@ -1920,6 +1999,15 @@ fn liveupdates_url(url: &str) -> String {
             .replacen("http://", "ws://", 1)
             .replacen("https://", "wss://", 1)
     }
+}
+
+/// The name of the open channel with this room ID.
+fn channel_by_room(state: &ChatState, room_id: &str) -> Option<String> {
+    state
+        .channels
+        .iter()
+        .find(|c| c.room_state.room_id.as_deref() == Some(room_id))
+        .map(|c| c.name.clone())
 }
 
 /// Forwards a live updates channel to the UI thread.
