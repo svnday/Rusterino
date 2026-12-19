@@ -379,11 +379,16 @@ impl Session {
         {
             chatterino_core::emoji::set_style(style);
         }
-        self.state
-            .set_highlight_settings(HighlightSettings::from_values(
-                s.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
-                s.get_raw(HighlightSettings::BLACKLIST_PATH),
-            ));
+        let mut highlights = HighlightSettings::from_values(
+            s.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
+            s.get_raw(HighlightSettings::BLACKLIST_PATH),
+        );
+        // "Block domain highlights" (Moltorino).
+        let domain = s.get(&keys::YOUR_DOMAIN);
+        if s.get(&keys::BLOCK_DOMAIN_HIGHLIGHTS) && !domain.trim().is_empty() {
+            highlights.block_domain = Some(domain);
+        }
+        self.state.set_highlight_settings(highlights);
         let old = self.state.ignores();
         self.state.set_ignores(IgnoreSettings {
             phrases: s.get_serde(keys::IGNORED_MESSAGES),
@@ -413,6 +418,14 @@ impl Session {
         }
     }
 
+    /// Whether chat views hide connection lines right now.
+    pub fn connection_hiding(&self) -> chatterino_core::connection_messages::ConnectionHiding {
+        self.state.connections.hiding(
+            self.settings.get(&keys::HIDE_CONNECTION_MESSAGES_AFTER),
+            chrono::Local::now(),
+        )
+    }
+
     /// The options the chat state reads from the settings every frame.
     pub fn apply_frame_settings(&mut self) {
         let s = &self.settings;
@@ -427,6 +440,13 @@ impl Session {
             joins: s.get(&keys::SHOW_JOINS),
             parts: s.get(&keys::SHOW_PARTS),
         };
+        // "Hide connection messages": wake up when the next line is due.
+        if let Some(next) = self.state.connections.update(
+            s.get(&keys::HIDE_CONNECTION_MESSAGES_AFTER),
+            chrono::Local::now(),
+        ) {
+            self.repaint.request_repaint_after(next);
+        }
         chatterino_core::color::set_colorize_nicknames(s.get(&keys::COLORIZE_NICKNAMES));
         chatterino_core::live::set_show_title_in_live_message(
             s.get(&keys::SHOW_TITLE_IN_LIVE_MESSAGE),

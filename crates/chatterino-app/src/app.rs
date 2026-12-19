@@ -3034,8 +3034,10 @@ impl ChatterinoApp {
                 .live;
             // MessageLayout: `hideSimilar` skips similar messages.
             let hide_similar = self.session.settings.get(&keys::HIDE_SIMILAR);
+            let connection = self.session.connection_hiding();
             let include = |m: &chatterino_core::Message| {
                 !(hide_similar && m.similar)
+                    && !connection.hides(m)
                     && chatterino_session::split_filters::passes(
                         records,
                         &split.filters,
@@ -3052,10 +3054,12 @@ impl ChatterinoApp {
                 self.applied_settings_generation.hash(&mut h);
                 me.hash(&mut h);
                 hide_similar.hash(&mut h);
+                connection.generation_key().hash(&mut h);
                 h.finish()
             };
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
-                (!split.filters.is_empty() || hide_similar).then_some((&include, generation));
+                (!split.filters.is_empty() || hide_similar || connection.active())
+                    .then_some((&include, generation));
             self.chat_view.multi = merged.map(|m| m.indicator);
             // ChannelView::getFlags: ModeratorTools in moderation mode.
             self.chat_view.moderation_mode = split.moderation_mode;

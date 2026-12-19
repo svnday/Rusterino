@@ -15,6 +15,7 @@ pub mod color;
 pub mod command_line;
 pub mod commands;
 pub mod completion;
+pub mod connection_messages;
 pub mod emoji;
 pub mod emote_popup;
 pub mod eventsub;
@@ -1374,6 +1375,8 @@ pub struct ChatState {
     pub automod: Channel,
     /// `TwitchIrcServer::liveChannel`.
     pub live: Channel,
+    /// When connection lines arrived ("Hide connection messages").
+    pub connections: connection_messages::ConnectionTimes,
     /// Highlights waiting to play a sound or flash the window.
     pub alerts: Vec<HighlightAlert>,
     /// `TwitchIrcServer::lastUserThatWhisperedMe`, for `/r`.
@@ -1424,6 +1427,7 @@ impl Default for ChatState {
             whispers: Channel::new(WHISPERS_CHANNEL),
             automod: Channel::new(AUTOMOD_CHANNEL),
             live: Channel::new(LIVE_CHANNEL),
+            connections: Default::default(),
             alerts: Vec::new(),
             last_user_that_whispered_me: None,
             inline_whispers: true,
@@ -1621,6 +1625,7 @@ impl ChatState {
         match event {
             ClientEvent::Connected { login, .. } => {
                 self.connected = true;
+                self.connections.record();
                 self.set_login(Some(login));
                 self.status = format!("Connected as {login}");
                 // TwitchIrcServer::onReadConnected: "reconnected" replaces
@@ -1647,6 +1652,7 @@ impl ChatState {
             } => {
                 // TwitchReadConnectionPoolMulti::Connection::onDisconnected:
                 // only that connection's channels, once per outage.
+                self.connections.record();
                 for channel in self
                     .channels
                     .iter_mut()
@@ -1675,6 +1681,7 @@ impl ChatState {
             } => {
                 // TwitchIrcServer::onDisconnected, once per outage.
                 if self.connected {
+                    self.connections.record();
                     for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
                         let mut msg = Message::system("disconnected");
                         msg.disconnected_marker = true;

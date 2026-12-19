@@ -103,6 +103,9 @@ pub(super) struct NotebookView {
     show_x: bool,
     show_live: bool,
     compact: bool,
+    /// Whether the window is active: tabs of inactive windows use the
+    /// theme's "unfocused" colors.
+    focused: bool,
 }
 
 impl NotebookView {
@@ -388,6 +391,7 @@ impl ChatWindow {
             show_x,
             show_live,
             compact,
+            focused: window.is_window_active(),
         }
     }
 
@@ -403,7 +407,9 @@ impl ChatWindow {
         let mut root = div()
             .size_full()
             .relative()
-            .bg(theme_color(theme.regular.backgrounds.regular));
+            // The window's color, like egui's panel: it shows in the
+            // pixel between tabs, which tells them apart.
+            .bg(theme_color(self.theme.window.background));
         // `Notebook::wheelEvent`: the wheel over the tab rows switches
         // tabs. Behind the tabs, so they still get their clicks.
         root = root.child(
@@ -527,17 +533,31 @@ impl ChatWindow {
                 .w(thickness),
         };
         let line_hover = theme_color(colors.line.hover);
+        let hover_background = theme_color(colors.hover_background(self.theme.is_light));
+        let (background, line_color) = if view.focused {
+            (colors.backgrounds.regular, colors.line.regular)
+        } else {
+            (colors.backgrounds.unfocused, colors.line.unfocused)
+        };
+        // A group holding the selected tab still shows its other tabs'
+        // unread state in its text.
+        let text_color = theme_color(match info.highlight {
+            HighlightState::Highlighted if info.is_group => theme.highlighted.text,
+            HighlightState::NewMessage if info.is_group => theme.new_message.text,
+            _ => colors.text,
+        });
         let group_name = SharedString::from(format!("tab-{window_uid}-{i}"));
         let draw_x = view.show_x && !info.is_group;
         let divider = if view.compact { 1.5 } else { 1.0 };
         let text_offset = (4.0 / divider as f32).floor();
-        let text_color = theme_color(colors.text);
         let mut tab = place(rect)
             .id(("notebook-tab", info.uid))
             .group(group_name.clone())
-            .child(bg.bg(theme_color(colors.backgrounds.regular)))
+            .child(bg.bg(theme_color(background)).when(!info.selected, |bg| {
+                bg.group_hover(group_name.clone(), move |s| s.bg(hover_background))
+            }))
             .child(
-                line.bg(theme_color(colors.line.regular))
+                line.bg(theme_color(line_color))
                     .group_hover(group_name.clone(), move |s| s.bg(line_hover)),
             )
             .child(

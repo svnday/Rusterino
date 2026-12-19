@@ -7,6 +7,7 @@
 pub mod badges;
 pub mod bttv;
 pub mod cache;
+pub mod extra_badges;
 pub mod ffz;
 pub mod ivr;
 pub mod paints;
