@@ -140,7 +140,13 @@ impl ChatWindow {
                         }),
                     )
                     .when(!tooltip.is_empty(), |title| {
-                        title.tooltip(move |_, cx| text_tooltip(tooltip.clone(), cx))
+                        let hovered = split.clone();
+                        title
+                            .tooltip(self.header_tooltip(split, tooltip))
+                            .on_hover(cx.listener(move |this, hovered_now: &bool, _, cx| {
+                                this.header_hovered(&hovered, *hovered_now);
+                                cx.notify();
+                            }))
                     })
                     .child(
                         div()

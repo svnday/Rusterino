@@ -34,6 +34,7 @@ mod settings;
 mod split_drag;
 mod split_filters;
 mod split_menu;
+mod stream_thumbnail;
 mod streamlink;
 mod tab_highlights;
 mod tab_history;
@@ -249,6 +250,7 @@ pub struct ChatWindow {
     /// "Pause while holding a key": that key alone is held.
     pause_modifier_held: bool,
     input_live: input_live::InputLive,
+    thumbnail: stream_thumbnail::Thumbnail,
     zoom: zoom::Zoom,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
@@ -377,6 +379,7 @@ impl ChatWindow {
             last_read_watch: Default::default(),
             pause_modifier_held: false,
             input_live: Default::default(),
+            thumbnail: Default::default(),
             zoom: Default::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
@@ -423,6 +426,7 @@ impl ChatWindow {
         self.session.emotes.poll(&mut self.session.state);
         self.emote_picker_tick(cx);
         // A loaded image can be another size than the space kept for it.
+        self.poll_thumbnail();
         if self.images.poll(cx) {
             for view in self.splits.values() {
                 view.list.remeasure();

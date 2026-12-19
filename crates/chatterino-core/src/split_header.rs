@@ -137,8 +137,37 @@ pub fn header_text(channel: &Channel, settings: HeaderSettings) -> (String, Stri
     (title, tooltip)
 }
 
+/// `SplitHeader::updateChannelText`: the live preview for
+/// `thumbnailSizeStream` (1 small, 2 medium, 3 large, otherwise none). The
+/// URL changes every 5 minutes so the picture stays fresh
+/// (`THUMBNAIL_MAX_AGE_MS`).
+pub fn stream_thumbnail_url(login: &str, size: i32, now_secs: u64) -> Option<String> {
+    let dims = match size {
+        1 => "80x45",
+        2 => "160x90",
+        3 => "360x203",
+        _ => return None,
+    };
+    Some(format!(
+        "https://static-cdn.jtvnw.net/previews-ttv/live_user_{}-{dims}.jpg?t={}",
+        login.to_lowercase(),
+        now_secs / 300
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stream_thumbnails_follow_the_size_setting() {
+        assert_eq!(super::stream_thumbnail_url("Forsen", 0, 0), None);
+        assert_eq!(
+            super::stream_thumbnail_url("Forsen", 2, 600).as_deref(),
+            Some("https://static-cdn.jtvnw.net/previews-ttv/live_user_forsen-160x90.jpg?t=2")
+        );
+        assert!(super::stream_thumbnail_url("a", 3, 0).is_some_and(|u| u.contains("-360x203.jpg")));
+    }
+
     use super::*;
     use crate::live::tests::{now, stream};
 
