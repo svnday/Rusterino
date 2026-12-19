@@ -207,57 +207,11 @@ pub(crate) const MIN_WAKE: Duration = Duration::from_millis(33);
 
 /// The first frame shrunk to a small grid of average colors, to color
 /// text with an image (egui can't clip an image to glyphs).
-pub struct Samples {
-    width: usize,
-    height: usize,
-    pixels: Vec<[u8; 4]>,
-}
+pub use chatterino_providers::paints::Samples;
 
-impl Samples {
-    const WIDTH: usize = 32;
-    const HEIGHT: usize = 4;
-
-    fn of(image: &ColorImage) -> Self {
-        let [iw, ih] = image.resolution();
-        let (width, height) = (Self::WIDTH.min(iw.max(1)), Self::HEIGHT.min(ih.max(1)));
-        let mut pixels = Vec::with_capacity(width * height);
-        for gy in 0..height {
-            for gx in 0..width {
-                let (x0, x1) = (
-                    gx * iw / width,
-                    ((gx + 1) * iw / width).max(gx * iw / width + 1),
-                );
-                let (y0, y1) = (
-                    gy * ih / height,
-                    ((gy + 1) * ih / height).max(gy * ih / height + 1),
-                );
-                let mut sum = [0u64; 4];
-                let mut n = 0u64;
-                for y in y0..y1.min(ih) {
-                    for x in x0..x1.min(iw) {
-                        let [r, g, b, a] = image.pixels()[y * iw + x].to_srgba_unmultiplied();
-                        for (s, v) in sum.iter_mut().zip([r, g, b, a]) {
-                            *s += u64::from(v);
-                        }
-                        n += 1;
-                    }
-                }
-                let n = n.max(1);
-                pixels.push(sum.map(|s| (s / n) as u8));
-            }
-        }
-        Self {
-            width,
-            height,
-            pixels,
-        }
-    }
-
-    /// The color at `u`, `v` (0 to 1 across and down).
-    pub fn at(&self, u: f32, v: f32) -> [u8; 4] {
-        let index = |t: f32, n: usize| ((t.clamp(0.0, 1.0) * n as f32) as usize).min(n - 1);
-        self.pixels[index(v, self.height) * self.width + index(u, self.width)]
-    }
+fn samples_of(image: &ColorImage) -> Samples {
+    let [w, h] = image.resolution();
+    Samples::from_pixels(w, h, |i| image.pixels()[i].to_srgba_unmultiplied())
 }
 
 enum Entry {
@@ -297,7 +251,7 @@ const MAX_SHEET_SIDE: usize = 2048;
 /// Frames of an animation get a border one pixel wide that repeats their
 /// edge, so that smooth scaling never blends in the frame next door.
 fn pack(decoded: Decoded) -> Sheets {
-    let samples = decoded.frames.first().map(|(f, _)| Samples::of(f));
+    let samples = decoded.frames.first().map(|(f, _)| samples_of(f));
     let size = decoded.size;
     let [w, h] = decoded
         .frames

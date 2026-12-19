@@ -4408,19 +4408,25 @@ fn paintable_user(
 }
 
 /// Drawing 7TV name paints (`Paint::getPixmap`). egui can't fill text
-/// with a gradient brush, so each glyph's corners get the paint's color
-/// there; drop shadows are copies of the text in the shadow color.
+/// with a brush, so each glyph is cut into cells, each colored with the
+/// paint at its center, the way Qt's brush colors pixels: as small as a
+/// screen pixel for narrow stripes, bigger for smooth gradients
+/// ([`Paint::cell_size`]). Coloring only a glyph's corners smeared narrow
+/// stripes into a garbled mix. Drop shadows are copies of
+/// the text in the shadow color.
 mod paint {
     use std::sync::Arc;
 
     use chatterino_providers::paints::{Paint, PaintKind, overlay};
-    use eframe::egui::{Color32, Galley, Painter, Pos2, vec2};
+    use eframe::egui::{Color32, Galley, Painter, Pos2, epaint::Vertex, vec2};
 
     use super::BadgeOptions;
     use crate::images::ImageStore;
 
     /// How many copies around the offset stand in for a shadow's blur.
     const BLUR_STEPS: usize = 8;
+    /// The most cells per glyph side, for very large text.
+    const MAX_CELLS: usize = 48;
 
     pub(super) fn draw(
         painter: &Painter,
@@ -4459,21 +4465,103 @@ mod paint {
             }
             paint.color_at(x, y, w, h, user_rgb).unwrap_or(user_rgb)
         };
+        let cell = paint.cell_size(w, h, 1.0 / painter.pixels_per_point());
         let mut painted: Galley = (**galley).clone();
-        for row in &mut painted.rows {
-            let offset = row.pos;
-            let visuals = &mut Arc::make_mut(&mut row.row).visuals;
-            let range = visuals.glyph_vertex_range.clone();
-            for v in &mut visuals.mesh.vertices[range] {
-                let (x, y) = (v.pos.x + offset.x, v.pos.y + offset.y);
-                v.color = if x >= colon_x {
-                    text_color
-                } else {
-                    let [r, g, b] = color_at(x, y);
-                    Color32::from_rgba_unmultiplied(r, g, b, v.color.a())
+        let (mut vertices, mut indices) = (0, 0);
+        for placed in &mut painted.rows {
+            let offset = placed.pos.to_vec2();
+            let row = Arc::make_mut(&mut placed.row);
+            let old = std::mem::take(&mut row.visuals.mesh);
+            let range = row.visuals.glyph_vertex_range.clone();
+            let mesh = &mut row.visuals.mesh;
+            // Backgrounds come before the glyphs and lines after them;
+            // both are kept, the lines moved past the new glyph vertices.
+            mesh.vertices
+                .extend_from_slice(&old.vertices[..range.start]);
+            mesh.indices.extend(
+                old.indices
+                    .iter()
+                    .copied()
+                    .filter(|&i| (i as usize) < range.start),
+            );
+            for glyph in &mut row.glyphs {
+                let first = glyph.first_vertex as usize;
+                glyph.first_vertex = mesh.vertices.len() as u32;
+                if glyph.uv_rect.is_nothing() || first + 4 > range.end {
+                    continue;
+                }
+                let quad: [Vertex; 4] = std::array::from_fn(|i| old.vertices[first + i]);
+                let center = (quad[0].pos + quad[3].pos.to_vec2()) / 2.0 + offset;
+                let cells = |side: f32, cell: f32| {
+                    ((side.abs() / cell).ceil() as usize).clamp(1, MAX_CELLS)
                 };
+                // Color glyphs (emoji) keep their own colors, the colon
+                // the text color.
+                let (nx, ny) = if glyph.is_color || center.x >= colon_x {
+                    (1, 1)
+                } else {
+                    (
+                        cells(quad[3].pos.x - quad[0].pos.x, cell[0]),
+                        cells(quad[3].pos.y - quad[0].pos.y, cell[1]),
+                    )
+                };
+                // Bilinear across the quad, which italics skew.
+                let lerp = |fx: f32, fy: f32| -> Vertex {
+                    let mix = |a: Pos2, b: Pos2, t: f32| a + (b - a) * t;
+                    let top = |f: fn(&Vertex) -> Pos2| mix(f(&quad[0]), f(&quad[1]), fx);
+                    let bottom = |f: fn(&Vertex) -> Pos2| mix(f(&quad[2]), f(&quad[3]), fx);
+                    Vertex {
+                        pos: mix(top(|v| v.pos), bottom(|v| v.pos), fy),
+                        uv: mix(top(|v| v.uv), bottom(|v| v.uv), fy),
+                        color: quad[0].color,
+                    }
+                };
+                for cy in 0..ny {
+                    for cx in 0..nx {
+                        let (x0, x1) = (cx as f32 / nx as f32, (cx + 1) as f32 / nx as f32);
+                        let (y0, y1) = (cy as f32 / ny as f32, (cy + 1) as f32 / ny as f32);
+                        let mid = lerp((x0 + x1) / 2.0, (y0 + y1) / 2.0).pos + offset;
+                        let color = if glyph.is_color {
+                            quad[0].color
+                        } else if mid.x >= colon_x {
+                            text_color
+                        } else {
+                            let [r, g, b] = color_at(mid.x, mid.y);
+                            Color32::from_rgba_unmultiplied(r, g, b, quad[0].color.a())
+                        };
+                        let base = mesh.vertices.len() as u32;
+                        for (fx, fy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                            mesh.vertices.push(Vertex {
+                                color,
+                                ..lerp(fx, fy)
+                            });
+                        }
+                        mesh.indices.extend_from_slice(&[
+                            base,
+                            base + 1,
+                            base + 2,
+                            base + 2,
+                            base + 1,
+                            base + 3,
+                        ]);
+                    }
+                }
             }
+            let end = mesh.vertices.len();
+            let shift = end as i64 - range.end as i64;
+            mesh.vertices.extend_from_slice(&old.vertices[range.end..]);
+            mesh.indices.extend(
+                old.indices
+                    .iter()
+                    .filter(|&&i| (i as usize) >= range.end)
+                    .map(|&i| (i64::from(i) + shift) as u32),
+            );
+            row.visuals.glyph_vertex_range = range.start..end;
+            vertices += row.visuals.mesh.vertices.len();
+            indices += row.visuals.mesh.indices.len();
         }
+        painted.num_vertices = vertices;
+        painted.num_indices = indices;
         let painted = Arc::new(painted);
         if options.paint_shadows {
             // Each shadow is drawn under the text and the shadows before it.

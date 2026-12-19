@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use chatterino_providers::cache::DiskCache;
+use chatterino_providers::paints::Samples;
 use chatterino_session::Repaint;
 use tokio::runtime::Handle;
 
@@ -47,6 +48,8 @@ pub struct Images {
     cache: Arc<DiskCache>,
     repaint: Repaint,
     entries: HashMap<String, Entry>,
+    /// A few colors of the first frame of image paints, read once.
+    samples: HashMap<String, Option<Arc<Samples>>>,
     /// Counts calls to `poll`.
     tick: u64,
     done_tx: Sender<(String, Option<Loaded>)>,
@@ -67,6 +70,7 @@ impl Images {
             cache: Arc::new(cache),
             repaint,
             entries: HashMap::new(),
+            samples: HashMap::new(),
             tick: 0,
             done_tx,
             done_rx,
@@ -113,6 +117,30 @@ impl Images {
         }
     }
 
+    /// A few colors of the image at `url`, for a 7TV image paint (GPUI
+    /// can't clip an image to the letters of a name). `None` while it
+    /// loads or if it can't be read.
+    pub fn samples(&mut self, url: &str) -> Option<Arc<Samples>> {
+        let Lookup::Ready(loaded) = self.get(url) else {
+            return None;
+        };
+        self.samples
+            .entry(url.to_owned())
+            .or_insert_with(|| {
+                let frame = image::load_from_memory(&loaded.image.bytes)
+                    .ok()?
+                    .to_rgba8();
+                let (w, h) = frame.dimensions();
+                let raw = frame.as_raw();
+                Some(Arc::new(Samples::from_pixels(
+                    w as usize,
+                    h as usize,
+                    |i| [raw[i * 4], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]],
+                )))
+            })
+            .clone()
+    }
+
     /// Takes in finished downloads and lets go of images that haven't
     /// been drawn for a long time. `true` when any image changed.
     pub fn poll(&mut self, cx: &mut gpui::App) -> bool {
@@ -131,6 +159,8 @@ impl Images {
                 // GPUI keeps the decoded frames until told otherwise.
                 image.remove_asset(cx);
             }
+            let entries = &self.entries;
+            self.samples.retain(|url, _| entries.contains_key(url));
         }
         changed
     }
