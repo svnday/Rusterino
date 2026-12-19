@@ -11,6 +11,8 @@ use gpui::{
     prelude::*, px,
 };
 
+use chatterino_core::commands::Command;
+use chatterino_session::message_menu::ImageMenu;
 use chatterino_session::{commands, link_info, message_menu};
 
 use super::manage::PromptKind;
@@ -49,6 +51,23 @@ enum Item {
         id: String,
     },
     ViewThread(String),
+    /// Opens these entries in the menu's place (a submenu).
+    Submenu(Vec<(SharedString, Item, bool)>),
+    /// A moderation action ("Moderate") or a custom command ("Execute
+    /// command") with the message's variables, run in `channel`.
+    Run(Box<RunCommand>),
+}
+
+#[derive(Clone)]
+struct RunCommand {
+    channel: String,
+    command: Command,
+    words: Vec<String>,
+    login: String,
+    id: String,
+    text: String,
+    /// `element.copytext`.
+    element_text: String,
 }
 
 /// "Copy message" (`CopyMode::OnlyTextAndEmotes`) or, with `full`,
@@ -281,9 +300,10 @@ impl ChatWindow {
                 self.open_user_card(split, &login, &channel, cx);
             }
             ChatAction::ViewThread { root_id } => self.open_reply_thread(split, &root_id, cx),
-            ChatAction::Menu { seq, link } => {
+            ChatAction::Menu { seq, link, images } => {
                 let shift = window.modifiers().shift;
-                let items = self.message_menu_items(split, seq, link, shift, cx);
+                let mut items = image_items(&images);
+                items.extend(self.message_menu_items(split, seq, link, shift, cx));
                 if !items.is_empty() {
                     self.menu = Some(Menu {
                         split,
@@ -356,6 +376,23 @@ impl ChatWindow {
             let source = Some(msg.channel.trim_start_matches('#'))
                 .filter(|c| !c.is_empty())
                 .unwrap_or(&channel_name);
+            // "Moderate": the message has an id and we have mod rights.
+            let has_id = msg.id.as_ref().is_some_and(|id| !id.text().is_empty());
+            if has_id && self.has_mod_rights_in(source) {
+                let run = |command: &str| run_item(source, command, msg);
+                let mut moderate: Vec<(SharedString, Item, bool)> = message_menu::MODERATE_ITEMS
+                    .iter()
+                    .map(|(label, command)| ((*label).into(), run(command), true))
+                    .collect();
+                let pin = message_menu::PIN_ITEMS
+                    .iter()
+                    .map(|(label, command)| ((*label).into(), run(command), true))
+                    .collect();
+                moderate.push(("Pin ›".into(), Item::Submenu(pin), true));
+                let (label, command) = message_menu::UNPIN_ITEM;
+                moderate.push((label.into(), run(command), true));
+                items.push(("Moderate ›".into(), Item::Submenu(moderate), true));
+            }
             let go_to = channel_name == chatterino_core::MENTIONS_CHANNEL
                 || channel_name == chatterino_core::AUTOMOD_CHANNEL;
             if go_to && let Some(id) = msg.id.as_ref().map(ToString::to_string) {
@@ -405,7 +442,71 @@ impl ChatWindow {
                 true,
             ));
         }
+        // addCommandExecutionContextMenuItems: the custom commands with
+        // "Show in message menu", run with the selection or the message.
+        if let Some(msg) = &msg {
+            let source = Some(msg.channel.trim_start_matches('#'))
+                .filter(|c| !c.is_empty())
+                .unwrap_or(&channel_name)
+                .to_owned();
+            let input = selection.clone().unwrap_or_else(|| msg.text.to_string());
+            let commands: Vec<(SharedString, Item, bool)> = self
+                .commands
+                .custom_commands()
+                .iter()
+                .filter(|c| c.show_in_msg_context_menu)
+                .map(|c| {
+                    let words = format!("{} {input}", c.name)
+                        .split(' ')
+                        .map(str::to_owned)
+                        .collect();
+                    let mut item = RunCommand::new(&source, c.clone(), msg, words);
+                    item.element_text = selection.clone().unwrap_or_default();
+                    (c.name.clone().into(), Item::Run(Box::new(item)), true)
+                })
+                .collect();
+            if !commands.is_empty() {
+                items.push(("Execute command ›".into(), Item::Submenu(commands), true));
+            }
+        }
         items
+    }
+
+    /// `TwitchChannel::hasModRights` for `channel`, or ours.
+    fn has_mod_rights_in(&self, channel: &str) -> bool {
+        let Some(c) = self.session.state.channel(channel) else {
+            return false;
+        };
+        !c.is_special()
+            && (c.has_mod_rights()
+                || self
+                    .session
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| a.login.eq_ignore_ascii_case(&c.name)))
+    }
+
+    /// Runs a menu's command like typed text in `split`.
+    fn run_menu_command(&mut self, split: SplitId, run: &RunCommand, cx: &mut Context<Self>) {
+        use chatterino_core::commands::{MessageVars, exec_custom_command};
+        let mut env = commands::command_env(&self.session, &run.channel);
+        env.message = Some(MessageVars {
+            login_name: run.login.clone(),
+            id: run.id.clone(),
+            text: run.text.clone(),
+        });
+        let input = self
+            .inputs
+            .get(&split)
+            .map(|entry| entry.input.read(cx).text().to_owned())
+            .unwrap_or_default();
+        let context = HashMap::from([
+            ("input.text".to_owned(), input),
+            ("element.copytext".to_owned(), run.element_text.clone()),
+        ]);
+        let value = exec_custom_command(&run.words, &run.command, &env, &context);
+        commands::run_input(self, &run.channel, split, &value, None);
+        cx.notify();
     }
 
     /// The emote picker's right-click menu (`EmotePopup`'s "Favourite").
@@ -525,6 +626,20 @@ impl ChatWindow {
                                         this.open_reply_thread(split, root, cx);
                                     }
                                 }
+                                Item::Run(run) => {
+                                    if let Some(split) = split {
+                                        this.run_menu_command(split, run, cx);
+                                    }
+                                }
+                                Item::Submenu(entries) => {
+                                    // The menu shows the submenu in its place.
+                                    if let Some(menu) = &mut this.menu {
+                                        menu.items = entries.clone();
+                                    }
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                    return;
+                                }
                             }
                             this.menu = None;
                             cx.stop_propagation();
@@ -547,6 +662,74 @@ impl ChatWindow {
                 .on_any_mouse_down(close)
                 .child(panel),
         )
+    }
+}
+
+impl RunCommand {
+    fn new(channel: &str, command: Command, msg: &Message, words: Vec<String>) -> Self {
+        Self {
+            channel: channel.to_owned(),
+            command,
+            words,
+            login: msg.sender_login().unwrap_or("").to_owned(),
+            id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
+            text: msg.text.to_string(),
+            element_text: String::new(),
+        }
+    }
+}
+
+/// A moderation action on `msg` in `channel`.
+fn run_item(channel: &str, command: &str, msg: &Message) -> Item {
+    let command = Command::new("(modaction)", command);
+    Item::Run(Box::new(RunCommand::new(channel, command, msg, Vec::new())))
+}
+
+/// `addImageContextMenuItems`: "Open" and "Copy" with each image size's
+/// link and the emote's page; a layered emote gets a submenu per emote.
+fn image_items(images: &[ImageMenu]) -> Vec<(SharedString, Item, bool)> {
+    let entries = |image: &ImageMenu| -> Vec<(SharedString, Item, bool)> {
+        let mut out = Vec::new();
+        for (title, open) in [("Open", true), ("Copy", false)] {
+            let item = |url: &String| {
+                if open {
+                    Item::OpenLink(url.clone())
+                } else {
+                    Item::Copy(url.clone())
+                }
+            };
+            let mut sub: Vec<(SharedString, Item, bool)> = image
+                .urls
+                .iter()
+                .enumerate()
+                .map(|(i, url)| (format!("{}x link", 1 << i).into(), item(url), true))
+                .collect();
+            if let Some(page) = &image.home_page {
+                sub.push((
+                    format!("{title} {} link", image.kind).into(),
+                    item(page),
+                    true,
+                ));
+            }
+            if !sub.is_empty() {
+                out.push((format!("{title} ›").into(), Item::Submenu(sub), true));
+            }
+        }
+        out
+    };
+    match images {
+        [single] => entries(single),
+        many => many
+            .iter()
+            .map(|image| {
+                let name = image.name.clone().unwrap_or_default();
+                (
+                    format!("{name} ›").into(),
+                    Item::Submenu(entries(image)),
+                    true,
+                )
+            })
+            .collect(),
     }
 }
 

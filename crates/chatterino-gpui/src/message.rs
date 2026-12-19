@@ -20,6 +20,7 @@ use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::paints::Paint;
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::emotes::Badges;
+use chatterino_session::message_menu::ImageMenu;
 use chatterino_session::{BadgeOptions, link_info};
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use gpui::{
@@ -82,6 +83,9 @@ pub struct Style {
     pub zero_width: bool,
     /// `gigantifiedEmoteScale`.
     pub gigantified_scale: f32,
+    /// The zoom (`uiScale`, Ctrl +/-): images are this much bigger; the
+    /// font size already has it.
+    pub zoom: f32,
     /// `colorUsernames` and `boldUsernames`, for @mentions.
     pub color_usernames: bool,
     pub bold_usernames: bool,
@@ -144,7 +148,13 @@ pub enum ChatAction {
     ViewThread { root_id: String },
     /// Right click: the context menu for message `seq`, and the link
     /// under the pointer if there is one.
-    Menu { seq: u64, link: Option<String> },
+    Menu {
+        seq: u64,
+        link: Option<String>,
+        /// The emote's or badge's images under the pointer, for "Open"
+        /// and "Copy".
+        images: Vec<ImageMenu>,
+    },
     /// `Link::JumpToMessage`: scroll to the message with this id in the
     /// split's channel.
     GoToMessage { message_id: String },
@@ -367,6 +377,7 @@ impl Style {
             disabled: theme_color(theme.messages.disabled),
             fade_history: false,
             emote_scale: 1.0,
+            zoom: 1.0,
             emote_images: true,
             zero_width: true,
             gigantified_scale: 4.0,
@@ -509,6 +520,8 @@ struct Row<'a, 'b> {
     next_image: usize,
     /// The link a right click landed on, for the row's menu.
     link_hit: Rc<std::cell::RefCell<Option<String>>>,
+    /// The images a right click landed on, for the row's menu.
+    image_hit: Rc<std::cell::RefCell<Vec<ImageMenu>>>,
     /// How many items the row has so far.
     count: usize,
     /// The next item shapes the row (a line break, the reply line): it
@@ -545,7 +558,11 @@ impl Row<'_, '_> {
     /// loaded, and its size on screen. `None` when there is none or it
     /// can't be had.
     fn image(&mut self, set: &ImageSet) -> Option<(Option<Loaded>, [f32; 2])> {
-        let image = set.best_for(self.style.pixels_per_point)?;
+        let zoom = self.style.zoom;
+        // A bigger image that failed falls back to a smaller one.
+        let images = &*self.assets.images;
+        let image =
+            set.best_usable(self.style.pixels_per_point * zoom, |url| images.failed(url))?;
         let loaded = match self.assets.images.get(&image.url) {
             Lookup::Ready(loaded) => Some(loaded),
             Lookup::Loading => None,
@@ -555,7 +572,7 @@ impl Row<'_, '_> {
             Some(loaded) => [loaded.size[0] * image.scale, loaded.size[1] * image.scale],
             None => set.size,
         };
-        Some((loaded, size))
+        Some((loaded, [size[0] * zoom, size[1] * zoom]))
     }
 
     /// `EmoteElement::addToContainer`: an emote's image for the scale
@@ -565,11 +582,14 @@ impl Row<'_, '_> {
         if !self.style.emote_images {
             return None;
         }
-        let mut scale = self.style.emote_scale;
+        let mut scale = self.style.emote_scale * self.style.zoom;
         if self.giant {
             scale *= self.style.gigantified_scale;
         }
-        let image = set.best_for(self.style.pixels_per_point * scale)?;
+        let images = &*self.assets.images;
+        let image = set.best_usable(self.style.pixels_per_point * scale, |url| {
+            images.failed(url)
+        })?;
         let loaded = match self.assets.images.get(&image.url) {
             Lookup::Ready(loaded) => Some(loaded),
             Lookup::Loading => None,
@@ -622,7 +642,8 @@ impl Row<'_, '_> {
             if let Some((loaded, size)) = self.image(&image.images) {
                 let tip = chatterino_session::badge_tooltip(&image.title, badge, msg);
                 let holder = self.image_box(loaded.clone(), size);
-                self.push_tip(holder, vec![(loaded, tip.into())]);
+                let menu = vec![ImageMenu::new(None, "badge", &image.images, None)];
+                self.push_tip(holder, vec![(loaded, tip.into())], menu);
             } else {
                 self.placeholder();
             }
@@ -647,7 +668,8 @@ impl Row<'_, '_> {
         if let Some(color) = badge.background {
             holder = holder.bg(theme_color(color));
         }
-        self.push_tip(holder, vec![(loaded, badge.tooltip.clone().into())]);
+        let menu = vec![ImageMenu::new(None, "badge", images, None)];
+        self.push_tip(holder, vec![(loaded, badge.tooltip.clone().into())], menu);
     }
 
     /// An emote with its zero-width layers drawn over it, or its name
@@ -660,6 +682,7 @@ impl Row<'_, '_> {
     ) {
         let mut drawn = Vec::new();
         let mut tip = Vec::new();
+        let mut menu = Vec::new();
         let mut size = [0.0_f32; 2];
         if !self.style.emote_images {
             // `EmoteText`: the names.
@@ -672,6 +695,7 @@ impl Row<'_, '_> {
             let image = self.emote_image(&emote.images);
             // Only the gigantified emote itself, not what is on it.
             self.giant = false;
+            menu.push(ImageMenu::emote(Some(emote.name.clone()), emote));
             if let Some((loaded, s)) = image {
                 size = [size[0].max(s[0]), size[1].max(s[1])];
                 // The emote says everything about itself, a layer over
@@ -702,11 +726,30 @@ impl Row<'_, '_> {
                     .child(self.image_box(loaded, s)),
             );
         }
-        self.push_tip(holder, tip);
+        // One emote's entries need no name; layered ones get a submenu
+        // each.
+        if let [single] = menu.as_mut_slice() {
+            single.name = None;
+        }
+        self.push_tip(holder, tip, menu);
     }
 
-    /// Adds an image that says `tip` while the pointer rests on it.
-    fn push_tip(&mut self, holder: Div, tip: Vec<(Option<Loaded>, SharedString)>) {
+    /// Adds an image that says `tip` while the pointer rests on it; a
+    /// right click on it adds `menu` to the row's menu.
+    fn push_tip(
+        &mut self,
+        holder: Div,
+        tip: Vec<(Option<Loaded>, SharedString)>,
+        menu: Vec<ImageMenu>,
+    ) {
+        let holder = if menu.is_empty() {
+            holder
+        } else {
+            let hit = self.image_hit.clone();
+            holder.on_mouse_down(MouseButton::Right, move |_, _, _| {
+                *hit.borrow_mut() = menu.clone();
+            })
+        };
         if tip.is_empty() {
             self.push(holder);
             return;
@@ -1228,11 +1271,13 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     }
     let on = out.assets.on_action.clone();
     let hit = out.link_hit;
+    let image_hit = out.image_hit;
     let row = row
         .id(("message", seq))
         .on_mouse_down(MouseButton::Right, move |_, window, cx| {
             let link = hit.borrow_mut().take();
-            on(ChatAction::Menu { seq, link }, window, cx);
+            let images = std::mem::take(&mut *image_hit.borrow_mut());
+            on(ChatAction::Menu { seq, link, images }, window, cx);
         });
     // `MessageLayout::paint`: disabled messages (timed out and similar)
     // and, with `fadeMessageHistory`, ones from history are covered with
@@ -1271,6 +1316,7 @@ fn build<'a, 'b>(
             .line_height(style.font_size * 1.3),
         next_image: 0,
         link_hit: Rc::default(),
+        image_hit: Rc::default(),
         count: 0,
         structural: false,
         next_text: None,

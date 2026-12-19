@@ -128,7 +128,12 @@ impl ChatWindow {
         div()
             .size_full()
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
-            .capture_key_down(cx.listener(move |this, _, _, _| this.select_window(id)))
+            .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                this.select_window(id);
+                if this.zoom_keys(event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui::ModifiersChangedEvent, _, cx| {
                     this.pause_modifiers_changed(event.modifiers, cx);

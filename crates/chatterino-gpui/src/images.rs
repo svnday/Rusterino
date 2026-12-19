@@ -91,6 +91,11 @@ impl Images {
         out
     }
 
+    /// Whether the image at `url` failed to load recently.
+    pub fn failed(&self, url: &str) -> bool {
+        matches!(self.entries.get(url), Some(Entry::Failed(at)) if at.elapsed() < RETRY_AFTER)
+    }
+
     /// The image at `url`; asking starts the download.
     pub fn get(&mut self, url: &str) -> Lookup {
         match self.entries.get_mut(url) {

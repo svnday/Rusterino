@@ -40,6 +40,7 @@ mod typing;
 mod updates;
 mod uploads;
 mod user_card;
+mod zoom;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -243,6 +244,7 @@ pub struct ChatWindow {
     last_read_watch: message_look::LastReadWatch,
     /// "Pause while holding a key": that key alone is held.
     pause_modifier_held: bool,
+    zoom: zoom::Zoom,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
@@ -369,6 +371,7 @@ impl ChatWindow {
             paint: Default::default(),
             last_read_watch: Default::default(),
             pause_modifier_held: false,
+            zoom: Default::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
@@ -452,7 +455,11 @@ impl ChatWindow {
         chatterino_core::color::set_light_theme(self.theme.is_light);
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
-        self.style = Style::new(&self.theme, &s.get(&keys::CHAT_FONT_FAMILY), size as f32);
+        let family = s.get(&keys::CHAT_FONT_FAMILY);
+        let zoom = self.zoom_factor();
+        let s = &self.session.settings;
+        self.style = Style::new(&self.theme, &family, size as f32 * zoom);
+        self.style.zoom = zoom;
         let colors = self.input_colors();
         for entry in self.inputs.values() {
             entry.input.update(cx, |input, _| input.colors = colors);
@@ -864,6 +871,7 @@ impl ChatWindow {
             .w_full()
             .child(chat.size_full())
             .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
+            .children(self.wheel_multiplier(split.id))
             .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
             .children(self.completion_popup(split.id, rect.w - 8.0, cx));

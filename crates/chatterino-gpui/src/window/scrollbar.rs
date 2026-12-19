@@ -80,6 +80,16 @@ fn drag_to(list: &ListState, bounds: Bounds<Pixels>, y: Pixels) {
 }
 
 impl ChatWindow {
+    /// The wheel speed-up over `split`'s chat, unless it is 1.
+    pub(super) fn wheel_multiplier(&self, split: SplitId) -> Option<gpui::AnyElement> {
+        let multiplier = self.session.settings.get(&keys::MOUSE_SCROLL_MULTIPLIER);
+        if (multiplier - 1.0).abs() < 0.01 || multiplier <= 0.0 {
+            return None;
+        }
+        let list = self.splits.get(&split)?.list.clone();
+        Some(wheel_multiplier(list, multiplier))
+    }
+
     /// The bar over the right edge of `split`'s chat, if it shows.
     pub(super) fn scrollbar(&self, split: SplitId, channel: &str) -> Option<gpui::AnyElement> {
         let settings = &self.session.settings;
@@ -143,6 +153,35 @@ impl ChatWindow {
             .into_any_element(),
         )
     }
+}
+
+/// `mouseScrollMultiplier`: the wheel scrolls `multiplier` times as far
+/// over `list`. Runs before the list's own wheel handling, which it then
+/// stops.
+pub(super) fn wheel_multiplier(list: ListState, multiplier: f32) -> gpui::AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let list = list.clone();
+            window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture
+                    || !list.viewport_bounds().contains(&event.position)
+                {
+                    return;
+                }
+                let delta = event.delta.pixel_delta(px(20.0)).y * multiplier;
+                let max = list.max_offset_for_scrollbar().y;
+                let top = (-list.scroll_px_offset_for_scrollbar().y).min(max);
+                let top = (top - delta).clamp(px(0.0), max);
+                list.set_offset_from_scrollbar(point(px(0.0), -top));
+                cx.stop_propagation();
+                window.refresh();
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+    .into_any_element()
 }
 
 /// `Scrollbar::paintEvent`'s highlights (a quarter of the bar's width in
