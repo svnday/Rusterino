@@ -79,6 +79,25 @@ pub struct TabColors {
     pub line: TabBackgrounds,
 }
 
+impl TabColors {
+    /// The background of an unselected tab under the mouse. C++ paints
+    /// no hover background, and the built-in dark themes give the hover
+    /// line the regular color, so nothing showed which tab the mouse is
+    /// on; Julian asked for that (2026-12-19). The tab gets a little
+    /// lighter (darker on a light theme).
+    pub fn hover_background(&self, is_light: bool) -> Rgba {
+        let [r, g, b, a] = self.backgrounds.regular;
+        let shift = |c: u8| {
+            if is_light {
+                c.saturating_sub(18)
+            } else {
+                c.saturating_add(24)
+            }
+        };
+        [shift(r), shift(g), shift(b), a]
+    }
+}
+
 /// `Theme::TextColors`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TextColors {

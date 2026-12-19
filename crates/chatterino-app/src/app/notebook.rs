@@ -707,7 +707,9 @@ impl ChatterinoApp {
         painter.rect_filled(
             bg_rect,
             0.0,
-            rgba(if style.focused {
+            rgba(if hovered && !tab.selected {
+                colors.hover_background(self.theme.is_light)
+            } else if style.focused {
                 colors.backgrounds.regular
             } else {
                 colors.backgrounds.unfocused
