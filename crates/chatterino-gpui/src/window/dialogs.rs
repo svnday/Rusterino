@@ -75,6 +75,9 @@ pub(super) struct Dialogs {
     /// The channel picker, when open (drawn in the main window).
     pub(super) picker: Option<super::channel_picker::ChannelPicker>,
     next_id: u64,
+    /// `UserCards.size`: the size of the user card last drawn, which new
+    /// cards open at (as egui does, for this run only).
+    pub(super) card_size: Option<(f32, f32)>,
 }
 
 impl Dialogs {
@@ -326,7 +329,11 @@ impl ChatWindow {
             None => return None,
         };
         Some(match kind {
-            DialogKind::UserCard => self.render_user_card(id, window, cx),
+            DialogKind::UserCard => {
+                let size = window.window_bounds().get_bounds().size;
+                self.dialogs.card_size = Some((f32::from(size.width), f32::from(size.height)));
+                self.render_user_card(id, window, cx)
+            }
             DialogKind::Search => self.render_search(id, window, cx),
             DialogKind::ChatterList => self.render_chatter_list(id, window, cx),
             DialogKind::Followed => self.render_followed(id, window, cx),

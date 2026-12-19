@@ -125,7 +125,8 @@ impl ChatWindow {
             avatar_menu: false,
             notes: None,
         };
-        self.open_dialog(id, Dialog::UserCard(Box::new(card)), CARD_SIZE, cx);
+        let size = self.dialogs.card_size.unwrap_or(CARD_SIZE);
+        self.open_dialog(id, Dialog::UserCard(Box::new(card)), size, cx);
     }
 
     /// Applies what the cards' requests found.
