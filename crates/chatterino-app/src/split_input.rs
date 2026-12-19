@@ -533,7 +533,7 @@ impl SplitInput {
                     }
                     ui.fonts_mut(|f| f.layout_job(job))
                 };
-                let reserved = 28.0
+                let reserved = 4.0
                     + if style.show_send_button { 48.0 } else { 0.0 }
                     + if style.show_length { 36.0 } else { 0.0 }
                     + if send_wait.is_some() { 48.0 } else { 0.0 };
@@ -544,7 +544,13 @@ impl SplitInput {
                     .hint_text(hint)
                     .desired_rows(1)
                     // A roomier box than egui's default.
-                    .margin(egui::Margin::symmetric(6, 7))
+                    .margin(egui::Margin {
+                        left: 6,
+                        // Room for the emote button inside the box.
+                        right: 30,
+                        top: 7,
+                        bottom: 7,
+                    })
                     .desired_width(width)
                     .layouter(&mut layouter)
                     .lock_focus(true)
@@ -597,11 +603,19 @@ impl SplitInput {
                     egui::Image::new(egui::include_image!("../../../resources/buttons/emote.svg"))
                         .fit_to_exact_size(egui::vec2(16.0, 16.0))
                         .tint(ui.visuals().text_color());
+                // Inside the box, at its right edge, centred on the first
+                // line like the C++ button.
+                let button_rect = egui::Rect::from_center_size(
+                    egui::pos2(
+                        response.rect.right() - 17.0,
+                        response.rect.top() + 7.0 + 8.0,
+                    ),
+                    vec2(24.0, 20.0),
+                );
                 if ui
-                    .add(
-                        egui::Button::image(icon)
-                            .frame_when_inactive(false)
-                            .min_size(egui::vec2(24.0, 20.0)),
+                    .put(
+                        button_rect,
+                        egui::Button::image(icon).frame_when_inactive(false),
                     )
                     .on_hover_text("Emotes (Ctrl+E)")
                     .clicked()
