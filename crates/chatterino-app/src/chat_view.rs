@@ -127,38 +127,7 @@ pub enum ElementLink {
     JumpToMessage(String),
 }
 
-/// An emote's or badge's images for "Open" and "Copy" in the context menu
-/// (`addEmoteContextMenuItems`).
-#[derive(Debug, Clone, PartialEq)]
-struct ImageMenu {
-    /// Set for each emote of a layered emote, which gets its own submenu.
-    name: Option<String>,
-    /// "emote" or "badge".
-    kind: &'static str,
-    /// The 1x, 2x and 3x image URLs that exist.
-    urls: Vec<String>,
-    home_page: Option<String>,
-}
-
-impl ImageMenu {
-    fn new(
-        name: Option<String>,
-        kind: &'static str,
-        set: &ImageSet,
-        home_page: Option<String>,
-    ) -> Self {
-        Self {
-            name,
-            kind,
-            urls: set.images.iter().flatten().map(|i| i.url.clone()).collect(),
-            home_page,
-        }
-    }
-
-    fn emote(name: Option<String>, emote: &Emote) -> Self {
-        Self::new(name, "emote", &emote.images, emote.home_page.clone())
-    }
-}
+use chatterino_session::message_menu::ImageMenu;
 
 /// Something the chat view asks the rest of the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2750,17 +2719,7 @@ fn has_mod_rights_in(channel: &str) -> bool {
 /// The "Moderate" submenu's entries (`addMessageContextMenuItems`): a
 /// label and the command it runs with the message's `{msg.id}`; the
 /// "Pin" submenu's durations and "Unpin" follow.
-const MODERATE_ITEMS: &[(&str, &str)] = &[("Delete message", "/delete {msg.id}")];
-const PIN_ITEMS: &[(&str, &str)] = &[
-    (
-        "Until stream ends",
-        "/pin --id {msg.id} --duration until-end",
-    ),
-    ("1 minute", "/pin --id {msg.id} --duration 60"),
-    ("10 minutes", "/pin --id {msg.id} --duration 600"),
-    ("30 minutes", "/pin --id {msg.id} --duration 1800"),
-];
-const UNPIN_ITEM: (&str, &str) = ("Unpin", "/unpin {msg.id}");
+use chatterino_session::message_menu::{MODERATE_ITEMS, PIN_ITEMS, UNPIN_ITEM};
 
 /// "Moderate": delete, pin for a while, unpin, as moderation actions
 /// run in the message's channel.

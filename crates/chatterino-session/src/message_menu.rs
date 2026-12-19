@@ -1,7 +1,41 @@
 //! UI-free parts of a message's right-click menu
 //! (`ChannelView::addContextMenuItems`) that both renderers share.
 
+use chatterino_providers::{Emote, ImageSet};
 use chatterino_settings::{Settings, keys};
+
+/// An emote's or badge's images for "Open" and "Copy" in the context menu
+/// (`addEmoteContextMenuItems`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageMenu {
+    /// Set for each emote of a layered emote, which gets its own submenu.
+    pub name: Option<String>,
+    /// "emote" or "badge".
+    pub kind: &'static str,
+    /// The 1x, 2x and 3x image URLs that exist.
+    pub urls: Vec<String>,
+    pub home_page: Option<String>,
+}
+
+impl ImageMenu {
+    pub fn new(
+        name: Option<String>,
+        kind: &'static str,
+        set: &ImageSet,
+        home_page: Option<String>,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            urls: set.images.iter().flatten().map(|i| i.url.clone()).collect(),
+            home_page,
+        }
+    }
+
+    pub fn emote(name: Option<String>, emote: &Emote) -> Self {
+        Self::new(name, "emote", &emote.images, emote.home_page.clone())
+    }
+}
 
 /// `QUrl::toPercentEncoding`: everything but `A-Z a-z 0-9 - . _ ~`.
 pub fn percent_encode(text: &str) -> String {
@@ -34,6 +68,20 @@ pub fn search(settings: &Settings, selection: &str) -> Option<(String, String)> 
     }
     Some((format!("{url}{}", percent_encode(selection.trim())), label))
 }
+
+/// "Moderate": delete the message, pin it for a while, unpin it; run
+/// as moderation actions with the message's variables.
+pub const MODERATE_ITEMS: &[(&str, &str)] = &[("Delete message", "/delete {msg.id}")];
+pub const PIN_ITEMS: &[(&str, &str)] = &[
+    (
+        "Until stream ends",
+        "/pin --id {msg.id} --duration until-end",
+    ),
+    ("1 minute", "/pin --id {msg.id} --duration 60"),
+    ("10 minutes", "/pin --id {msg.id} --duration 600"),
+    ("30 minutes", "/pin --id {msg.id} --duration 1800"),
+];
+pub const UNPIN_ITEM: (&str, &str) = ("Unpin", "/unpin {msg.id}");
 
 /// The channel a twitch.tv link points to, as in
 /// `ChannelView::addTwitchLinkContextMenuItems`.
