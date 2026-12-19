@@ -25,6 +25,7 @@ mod pinned;
 mod popups;
 mod quick_switcher;
 mod reply_thread;
+mod scrollbar;
 mod search;
 mod selection;
 mod settings;
@@ -80,6 +81,9 @@ struct SplitView {
     last_read: Option<u64>,
     /// While any holds, new messages wait.
     pauses: chatterino_core::pause::Pauses,
+    /// The scrollbar's marks, and where the thumb is held while dragged.
+    bar: std::cell::RefCell<scrollbar::BarMarks>,
+    bar_grab: std::rc::Rc<std::cell::Cell<Option<gpui::Pixels>>>,
 }
 
 struct Seen {
@@ -103,6 +107,8 @@ impl SplitView {
             seen: None,
             last_read: None,
             pauses: Default::default(),
+            bar: Default::default(),
+            bar_grab: Default::default(),
         }
     }
 
@@ -857,6 +863,7 @@ impl ChatWindow {
             .min_h_0()
             .w_full()
             .child(chat.size_full())
+            .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
             .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
             .children(self.completion_popup(split.id, rect.w - 8.0, cx));

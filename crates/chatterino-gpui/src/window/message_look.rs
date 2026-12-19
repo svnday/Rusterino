@@ -23,6 +23,11 @@ pub(super) struct PaintOptions {
 }
 
 impl PaintOptions {
+    /// The last read line's color, for the scrollbar's marker.
+    pub(super) fn last_read_color(&self) -> Option<Rgba> {
+        self.last_read_line.map(|(color, _)| color)
+    }
+
     pub(super) fn from_settings(s: &Settings, theme: &chatterino_core::theme::Theme) -> Self {
         Self {
             alternate: s
