@@ -33,8 +33,8 @@ use chatterino_core::pause::{self, PauseReason, Pauses};
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
-    AUTOMOD_CHANNEL, Channel, HeaderKind, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word,
-    WordAction,
+    ACTIVITY_CHANNEL, AUTOMOD_CHANNEL, Channel, HeaderKind, MENTIONS_CHANNEL, Message, MessageKind,
+    Rgb, Word, WordAction,
 };
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
@@ -146,6 +146,8 @@ pub enum ChatAction {
         id: String,
         channel: String,
     },
+    /// "Hide alerts from …" or "Hide all …" on an activity feed line.
+    HideActivity(chatterino_session::activity::Hide),
     /// "Execute command" (`addCommandExecutionContextMenuItems`): run the
     /// custom command `name` on a message in `channel`, with `words` as its
     /// input (the command, then the selection or the message text).
@@ -1221,7 +1223,8 @@ impl ChatView {
             || self.thread_view
             || self.card_view
             || channel.name == MENTIONS_CHANNEL
-            || channel.name == AUTOMOD_CHANNEL;
+            || channel.name == AUTOMOD_CHANNEL
+            || channel.name == ACTIVITY_CHANNEL;
         let is_multi = self.multi.is_some();
         let replies = self.replies;
         let menu = &mut self.menu;
@@ -1332,7 +1335,9 @@ impl ChatView {
                         && channel.is_special(),
                     // ChannelView: MessageElementFlag::ChannelName
                     show_channel_name: self.search.unwrap_or(
-                        channel.name == MENTIONS_CHANNEL || channel.name == AUTOMOD_CHANNEL,
+                        channel.name == MENTIONS_CHANNEL
+                            || channel.name == AUTOMOD_CHANNEL
+                            || channel.name == ACTIVITY_CHANNEL,
                     ) || self.multi == Some(IndicatorMode::ChannelName),
                     // Every channel is on Twitch, so "if unselected" never
                     // shows the badge.
@@ -1982,6 +1987,9 @@ impl ChatView {
                                     && has_mod_rights_in(source),
                                 go_to: offers_go_to,
                                 in_split: pausable,
+                                activity: chatterino_session::activity::menu_entries(
+                                    channel, target.seq, msg,
+                                ),
                             };
                             context_menu(ui, target, msg, &copy, reply, &place, &mut actions);
                         }
@@ -2303,6 +2311,15 @@ fn context_menu(
         });
         ui.close();
     }
+    if !place.activity.is_empty() {
+        ui.separator();
+        for (label, hide) in &place.activity {
+            if ui.button(label).clicked() {
+                actions.push(ChatAction::HideActivity(hide.clone()));
+                ui.close();
+            }
+        }
+    }
 
     // addTwitchLinkContextMenuItems
     if let Some(name) = url.and_then(chatterino_session::message_menu::twitch_channel_from_url) {
@@ -2392,6 +2409,8 @@ struct MenuPlace<'a> {
     go_to: bool,
     /// A split's view, not a popup's.
     in_split: bool,
+    /// An activity feed line's "Hide …" entries.
+    activity: Vec<(String, chatterino_session::activity::Hide)>,
 }
 
 /// The custom commands with "Show in message menu" ticked
@@ -4002,7 +4021,12 @@ impl LayoutCtx<'_> {
             // A multi-channel split's messages use their own channel's
             // badges.
             let channel = match msg.channel.trim_start_matches('#') {
-                from if self.channel.starts_with("/multi:") && !from.is_empty() => from,
+                from if self.channel.starts_with('/')
+                    && !from.is_empty()
+                    && !from.starts_with('/') =>
+                {
+                    from
+                }
                 _ => self.channel,
             };
             let Some(image) = self.badges.get(channel, &badge.name, &badge.version) else {

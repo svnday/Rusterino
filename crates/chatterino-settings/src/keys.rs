@@ -602,6 +602,26 @@ settings! {
     MUTED_CHANNELS: Vec<String> = "/pings/muted", Vec::new();
     /// C++ `settingsVersion`.
     SETTINGS_VERSION: i32 = "/misc/settingsVersion", 0;
+    /// Moltorino `activityFeedSubscriptions`: subs and resubs in the
+    /// activity feed.
+    ACTIVITY_FEED_SUBS: bool = "/moltorino/activityFeed/subscriptions", true;
+    /// Moltorino `activityFeedGiftSubs`.
+    ACTIVITY_FEED_GIFT_SUBS: bool = "/moltorino/activityFeed/giftSubs", true;
+    /// Moltorino `activityFeedBits`: cheers and charity donations.
+    ACTIVITY_FEED_BITS: bool = "/moltorino/activityFeed/bits", true;
+    /// Moltorino `activityFeedRaids`.
+    ACTIVITY_FEED_RAIDS: bool = "/moltorino/activityFeed/raids", true;
+    /// Moltorino `activityFeedRedemptions`: channel point redemptions.
+    ACTIVITY_FEED_REDEMPTIONS: bool = "/moltorino/activityFeed/redemptions", true;
+    /// Moltorino `activityFeedWatchStreaks`: watch streaks and bits badges.
+    ACTIVITY_FEED_WATCH_STREAKS: bool = "/moltorino/activityFeed/watchStreaks", true;
+    /// Moltorino `activityFeedMinBits`: smaller cheers stay out of the feed.
+    ACTIVITY_FEED_MIN_BITS: i32 = "/moltorino/activityFeed/minBits", 0;
+    /// Moltorino `activityFeedHiddenUsers`: logins whose alerts are left out.
+    ACTIVITY_FEED_HIDDEN_USERS: String = "/moltorino/activityFeed/hiddenUsers", String::new();
+    /// Moltorino `activityFeedChannels`: only these channels; empty for
+    /// every open channel.
+    ACTIVITY_FEED_CHANNELS: String = "/moltorino/activityFeed/channels", String::new();
     // Settings that live outside `Settings.hpp`.
 
     /// `createShortcutForToasts`, set in the `Settings` constructor: on

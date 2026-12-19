@@ -3,6 +3,7 @@
 //! This crate turns Twitch events into per-channel message history the UI
 //! can draw. It does no networking and no drawing, so it is easy to test.
 
+pub mod activity;
 pub mod ascii_art;
 pub mod channel_action;
 pub mod channel_pick;
@@ -119,6 +120,8 @@ pub const WHISPERS_CHANNEL: &str = "/whispers";
 pub const AUTOMOD_CHANNEL: &str = "/automod";
 /// `TwitchIrcServer::liveChannel`: where channels announce going live.
 pub const LIVE_CHANNEL: &str = "/live";
+/// Moltorino's activity feed: alerts from every open channel.
+pub use activity::ACTIVITY_CHANNEL;
 
 /// `MessageFlag::Subscription` message types (`SUB_MESSAGE_TYPES` in
 /// `MessageBuilder.cpp`).
@@ -256,6 +259,9 @@ pub struct Channel {
     pub messages: VecDeque<Arc<Message>>,
     /// Messages older than `messages`, kept on disk ([`cold`]).
     cold: cold::ColdLog,
+    /// The activity feed's alert behind each of its lines, by `seq`, for
+    /// their "Hide …" menu entries. Empty in every other channel.
+    pub activity_alerts: VecDeque<(u64, activity::Alert)>,
     /// How many messages stay in `messages` once older ones go cold.
     hot_limit: usize,
     pub room_state: RoomState,
@@ -390,6 +396,7 @@ impl Channel {
             name,
             messages: VecDeque::new(),
             cold: cold::ColdLog::default(),
+            activity_alerts: VecDeque::new(),
             hot_limit: cold::HOT_MESSAGES,
             is_mod: false,
             is_vip: false,
@@ -833,6 +840,14 @@ impl Channel {
 
     /// `/mentions`, `/whispers` and other channels that aren't a Twitch
     /// channel to join.
+    /// `Feed::eventType`: the alert a line of the activity feed came from.
+    pub fn activity_alert(&self, seq: u64) -> Option<&activity::Alert> {
+        self.activity_alerts
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .map(|(_, alert)| alert)
+    }
+
     pub fn is_special(&self) -> bool {
         self.name.starts_with('/')
     }
@@ -1375,6 +1390,10 @@ pub struct ChatState {
     pub automod: Channel,
     /// `TwitchIrcServer::liveChannel`.
     pub live: Channel,
+    /// Moltorino's activity feed: subs, cheers, raids and the like.
+    pub activity: Channel,
+    /// What the activity feed shows (from the settings).
+    pub activity_options: activity::ActivityOptions,
     /// When connection lines arrived ("Hide connection messages").
     pub connections: connection_messages::ConnectionTimes,
     /// Highlights waiting to play a sound or flash the window.
@@ -1427,6 +1446,8 @@ impl Default for ChatState {
             whispers: Channel::new(WHISPERS_CHANNEL),
             automod: Channel::new(AUTOMOD_CHANNEL),
             live: Channel::new(LIVE_CHANNEL),
+            activity: Channel::new(ACTIVITY_CHANNEL),
+            activity_options: activity::ActivityOptions::default(),
             connections: Default::default(),
             alerts: Vec::new(),
             last_user_that_whispered_me: None,
@@ -1458,6 +1479,7 @@ impl ChatState {
             WHISPERS_CHANNEL => Some(&self.whispers),
             AUTOMOD_CHANNEL => Some(&self.automod),
             LIVE_CHANNEL => Some(&self.live),
+            ACTIVITY_CHANNEL => Some(&self.activity),
             _ => self.channels.iter().find(|c| c.name == name),
         }
     }
@@ -1558,6 +1580,7 @@ impl ChatState {
             &mut self.whispers,
             &mut self.automod,
             &mut self.live,
+            &mut self.activity,
         ]) {
             channel.set_limit(limit);
         }
@@ -1583,6 +1606,7 @@ impl ChatState {
             WHISPERS_CHANNEL => Some(&mut self.whispers),
             AUTOMOD_CHANNEL => Some(&mut self.automod),
             LIVE_CHANNEL => Some(&mut self.live),
+            ACTIVITY_CHANNEL => Some(&mut self.activity),
             _ => self.channels.iter_mut().find(|c| c.name == name),
         }
     }
@@ -1743,6 +1767,8 @@ impl ChatState {
                     open_room_ids: &open_room_ids,
                 };
                 let mut mentions = Vec::new();
+                let alert = activity::classify(event).filter(|a| self.activity_options.accepts(a));
+                let mut alerts = Vec::new();
                 for channel in &mut self.channels {
                     if channel.is_special() {
                         continue;
@@ -1750,6 +1776,11 @@ impl ChatState {
                     let before = channel.messages.back().map(|m| m.seq);
                     if !channel.apply_highlighted(event, &highlighter, &mut self.alerts) {
                         continue;
+                    }
+                    if let Some(alert) = &alert
+                        && channel.name == alert.channel
+                    {
+                        alerts.extend(new_messages(channel, before));
                     }
                     // IrcMessageHandler::addMessage: highlighted messages
                     // that show in mentions are copied there once, even if
@@ -1771,9 +1802,42 @@ impl ChatState {
                 for msg in mentions.into_iter().rev() {
                     self.mentions.push(Arc::unwrap_or_clone(msg));
                 }
+                if let Some(alert) = alert {
+                    self.push_activity(alerts, &alert);
+                }
             }
         }
     }
+
+    /// `Feed::appendEvent`: copies an alert's lines into the feed.
+    fn push_activity(&mut self, lines: Vec<Arc<Message>>, alert: &activity::Alert) {
+        // `MessageContext::Repost`: the channel's own message, shared.
+        for msg in lines {
+            let seq = msg.seq;
+            self.activity.push_shared(msg);
+            self.activity
+                .activity_alerts
+                .push_back((seq, alert.clone()));
+        }
+        let limit = self.activity.limit();
+        while self.activity.activity_alerts.len() > limit {
+            self.activity.activity_alerts.pop_front();
+        }
+    }
+}
+
+/// The messages `channel` got after the one numbered `before`, oldest
+/// first.
+fn new_messages(channel: &Channel, before: Option<u64>) -> Vec<Arc<Message>> {
+    let mut out: Vec<_> = channel
+        .messages
+        .iter()
+        .rev()
+        .take_while(|m| Some(m.seq) != before)
+        .cloned()
+        .collect();
+    out.reverse();
+    out
 }
 
 /// The third-party badges for a new message: the sender's Chatterino, FFZ,
@@ -1855,12 +1919,28 @@ impl ChatState {
             similarity: self.similarity,
             open_room_ids: &[],
         };
-        if let Some(channel) = self
+        let alert = activity::Alert {
+            kind: activity::ActivityKind::Redemption,
+            channel: String::new(),
+            login: reward.user_login.to_lowercase(),
+            amount: -1,
+        };
+        let Some(channel) = self
             .channels
             .iter_mut()
             .find(|c| !c.is_special() && c.room_state.room_id.as_deref() == Some(channel_id))
-        {
-            channel.add_channel_point_reward(reward, &highlighter, &mut self.alerts);
+        else {
+            return;
+        };
+        let before = channel.messages.back().map(|m| m.seq);
+        channel.add_channel_point_reward(reward, &highlighter, &mut self.alerts);
+        let alert = activity::Alert {
+            channel: channel.name.clone(),
+            ..alert
+        };
+        if self.activity_options.accepts(&alert) {
+            let lines = new_messages(channel, before);
+            self.push_activity(lines, &alert);
         }
     }
 
@@ -2114,6 +2194,41 @@ mod tests {
         let purple = Some(highlights::Rgba::new(196, 102, 255, 100));
         assert_eq!(m.rare.highlight_color, purple);
         assert!(state.mentions.messages.is_empty());
+    }
+
+    #[test]
+    fn alerts_are_copied_to_the_activity_feed() {
+        let mut state = notice_channel(&[
+            "@msg-id=resub;system-msg=bob\\ssubscribed;display-name=bob;login=bob :tmi.twitch.tv USERNOTICE #chan :hype",
+            "@room-id=1 :carl!carl@carl PRIVMSG #chan :just chatting",
+            "@msg-id=raid;msg-param-login=dan;login=dan;system-msg=5\\sraiders :tmi.twitch.tv USERNOTICE #chan",
+        ]);
+        let feed = state.channel(ACTIVITY_CHANNEL).unwrap();
+        assert_eq!(feed.messages.len(), 2);
+        assert_eq!(&*feed.messages[0].channel, "chan");
+        let alert = feed.activity_alert(feed.messages[1].seq).unwrap();
+        assert_eq!(
+            (alert.kind, alert.login.as_str()),
+            (activity::ActivityKind::Raid, "dan")
+        );
+
+        // Turned-off kinds and hidden users stay out.
+        state.activity_options.disabled = vec![activity::ActivityKind::Raid];
+        state.activity_options.hidden_users = vec!["bob".into()];
+        for l in [
+            "@msg-id=raid;msg-param-login=eve;login=eve;system-msg=raid :tmi.twitch.tv USERNOTICE #chan",
+            "@msg-id=sub;system-msg=bob\\ssubscribed;login=bob :tmi.twitch.tv USERNOTICE #chan",
+            "@bits=10;room-id=1 :fay!fay@fay PRIVMSG #chan :Cheer10",
+        ] {
+            state.apply(&ClientEvent::Event(event(l)));
+        }
+        let feed = state.channel(ACTIVITY_CHANNEL).unwrap();
+        assert_eq!(feed.messages.len(), 3);
+        let alert = feed.activity_alert(feed.messages[2].seq).unwrap();
+        assert_eq!(
+            (alert.kind, alert.amount),
+            (activity::ActivityKind::Cheer, 10)
+        );
     }
 
     #[test]
