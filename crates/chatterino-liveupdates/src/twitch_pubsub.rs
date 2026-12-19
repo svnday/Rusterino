@@ -1,11 +1,13 @@
 //! Twitch PubSub (`wss://pubsub-edge.twitch.tv`), for the topics
 //! chatterino7 listens to: `community-points-channel-v1` (channel point
-//! redemptions) and `pinned-chat-updates-v1`.
+//! redemptions) and `pinned-chat-updates-v1`, plus the `polls` and
+//! `predictions-channel-v1` topics Moltorino listens to for its poll and
+//! prediction banners.
 //!
 //! Ported from `providers/twitch/PubSubManager.cpp`, `PubSubClient.cpp`
 //! and `pubsubmessages/` (`Base`, `Listen`, `Unlisten`, `Message`,
-//! `ChannelPoints`, `PinnedChatUpdates`). Neither topic needs a token, so
-//! anonymous users listen too, like Qt Chatterino.
+//! `ChannelPoints`, `PinnedChatUpdates`, Moltorino's `PredictionEvent`).
+//! None of these topics needs a token, so anonymous users listen too.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,6 +29,10 @@ pub enum Subscription {
     ChannelPoints { channel_id: String },
     /// `listenToPinnedChatUpdates`.
     PinnedChatUpdates { channel_id: String },
+    /// Moltorino `listenToPolls`.
+    Polls { channel_id: String },
+    /// Moltorino `listenToPredictions`.
+    Predictions { channel_id: String },
 }
 
 impl Subscription {
@@ -37,6 +43,10 @@ impl Subscription {
             }
             Self::PinnedChatUpdates { channel_id } => {
                 format!("pinned-chat-updates-v1.{channel_id}")
+            }
+            Self::Polls { channel_id } => format!("polls.{channel_id}"),
+            Self::Predictions { channel_id } => {
+                format!("predictions-channel-v1.{channel_id}")
             }
         }
     }
@@ -53,6 +63,22 @@ pub enum Event {
     Pinned { channel_id: String },
     /// `pinnedChatUpdates.unpinned` (`unpin-message`).
     Unpinned { channel_id: String },
+    /// `poll.updated`: `kind` is `POLL_CREATE`, `POLL_UPDATE`,
+    /// `POLL_COMPLETE`, `POLL_TERMINATE`, `POLL_ARCHIVE` or `POLL_END`;
+    /// `data` is the message's `data` (holding `poll`).
+    Poll {
+        channel_id: String,
+        kind: String,
+        data: Value,
+    },
+    /// `prediction.updated`: `kind` is `event-created`, `event-updated`,
+    /// `event-locked`, `event-resolved` or `event-canceled`; `data` holds
+    /// `event`.
+    Prediction {
+        channel_id: String,
+        kind: String,
+        data: Value,
+    },
 }
 
 /// `generateUuid`: only matched against responses, so it just has to be
@@ -125,6 +151,46 @@ fn parse(text: &str) -> Parsed {
                     }
                     other => {
                         tracing::debug!("Invalid point event type: {other:?}");
+                        Parsed::Ignored
+                    }
+                };
+            }
+            if let Some(channel_id) = topic.strip_prefix("polls.") {
+                return match inner.as_ref().and_then(|i| i.get("type")?.as_str()) {
+                    Some(
+                        kind @ ("POLL_CREATE" | "POLL_UPDATE" | "POLL_COMPLETE" | "POLL_TERMINATE"
+                        | "POLL_ARCHIVE" | "POLL_END"),
+                    ) => Parsed::Event(Event::Poll {
+                        channel_id: channel_id.to_owned(),
+                        kind: kind.to_owned(),
+                        data: inner
+                            .as_ref()
+                            .and_then(|i| i.get("data"))
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    }),
+                    other => {
+                        tracing::debug!("Invalid poll event type: {other:?}");
+                        Parsed::Ignored
+                    }
+                };
+            }
+            if let Some(channel_id) = topic.strip_prefix("predictions-channel-v1.") {
+                return match inner.as_ref().and_then(|i| i.get("type")?.as_str()) {
+                    Some(
+                        kind @ ("event-created" | "event-updated" | "event-locked"
+                        | "event-resolved" | "event-canceled"),
+                    ) => Parsed::Event(Event::Prediction {
+                        channel_id: channel_id.to_owned(),
+                        kind: kind.to_owned(),
+                        data: inner
+                            .as_ref()
+                            .and_then(|i| i.get("data"))
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    }),
+                    other => {
+                        tracing::debug!("Invalid prediction event type: {other:?}");
                         Parsed::Ignored
                     }
                 };
@@ -245,6 +311,20 @@ impl TwitchPubSub {
         });
     }
 
+    /// Moltorino `listenToPolls`; listening twice does nothing.
+    pub fn listen_to_polls(&self, channel_id: &str) {
+        self.pool.subscribe(Subscription::Polls {
+            channel_id: channel_id.to_owned(),
+        });
+    }
+
+    /// Moltorino `listenToPredictions`; listening twice does nothing.
+    pub fn listen_to_predictions(&self, channel_id: &str) {
+        self.pool.subscribe(Subscription::Predictions {
+            channel_id: channel_id.to_owned(),
+        });
+    }
+
     pub fn unlisten_pinned_chat_updates(&self, channel_id: &str) {
         self.pool.unsubscribe(Subscription::PinnedChatUpdates {
             channel_id: channel_id.to_owned(),
@@ -340,6 +420,38 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(listen["data"]["topics"][0], topic);
+    }
+
+    #[test]
+    fn parses_polls_and_predictions() {
+        let poll = r#"{"type":"POLL_UPDATE","data":{"poll":{"poll_id":"p"}}}"#;
+        assert_eq!(
+            parse(&message("polls.7", poll)),
+            Parsed::Event(Event::Poll {
+                channel_id: "7".into(),
+                kind: "POLL_UPDATE".into(),
+                data: json!({"poll": {"poll_id": "p"}}),
+            })
+        );
+        assert_eq!(
+            parse(&message("polls.7", r#"{"type":"POLL_MODERATE"}"#)),
+            Parsed::Ignored
+        );
+        let pred = r#"{"type":"event-locked","data":{"event":{"id":"e"}}}"#;
+        assert_eq!(
+            parse(&message("predictions-channel-v1.7", pred)),
+            Parsed::Event(Event::Prediction {
+                channel_id: "7".into(),
+                kind: "event-locked".into(),
+                data: json!({"event": {"id": "e"}}),
+            })
+        );
+        let listen: Value =
+            serde_json::from_str(&PubSub.encode_subscribe(&Subscription::Predictions {
+                channel_id: "7".into(),
+            }))
+            .unwrap();
+        assert_eq!(listen["data"]["topics"][0], "predictions-channel-v1.7");
     }
 
     #[test]
