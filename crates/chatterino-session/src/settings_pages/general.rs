@@ -428,6 +428,30 @@ pub fn layout() -> Vec<Item> {
         Widget::checkbox("Hide deleted messages", &keys::HIDE_MODERATED)
             .tooltip("When enabled, messages deleted by moderators will be hidden."),
     );
+    l.add(
+        Widget::dropdown(
+            "Hide connection messages",
+            &["Never", "Right away", "10s", "30s", "60s", "120s", "300s"],
+            true,
+            |s| {
+                Selected::Text(match s.get(&keys::HIDE_CONNECTION_MESSAGES_AFTER) {
+                    ..0 => "Never".to_owned(),
+                    0 => "Right away".to_owned(),
+                    n => format!("{n}s"),
+                })
+            },
+            |s, args| {
+                // Anything typed without a number in it means never.
+                let seconds = if args.value == "Right away" {
+                    0
+                } else {
+                    fuzzy_to_int(args.value, -1)
+                };
+                s.set(&keys::HIDE_CONNECTION_MESSAGES_AFTER, seconds);
+            },
+        )
+        .tooltip("Hides messages about the chat connection, like \"connected\" and \"disconnected\", after this many seconds. You can also type your own number of seconds."),
+    );
     l.add(Widget::checkbox(
         "Hide message timestamps when channel is live",
         &keys::HIDE_MESSAGE_TIMESTAMPS_WHEN_LIVE,
@@ -1154,6 +1178,39 @@ pub fn layout() -> Vec<Item> {
             .tooltip("Badges for 7TV admins, developers, and supporters"),
     );
     l.add(Widget::checkbox("BetterTTV", &keys::SHOW_BADGES_BTTV).keywords(&["bttv"]));
+    l.add(
+        Widget::checkbox("FFZ:AP", &keys::SHOW_BADGES_FFZ_AP)
+            .keywords(&["ffzap", "ffz ap"])
+            .tooltip("Badges for FFZ:AP developers, helpers and supporters"),
+    );
+    l.add(
+        Widget::checkbox("Bluzyrino", &keys::SHOW_BADGES_BLUZYRINO)
+            .tooltip("Badges from the Bluzyrino badge registry"),
+    );
+    l.add(
+        Widget::checkbox("JilChat", &keys::SHOW_BADGES_JIL_CHAT)
+            .keywords(&["jil"])
+            .tooltip("Badges from jil.chat"),
+    );
+    l.add(
+        Widget::checkbox("Wydios", &keys::SHOW_BADGES_WYDIOS)
+            .tooltip("Badges from wydios.de. Looks up each chatter once, so it is off by default"),
+    );
+    l.add(
+        Widget::checkbox("BadgeHQ", &keys::SHOW_BADGES_BADGE_HQ)
+            .keywords(&["badge hq"])
+            .tooltip("Badges from badgehq.xyz"),
+    );
+    l.add(
+        Widget::checkbox("Homies Supporter", &keys::SHOW_BADGES_HOMIES_SUPPORTER)
+            .keywords(&["chatterino homies"])
+            .tooltip("Supporter badges from Chatterino Homies"),
+    );
+    l.add(
+        Widget::checkbox("Homies Custom", &keys::SHOW_BADGES_HOMIES_CUSTOM)
+            .keywords(&["chatterino homies"])
+            .tooltip("Custom badges from Chatterino Homies"),
+    );
     l.separator();
     l.add(
         Widget::checkbox(
@@ -1400,6 +1457,17 @@ pub fn layout() -> Vec<Item> {
             &keys::FIND_ALL_USERNAMES,
         )
         .tooltip("Find mentions of users in chat without the @ prefix."),
+    );
+    l.add(
+        Widget::checkbox("Block domain highlights", &keys::BLOCK_DOMAIN_HIGHLIGHTS)
+            .tooltip("Prevent your own domain from triggering username mention highlights. Links remain clickable."),
+    );
+    l.add(
+        Widget::line_edit("Your domain", &keys::YOUR_DOMAIN, "e.g. example.com")
+            .tooltip(
+                "Your domain, without https:// or a path. Subdomains are included automatically.",
+            )
+            .enabled_if(|s| s.get(&keys::BLOCK_DOMAIN_HIGHLIGHTS)),
     );
     l.add(
         Widget::checkbox("Convert #text to channel links", &keys::CHANNEL_LINKS)

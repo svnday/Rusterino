@@ -3,6 +3,7 @@
 //! UI-free, so both renderers filter the same way.
 
 use chatterino_core::Message;
+use chatterino_core::connection_messages::ConnectionHiding;
 use chatterino_core::filters::{FilterRecord, MessageContext, filter_set_passes};
 
 /// Whether `m` passes a split's filters `filters` (filter record ids).
@@ -49,16 +50,19 @@ pub struct SplitFilter<'a> {
     pub hide_similar: bool,
     /// Changes whenever the answers may: the settings generation.
     pub settings_generation: u64,
+    /// "Hide connection messages".
+    pub connection: ConnectionHiding,
 }
 
 impl SplitFilter<'_> {
     /// Whether anything is filtered at all.
     pub fn active(&self) -> bool {
-        self.hide_similar || !self.filters.is_empty()
+        self.hide_similar || self.connection.active() || !self.filters.is_empty()
     }
 
     pub fn includes(&self, m: &Message) -> bool {
         !(self.hide_similar && m.similar)
+            && !self.connection.hides(m)
             && passes(
                 self.records,
                 self.filters,
@@ -78,6 +82,7 @@ impl SplitFilter<'_> {
         self.settings_generation.hash(&mut h);
         self.me.hash(&mut h);
         self.hide_similar.hash(&mut h);
+        self.connection.generation_key().hash(&mut h);
         h.finish()
     }
 }

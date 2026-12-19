@@ -304,6 +304,7 @@ impl ChatWindow {
                 self.applied.unwrap_or(0),
                 &split_now,
                 state.live.status.live,
+                self.session.connection_hiding(),
             );
             self.overlays.open[index].view.sync(state, Some(&filter));
         }
