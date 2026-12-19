@@ -20,6 +20,7 @@ pub mod message_menu;
 pub mod notifications;
 pub mod perf_log;
 pub mod pinned;
+pub mod polls;
 mod repaint;
 pub mod room_modes;
 mod session;
