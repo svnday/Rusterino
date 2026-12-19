@@ -70,9 +70,9 @@ fn paths_are_unique() {
     // showTextInputPlaceholder, logsUrl, stvUsercardButton, client
     // detection (8 keys), markdownParsing and fakeWebChat, plus our own
     // renderer setting, Moltorino's poll/prediction banner toggle, seven extra
-    // badge toggles and three small options (hideConnectionMessagesAfter,
-    // blockDomainHighlights, yourDomain).
-    assert_eq!(keys::ALL_PATHS.len(), 271);
+    // badge toggles, three small options (hideConnectionMessagesAfter,
+    // blockDomainHighlights, yourDomain) and nine activity feed settings.
+    assert_eq!(keys::ALL_PATHS.len(), 280);
 }
 
 #[test]

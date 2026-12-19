@@ -1129,6 +1129,7 @@ fn split_channel_name(split: &Split) -> Option<String> {
         "mentions" => Some(MENTIONS_CHANNEL.to_owned()),
         "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
         "live" => Some(LIVE_CHANNEL.to_owned()),
+        "activity" => Some(chatterino_core::ACTIVITY_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
         _ => split.twitch_channel().map(|c| Channel::new(c).name),
     }
@@ -1140,6 +1141,7 @@ fn split_title(split: &Split) -> String {
         "mentions" => "Mentions".to_owned(),
         "automod" => "AutoMod".to_owned(),
         "live" => "Live".to_owned(),
+        "activity" => "Activity".to_owned(),
         "whispers" => "Whispers".to_owned(),
         _ => split_channel_name(split).unwrap_or_else(|| "empty".to_owned()),
     }

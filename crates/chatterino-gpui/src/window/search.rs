@@ -61,7 +61,7 @@ impl ChatWindow {
             .flat_map(|tab| tab.splits.splits())
             .filter(|s| match split {
                 Some(id) => s.id == id,
-                None => s.kind != "automod",
+                None => s.kind != "automod" && s.kind != "activity",
             })
             .filter_map(super::split_channel_name)
             .collect();
