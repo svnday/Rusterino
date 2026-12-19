@@ -130,6 +130,8 @@ pub struct UserRoles {
     pub is_staff: bool,
     /// `roles.isStaff` is `false` rather than `null`.
     pub is_ex_staff: bool,
+    /// The profile banner's URL (Moltorino's usercard banner), if any.
+    pub banner: Option<String>,
 }
 
 impl UserRoles {
@@ -150,6 +152,11 @@ impl UserRoles {
                 .unwrap_or(false),
             is_staff: flag("isStaff"),
             is_ex_staff: role("isStaff") == Some(&Value::Bool(false)),
+            banner: user
+                .get("banner")
+                .and_then(Value::as_str)
+                .filter(|b| b.starts_with("https://"))
+                .map(str::to_owned),
         }
     }
 
@@ -241,6 +248,14 @@ mod tests {
             "roles": {"isAffiliate": true, "isPartner": false, "isStaff": true}
         }]));
         assert_eq!(staff.label(), "Bot Affiliate Staff ");
+        assert_eq!(staff.banner, None);
+        let banner = UserRoles::from_json(&json!([{
+            "banner": "https://static-cdn.jtvnw.net/jtv_user_pictures/b-profile_banner-480.png"
+        }]));
+        assert_eq!(
+            banner.banner.as_deref(),
+            Some("https://static-cdn.jtvnw.net/jtv_user_pictures/b-profile_banner-480.png")
+        );
         let plain = UserRoles::from_json(&json!([{"roles": {"isStaff": null}}]));
         assert_eq!(plain.label(), "");
         assert_eq!(UserRoles::from_json(&json!([])).label(), "");

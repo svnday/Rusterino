@@ -790,6 +790,13 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::checkbox(
+            "Hide usercard banners",
+            &keys::STREAMER_MODE_HIDE_USERCARD_BANNERS,
+        )
+        .tooltip("Prevent potentially explicit banners from showing."),
+    );
+    l.add(
+        Widget::checkbox(
             "Hide link thumbnails",
             &keys::STREAMER_MODE_HIDE_LINK_THUMBNAILS,
         )
@@ -1255,6 +1262,23 @@ pub fn layout() -> Vec<Item> {
         Widget::checkbox("\"7TV User\" usercard button", &keys::STV_USERCARD_BUTTON)
             .tooltip("Add \"7TV User\" button to usercard directly (needs the 7TV profile picture setting, which loads the 7TV user)")
             .keywords(&["seventv"]),
+    );
+    l.add(
+        Widget::checkbox(
+            "Show name history button in usercard",
+            &keys::SHOW_USERCARD_NAME_HISTORY_BUTTON,
+        )
+        .tooltip("Add an \"aka\" button that lists the user's previous names, from logs.zonian.dev")
+        .keywords(&["aka", "username", "rename"]),
+    );
+    l.add(
+        Widget::checkbox("Show usercard banners", &keys::SHOW_USERCARD_BANNERS)
+            .tooltip("Show the user's profile banner on their usercard if they have one."),
+    );
+    l.add(
+        Widget::checkbox("Show logs view in usercard", &keys::SHOW_USERCARD_LOGS_VIEW)
+            .tooltip("Add a \"Logs view\" button that shows the user's logged messages in the channel, from logs.zonian.dev")
+            .keywords(&["logs", "history"]),
     );
     l.add(
         Widget::checkbox("Load AVIF images (experimental)", &keys::ALLOW_AVIF_IMAGES)
