@@ -10,7 +10,13 @@ in the next stable release.
 
 ## Unreleased
 
-Nothing yet.
+- **More third-party badges**: FFZ:AP, Bluzyrino, JilChat, Wydios, BadgeHQ
+  and Homies (supporter and custom), each with its own toggle under
+  Settings > General > Badges. Wydios is off by default.
+- **Hide connection messages** after a delay (or right away) in
+  Settings > General.
+- **Block domain highlights**: set "Your domain" so a username that is part
+  of your own domain no longer highlights you.
 
 ## 0.1.2
 

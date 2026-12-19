@@ -36,6 +36,7 @@ pub(super) fn split_filter<'a>(
     settings_generation: u64,
     split: &'a Split,
     live: bool,
+    connection: chatterino_core::connection_messages::ConnectionHiding,
 ) -> SplitFilter<'a> {
     SplitFilter {
         records: &filters.records,
@@ -45,6 +46,7 @@ pub(super) fn split_filter<'a>(
         live,
         hide_similar: settings.get(&keys::HIDE_SIMILAR),
         settings_generation,
+        connection,
     }
 }
 

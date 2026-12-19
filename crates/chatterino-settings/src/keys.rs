@@ -226,6 +226,27 @@ settings! {
     SHOW_BADGES_CHATTERINO: bool = "/appearance/badges/chatterino", true;
     /// C++ `showBadgesFfz`.
     SHOW_BADGES_FFZ: bool = "/appearance/badges/ffz", true;
+    /// Moltorino `showBadgesFfzAp`.
+    SHOW_BADGES_FFZ_AP: bool = "/appearance/badges/ffzap", true;
+    /// Moltorino `showBadgesBluzyrino`.
+    SHOW_BADGES_BLUZYRINO: bool = "/appearance/badges/bluzyrino", true;
+    /// Moltorino `showBadgesJilChat`.
+    SHOW_BADGES_JIL_CHAT: bool = "/appearance/badges/jilchat", true;
+    /// Moltorino `showBadgesWydios` (off: few people use it).
+    SHOW_BADGES_WYDIOS: bool = "/appearance/badges/wydios", false;
+    /// Moltorino `showBadgesBadgeHQ`.
+    SHOW_BADGES_BADGE_HQ: bool = "/appearance/badges/badgehq", true;
+    /// Moltorino `showBadgesHomiesSupporter`.
+    SHOW_BADGES_HOMIES_SUPPORTER: bool = "/appearance/badges/homies/supporter", true;
+    /// Moltorino `showBadgesHomiesCustom`.
+    SHOW_BADGES_HOMIES_CUSTOM: bool = "/appearance/badges/homies/custom", true;
+    /// Moltorino `hideConnectionMessagesAfter`: seconds, -1 never, 0 right away.
+    HIDE_CONNECTION_MESSAGES_AFTER: i32 = "/appearance/messages/hideConnectionMessagesAfter", -1;
+    /// Moltorino `blockDomainHighlights`: your own domain doesn't trigger
+    /// the username highlight.
+    BLOCK_DOMAIN_HIGHLIGHTS: bool = "/client/blockDomainHighlights", false;
+    /// Moltorino `yourDomain`.
+    YOUR_DOMAIN: String = "/client/yourDomain", String::new();
     /// C++ `useCustomFfzModeratorBadges`.
     USE_CUSTOM_FFZ_MODERATOR_BADGES: bool = "/appearance/badges/useCustomFfzModeratorBadges", true;
     /// C++ `useCustomFfzVipBadges`.
