@@ -4,6 +4,7 @@ mod alerts;
 mod channel_picker;
 mod chat;
 mod chatter_list;
+mod collapse;
 mod confirm;
 mod dialogs;
 mod emote_picker;
@@ -86,6 +87,7 @@ struct SplitView {
     /// The scrollbar's marks, and where the thumb is held while dragged.
     bar: std::cell::RefCell<scrollbar::BarMarks>,
     bar_grab: std::rc::Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    collapse: collapse::Collapse,
 }
 
 struct Seen {
@@ -111,6 +113,7 @@ impl SplitView {
             pauses: Default::default(),
             bar: Default::default(),
             bar_grab: Default::default(),
+            collapse: Default::default(),
         }
     }
 
@@ -481,6 +484,7 @@ impl ChatWindow {
         self.style.lowercase_links = s.get(&keys::LOWERCASE_DOMAINS);
         self.style.reply_button = s.get(&keys::SHOW_REPLY_BUTTON);
         self.style.remove_emote_spaces = s.get(&keys::REMOVE_SPACES_BETWEEN_EMOTES);
+        self.style.wrap_ascii_art = s.get(&keys::WRAP_ASCII_ART);
         self.style.font_weight =
             gpui::FontWeight(s.get(&keys::CHAT_FONT_WEIGHT).clamp(100, 900) as f32);
         self.style.bold_weight = gpui::FontWeight(chatterino_settings::username_boldness(
@@ -713,6 +717,7 @@ impl ChatWindow {
         match message {
             Some((seq, ordinal, message)) => {
                 let row = message_row(seq, &message, style, &mut assets);
+                let row = self.collapse_row(split, seq, &message, style, on_action, row);
                 let row = self.paint_row(split, seq, ordinal, row);
                 // Outline the reply target (`ChannelView::paintEvent`).
                 if self

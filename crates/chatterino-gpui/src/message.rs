@@ -94,6 +94,8 @@ pub struct Style {
     pub reply_button: bool,
     /// `removeSpacesBetweenEmotes`.
     pub remove_emote_spaces: bool,
+    /// `wrapAsciiArt`.
+    pub wrap_ascii_art: bool,
     /// `currentFontWeight`: the weight of normal chat text.
     pub font_weight: FontWeight,
     /// `boldScale`: the weight of names and other bold text.
@@ -130,6 +132,8 @@ fn builtin_button(image: ActionImage<'_>) -> Option<Loaded> {
 /// What a click in a message asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatAction {
+    /// A click on a cut message opens it (`handleMouseClick`).
+    Expand(u64),
     /// `Link::Url`.
     OpenLink(String),
     /// A moderation button (`Link::UserAction`): run its command with
@@ -394,6 +398,7 @@ impl Style {
             lowercase_links: true,
             reply_button: false,
             remove_emote_spaces: false,
+            wrap_ascii_art: false,
             font_weight: FontWeight::NORMAL,
             bold_weight: FontWeight::SEMIBOLD,
             emote_images: true,
@@ -1299,6 +1304,15 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
         && let Some(color) = msg.rare.highlight_color
     {
         row = row.bg(theme_color([color.r, color.g, color.b, color.a]));
+    }
+    // `MessageFlag::AsciiArt`: art wraps where it does on Twitch.
+    if style.wrap_ascii_art
+        && msg.kind == MessageKind::Chat
+        && chatterino_core::ascii_art::is_ascii_art(&msg.text)
+    {
+        row = row.max_w(px(
+            chatterino_core::ascii_art::ASCII_ART_WIDTH * style.zoom + 16.0
+        ));
     }
     if let Some(on_layout) = out.assets.on_layout.cloned() {
         row = row.on_children_prepainted(move |bounds, _, _| on_layout(seq, bounds));
