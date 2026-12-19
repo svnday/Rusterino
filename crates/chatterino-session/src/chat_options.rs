@@ -2,6 +2,7 @@
 //! image cache on disk.
 
 use chatterino_core::paths::Paths;
+use chatterino_providers::ImageSet;
 use chatterino_providers::badges::BadgeSource;
 use chatterino_providers::cache::DiskCache;
 use chatterino_settings::{Settings, keys};
@@ -149,6 +150,21 @@ pub fn completion_settings(settings: &Settings) -> chatterino_core::completion::
     }
 }
 
+/// The image size tooltips load: 2x, shown as large as the 4x one C++
+/// shows. An animated 4x image has 4 times the pixels of 2x, often 10 MB
+/// or more per hovered emote; with busy chats on Windows, committed memory
+/// jumped while hovering and stayed (Julian chose this on 2026-12-19).
+const TOOLTIP_IMAGE_SCALE: f32 = 2.0;
+
+/// A tooltip's image: the 2x one ([`TOOLTIP_IMAGE_SCALE`]) and how much
+/// to enlarge it so it is as large as the largest image of `set`.
+pub fn tooltip_image(set: &ImageSet) -> Option<(String, f32)> {
+    let shown = set.best_for(TOOLTIP_IMAGE_SCALE)?;
+    let largest = set.best_for(f32::MAX).unwrap_or(shown);
+    let zoom = (shown.scale / largest.scale.max(f32::EPSILON)).max(1.0);
+    Some((shown.url.clone(), zoom))
+}
+
 /// A Twitch badge's tooltip (`MessageBuilder::appendTwitchBadges`): cheer
 /// badges say their amount, subscriber badges their tier and months.
 pub fn badge_tooltip(
@@ -229,4 +245,20 @@ pub async fn read_local_image(url: &str) -> Result<Vec<u8>, chatterino_providers
         tracing::warn!(path = %path.display(), %err, "could not read image");
         chatterino_providers::FetchError::NotFound
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltips_load_2x_shown_as_large_as_4x() {
+        let url = |s: &str| Some(s.to_owned());
+        let full = ImageSet::from_urls([url("1x"), url("2x"), url("4x")], [28.0, 28.0]);
+        assert_eq!(tooltip_image(&full), Some(("2x".to_owned(), 2.0)));
+        let small = ImageSet::from_urls([url("1x"), None, None], [28.0, 28.0]);
+        assert_eq!(tooltip_image(&small), Some(("1x".to_owned(), 1.0)));
+        let two = ImageSet::from_urls([url("1x"), url("2x"), None], [28.0, 28.0]);
+        assert_eq!(tooltip_image(&two), Some(("2x".to_owned(), 1.0)));
+    }
 }

@@ -203,7 +203,12 @@ pub fn frame_now(delays: &[Duration], window: &Window, _cx: &mut App) -> usize {
 /// `image`, filling its parent, animated by the shared clock.
 pub fn image(image: Arc<gpui::Image>) -> impl IntoElement {
     canvas(
-        move |_, window, cx| image.use_render_image(window, cx),
+        move |_, window, cx| {
+            let data = image.clone().use_render_image(window, cx)?;
+            // Counted toward the image budget (images.rs).
+            crate::images::note_decoded(&image, &data);
+            Some(data)
+        },
         |bounds, data, window, cx| {
             let Some(data) = data else { return };
             let frame = current_frame(&data, window, cx);
