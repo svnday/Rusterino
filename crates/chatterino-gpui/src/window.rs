@@ -472,7 +472,10 @@ impl ChatWindow {
         self.style.zoom = zoom;
         let colors = self.input_colors();
         for entry in self.inputs.values() {
-            entry.input.update(cx, |input, _| input.colors = colors);
+            entry.input.update(cx, |input, _| {
+                input.colors = colors;
+                input_extras::apply_input_limit(&self.session.settings, input);
+            });
         }
         self.style.announcement_header = s.get(&keys::SHOW_ANNOUNCEMENT_HEADER);
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
@@ -594,7 +597,11 @@ impl ChatWindow {
             let id = split.id;
             let colors = self.input_colors();
             self.inputs.entry(id).or_insert_with(|| {
-                let input = cx.new(|cx| ChatInput::new(colors, cx));
+                let input = cx.new(|cx| {
+                    let mut input = ChatInput::new(colors, cx);
+                    input_extras::apply_input_limit(&self.session.settings, &mut input);
+                    input
+                });
                 let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
                     if let Some(sent) = this.send(id, text, cx) {
                         this.sent(id, &sent);
