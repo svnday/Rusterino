@@ -92,35 +92,7 @@ fn font_size(style: FontStyle, chat_size: i32) -> f32 {
     }
 }
 
-/// `getUsernameBoldness`: the legacy `boldScale` mapped to the nearest
-/// OpenType weight, using Qt's table and its early stop.
-pub fn username_boldness(bold_scale: f32) -> i32 {
-    const MAP: [(i32, i32); 9] = [
-        (0, 100),
-        (12, 200),
-        (25, 300),
-        (50, 400),
-        (57, 500),
-        (63, 600),
-        (75, 700),
-        (81, 800),
-        (87, 900),
-    ];
-    // `IntSetting` reads the float setting as an int.
-    let target = bold_scale as i32;
-    let mut result = 500;
-    let mut closest = i32::MAX;
-    for (old, new) in MAP {
-        let dist = (old - target).abs();
-        if dist < closest {
-            result = new;
-            closest = dist;
-        } else {
-            break;
-        }
-    }
-    result
-}
+pub use chatterino_settings::username_boldness;
 
 /// Which loaded face a style uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

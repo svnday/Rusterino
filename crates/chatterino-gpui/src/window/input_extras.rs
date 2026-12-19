@@ -2,7 +2,8 @@
 //! length, the send button, and `showEmptyInputBox`.
 
 use chatterino_core::layout::Split;
-use chatterino_settings::keys;
+use chatterino_settings::enums::MessageOverflow;
+use chatterino_settings::{Settings, keys};
 use gpui::{Context, Div, Focusable, SharedString, div, prelude::*, px};
 
 use super::{ChatWindow, split_channel_name};
@@ -10,6 +11,14 @@ use crate::message::theme_color;
 
 /// `TWITCH_MESSAGE_LIMIT`, in characters.
 const TWITCH_MESSAGE_LIMIT: usize = 500;
+
+/// `messageOverflow` for a split's input box.
+pub(super) fn apply_input_limit(settings: &Settings, input: &mut crate::input::ChatInput) {
+    let overflow = settings.get(&keys::MESSAGE_OVERFLOW);
+    input.limit =
+        (overflow != MessageOverflow::Allow).then(|| (TWITCH_MESSAGE_LIMIT, gpui::rgb(0xff0000)));
+    input.prevent_overflow = overflow == MessageOverflow::Prevent;
+}
 
 impl ChatWindow {
     /// The text in `split`'s input box.
@@ -85,6 +94,9 @@ impl ChatWindow {
                     .text_color(color)
                     .child(SharedString::from(length.to_string())),
             );
+        }
+        if let Some(wait) = split_channel_name(split).and_then(|name| self.send_wait(&name, cx)) {
+            out.push(wait);
         }
         if settings.get(&keys::SHOW_SEND_BUTTON) {
             let id = split.id;

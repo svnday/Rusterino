@@ -610,15 +610,6 @@ impl ChatterinoApp {
             self.load_theme();
         }
         self.load_appearance();
-        chatterino_providers::seventv::set_allow_avif(
-            self.session.settings.get(&keys::ALLOW_AVIF_IMAGES),
-        );
-        // `Emojis::loadEmojiSet`: the image set for emojis in new messages.
-        if let Some(style) = chatterino_core::emoji::Style::from_name(
-            self.session.settings.get(&keys::EMOJI_SET).name(),
-        ) {
-            chatterino_core::emoji::set_style(style);
-        }
     }
 
     /// `/c2-theme-autoreload`: re-reads the theme file every 500 ms.
@@ -2625,7 +2616,7 @@ impl ChatterinoApp {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
-                stream_thumbnail_url(
+                chatterino_core::split_header::stream_thumbnail_url(
                     &c.name,
                     self.session.settings.get(&keys::THUMBNAIL_SIZE_STREAM),
                     now,
@@ -3780,24 +3771,6 @@ fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick) {
     });
 }
 
-/// `SplitHeader::updateChannelText`: the live preview for
-/// `thumbnailSizeStream` (1 small, 2 medium, 3 large, otherwise none). The
-/// URL changes every 5 minutes so the picture stays fresh
-/// (`THUMBNAIL_MAX_AGE_MS`).
-fn stream_thumbnail_url(login: &str, size: i32, now_secs: u64) -> Option<String> {
-    let dims = match size {
-        1 => "80x45",
-        2 => "160x90",
-        3 => "360x203",
-        _ => return None,
-    };
-    Some(format!(
-        "https://static-cdn.jtvnw.net/previews-ttv/live_user_{}-{dims}.jpg?t={}",
-        login.to_lowercase(),
-        now_secs / 300
-    ))
-}
-
 /// The input box settings (`showMessageLength`, `showSendButton`,
 /// `messageOverflow`) and the reply prefix color.
 fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputStyle {
@@ -3844,16 +3817,6 @@ fn split_channel_name(split: &Split) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn stream_thumbnails_follow_the_size_setting() {
-        assert_eq!(super::stream_thumbnail_url("Forsen", 0, 0), None);
-        assert_eq!(
-            super::stream_thumbnail_url("Forsen", 2, 600).as_deref(),
-            Some("https://static-cdn.jtvnw.net/previews-ttv/live_user_forsen-160x90.jpg?t=2")
-        );
-        assert!(super::stream_thumbnail_url("a", 3, 0).is_some_and(|u| u.contains("-360x203.jpg")));
-    }
 
     #[test]
     fn automod_errors_match_twitch_account() {

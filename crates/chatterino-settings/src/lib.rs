@@ -49,6 +49,36 @@ pub fn clamped_ui_scale(settings: &Settings) -> f32 {
     settings.get(&keys::UI_SCALE).clamp(0.2, 10.0)
 }
 
+/// `getUsernameBoldness`: the legacy `boldScale` mapped to the nearest
+/// OpenType weight, using Qt's table and its early stop.
+pub fn username_boldness(bold_scale: f32) -> i32 {
+    const MAP: [(i32, i32); 9] = [
+        (0, 100),
+        (12, 200),
+        (25, 300),
+        (50, 400),
+        (57, 500),
+        (63, 600),
+        (75, 700),
+        (81, 800),
+        (87, 900),
+    ];
+    // `IntSetting` reads the float setting as an int.
+    let target = bold_scale as i32;
+    let mut result = 500;
+    let mut closest = i32::MAX;
+    for (old, new) in MAP {
+        let dist = (old - target).abs();
+        if dist < closest {
+            result = new;
+            closest = dist;
+        } else {
+            break;
+        }
+    }
+    result
+}
+
 /// `Settings::setClampedUiScale`.
 pub fn set_clamped_ui_scale(settings: &mut Settings, value: f32) {
     settings.set(&keys::UI_SCALE, value.clamp(0.2, 10.0));

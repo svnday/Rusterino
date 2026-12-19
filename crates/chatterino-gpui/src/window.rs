@@ -4,6 +4,7 @@ mod alerts;
 mod channel_picker;
 mod chat;
 mod chatter_list;
+mod collapse;
 mod confirm;
 mod dialogs;
 mod emote_picker;
@@ -13,6 +14,7 @@ mod go_to_message;
 mod header;
 mod hotkeys;
 mod input_extras;
+mod input_live;
 mod login;
 mod manage;
 mod menu;
@@ -29,9 +31,11 @@ mod scrollbar;
 mod search;
 mod selection;
 mod settings;
+mod smooth;
 mod split_drag;
 mod split_filters;
 mod split_menu;
+mod stream_thumbnail;
 mod streamlink;
 mod tab_highlights;
 mod tab_history;
@@ -85,6 +89,11 @@ struct SplitView {
     /// The scrollbar's marks, and where the thumb is held while dragged.
     bar: std::cell::RefCell<scrollbar::BarMarks>,
     bar_grab: std::rc::Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    collapse: collapse::Collapse,
+    /// Messages that came at the bottom while following, since the
+    /// slide last looked.
+    appended: usize,
+    slide: smooth::Slide,
 }
 
 struct Seen {
@@ -110,6 +119,9 @@ impl SplitView {
             pauses: Default::default(),
             bar: Default::default(),
             bar_grab: Default::default(),
+            collapse: Default::default(),
+            appended: 0,
+            slide: Default::default(),
         }
     }
 
@@ -156,6 +168,9 @@ impl SplitView {
                     self.list.splice(0..dropped, 0);
                 }
                 if len > kept {
+                    if self.list.is_following_tail() && kept > 0 {
+                        self.appended += len - kept;
+                    }
                     self.list.splice(kept..kept, len - kept);
                 }
             }
@@ -244,6 +259,9 @@ pub struct ChatWindow {
     last_read_watch: message_look::LastReadWatch,
     /// "Pause while holding a key": that key alone is held.
     pause_modifier_held: bool,
+    input_live: input_live::InputLive,
+    slide_clock: smooth::SlideClock,
+    thumbnail: stream_thumbnail::Thumbnail,
     zoom: zoom::Zoom,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
@@ -371,6 +389,9 @@ impl ChatWindow {
             paint: Default::default(),
             last_read_watch: Default::default(),
             pause_modifier_held: false,
+            input_live: Default::default(),
+            slide_clock: Default::default(),
+            thumbnail: Default::default(),
             zoom: Default::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
@@ -417,6 +438,7 @@ impl ChatWindow {
         self.session.emotes.poll(&mut self.session.state);
         self.emote_picker_tick(cx);
         // A loaded image can be another size than the space kept for it.
+        self.poll_thumbnail();
         if self.images.poll(cx) {
             for view in self.splits.values() {
                 view.list.remeasure();
@@ -462,7 +484,10 @@ impl ChatWindow {
         self.style.zoom = zoom;
         let colors = self.input_colors();
         for entry in self.inputs.values() {
-            entry.input.update(cx, |input, _| input.colors = colors);
+            entry.input.update(cx, |input, _| {
+                input.colors = colors;
+                input_extras::apply_input_limit(&self.session.settings, input);
+            });
         }
         self.style.announcement_header = s.get(&keys::SHOW_ANNOUNCEMENT_HEADER);
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
@@ -475,6 +500,31 @@ impl ChatWindow {
         self.style.zero_width = s.get(&keys::ENABLE_ZERO_WIDTH_EMOTES);
         self.style.gigantified_scale = s.get(&keys::GIGANTIFIED_EMOTE_SCALE);
         self.style.color_usernames = s.get(&keys::COLOR_USERNAMES);
+        self.style.lowercase_links = s.get(&keys::LOWERCASE_DOMAINS);
+        self.style.reply_button = s.get(&keys::SHOW_REPLY_BUTTON);
+        self.style.remove_emote_spaces = s.get(&keys::REMOVE_SPACES_BETWEEN_EMOTES);
+        self.style.wrap_ascii_art = s.get(&keys::WRAP_ASCII_ART);
+        let clients = s.get(&keys::CLIENT_DETECTION);
+        let color = |key: &chatterino_settings::Setting<String>| {
+            chatterino_core::theme::parse_color(&s.get(key)).map_or(gpui::rgba(0), theme_color)
+        };
+        self.style.client_colors =
+            (clients && s.get(&keys::CLIENT_DETECTION_HIGHLIGHTS)).then(|| {
+                [
+                    color(&keys::WEBCHAT_COLOR),
+                    color(&keys::ANDROID_COLOR),
+                    color(&keys::IOS_COLOR),
+                    color(&keys::MOBILE_NEW_COLOR),
+                ]
+            });
+        self.style.client_icons = clients && s.get(&keys::CLIENT_DETECTION_ICON);
+        self.style.twitch_gifs = s.get(&keys::SHOW_TWITCH_GIFS);
+        self.style.twitch_gif_scale = s.get(&keys::TWITCH_GIF_SCALE);
+        self.style.font_weight =
+            gpui::FontWeight(s.get(&keys::CHAT_FONT_WEIGHT).clamp(100, 900) as f32);
+        self.style.bold_weight = gpui::FontWeight(chatterino_settings::username_boldness(
+            s.get(&keys::BOLD_SCALE),
+        ) as f32);
         self.style.bold_usernames = s.get(&keys::BOLD_USERNAMES);
         self.paint = message_look::PaintOptions::from_settings(s, &self.theme);
         crate::animation::set_playing(
@@ -499,6 +549,8 @@ impl ChatWindow {
             || streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_MOD_ACTIONS);
         self.style.hide_restricted =
             streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS);
+        self.style.hide_blocked_term_automod = s.get(&keys::SHOW_BLOCKED_TERM_AUTOMOD_MESSAGES)
+            == chatterino_settings::enums::ShowModerationState::Never;
         // `moderationActions`: drawn in splits in moderation mode.
         let actions = chatterino_session::moderation_actions(s);
         self.moderation_style = (!actions.is_empty()).then(|| {
@@ -537,6 +589,7 @@ impl ChatWindow {
     fn sync_views(&mut self, cx: &mut Context<Self>) {
         self.record_tab_visit();
         self.watch_last_read_tabs();
+        self.watch_input_pulses(cx);
         let shown = self.session.layout.windows.iter().filter_map(|window| {
             let tabs = &window.tabs;
             tabs.iter().find(|t| t.selected).or(tabs.first())
@@ -570,7 +623,11 @@ impl ChatWindow {
             let id = split.id;
             let colors = self.input_colors();
             self.inputs.entry(id).or_insert_with(|| {
-                let input = cx.new(|cx| ChatInput::new(colors, cx));
+                let input = cx.new(|cx| {
+                    let mut input = ChatInput::new(colors, cx);
+                    input_extras::apply_input_limit(&self.session.settings, &mut input);
+                    input
+                });
                 let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
                     if let Some(sent) = this.send(id, text, cx) {
                         this.sent(id, &sent);
@@ -596,6 +653,7 @@ impl ChatWindow {
                 typing::SplitInput::new(input, [sent, keys, cancelled])
             });
         }
+        self.start_slides(cx);
     }
 
     /// Typing goes to the shown tab's first split.
@@ -699,6 +757,7 @@ impl ChatWindow {
         match message {
             Some((seq, ordinal, message)) => {
                 let row = message_row(seq, &message, style, &mut assets);
+                let row = self.collapse_row(split, seq, &message, style, on_action, row);
                 let row = self.paint_row(split, seq, ordinal, row);
                 // Outline the reply target (`ChannelView::paintEvent`).
                 if self
@@ -805,7 +864,9 @@ impl ChatWindow {
                                 },
                             )
                         })
-                        .size_full(),
+                        .size_full()
+                        .relative()
+                        .top(self.slide_offset(id)),
                     )
             }
             _ => div().id("no-chat").flex_1(),
@@ -826,7 +887,7 @@ impl ChatWindow {
             .font_family(self.style.font.clone())
             .text_size(self.style.font_size)
             .line_height(self.style.font_size * 1.3)
-            .bg(theme_color(splits.input.background))
+            .bg(self.input_background(split.id))
             .border_t_1()
             .border_color(theme_color(splits.header.border))
             .child(
@@ -870,6 +931,7 @@ impl ChatWindow {
             .min_h_0()
             .w_full()
             .child(chat.size_full())
+            .children(self.slide_watch(split.id))
             .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
             .children(self.wheel_multiplier(split.id))
             .children(self.go_bottom_bar(split.id, cx))
