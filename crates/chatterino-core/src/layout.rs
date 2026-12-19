@@ -213,6 +213,7 @@ impl SplitTree {
                     "mentions" => "Mentions".to_owned(),
                     "automod" => "AutoMod".to_owned(),
                     "live" => "Live".to_owned(),
+                    "activity" => "Activity".to_owned(),
                     "whispers" => "Whispers".to_owned(),
                     _ => s.channel.clone(),
                 },

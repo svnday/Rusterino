@@ -71,9 +71,10 @@ fn paths_are_unique() {
     // detection (8 keys), markdownParsing and fakeWebChat, plus our own
     // renderer setting, Moltorino's poll/prediction banner toggle, seven extra
     // badge toggles, three small options (hideConnectionMessagesAfter,
-    // blockDomainHighlights, yourDomain) and four usercard settings (name
-    // history button, banners, logs view, streamer-mode banner hiding).
-    assert_eq!(keys::ALL_PATHS.len(), 275);
+    // blockDomainHighlights, yourDomain), nine activity feed settings and
+    // four usercard settings (name history button, banners, logs view,
+    // streamer-mode banner hiding).
+    assert_eq!(keys::ALL_PATHS.len(), 284);
 }
 
 #[test]

@@ -921,6 +921,49 @@ pub fn layout() -> Vec<Item> {
         },
     ));
 
+    l.title("Activity Feed");
+    l.description("An Activity split (pick \"Activity\" when choosing a split's channel) shows these alerts from your open channels in one place. Right-click an alert to hide its user or its kind.");
+    l.add(Widget::checkbox("Subs", &keys::ACTIVITY_FEED_SUBS));
+    l.add(Widget::checkbox(
+        "Gifted subs",
+        &keys::ACTIVITY_FEED_GIFT_SUBS,
+    ));
+    l.add(Widget::checkbox(
+        "Cheers and donations",
+        &keys::ACTIVITY_FEED_BITS,
+    ));
+    l.add(Widget::int_input(
+        "Minimum bits",
+        &keys::ACTIVITY_FEED_MIN_BITS,
+        0,
+        1_000_000,
+        100,
+        "",
+    ));
+    l.add(Widget::checkbox("Raids", &keys::ACTIVITY_FEED_RAIDS));
+    l.add(Widget::checkbox(
+        "Reward redemptions",
+        &keys::ACTIVITY_FEED_REDEMPTIONS,
+    ));
+    l.add(Widget::checkbox(
+        "Watch streaks and bits badges",
+        &keys::ACTIVITY_FEED_WATCH_STREAKS,
+    ));
+    l.add(
+        Widget::line_edit(
+            "Only these channels",
+            &keys::ACTIVITY_FEED_CHANNELS,
+            "All open channels",
+        )
+        .tooltip(
+            "Channel names separated by spaces or commas. Leave empty for every open channel.",
+        ),
+    );
+    l.add(
+        Widget::line_edit("Hidden users", &keys::ACTIVITY_FEED_HIDDEN_USERS, "Nobody")
+            .tooltip("Usernames separated by spaces or commas whose alerts are left out."),
+    );
+
     l.navigation_spacing();
     l.title("Beta");
     // `Version::isSupportedOS`: Windows, macOS and Linux get builds.
@@ -1794,6 +1837,7 @@ mod tests {
                 "Emotes",
                 "Streamer Mode",
                 "Link Previews",
+                "Activity Feed",
                 "Beta",
                 "Browser Integration",
                 "AppData & Cache",

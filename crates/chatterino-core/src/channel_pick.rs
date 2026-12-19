@@ -6,7 +6,7 @@ use crate::layout::{MultiSpec, Split};
 use crate::multi_channel::IndicatorMode;
 
 /// The pages, in the dialog's order: what `Split::kind` becomes.
-pub const KINDS: [(&str, &str, &str); 6] = [
+pub const KINDS: [(&str, &str, &str); 7] = [
     ("twitch", "Channel", ""),
     (
         "whispers",
@@ -24,6 +24,12 @@ pub const KINDS: [(&str, &str, &str); 6] = [
         "AutoMod",
         "Shows when AutoMod catches a message in any channel you moderate.",
     ),
+    (
+        "activity",
+        "Activity",
+        "Shows subs, gifted subs, cheers, raids, redemptions and watch streaks from every open \
+         channel. Pick which in Settings > General > Activity feed.",
+    ),
     ("multi", "Multi", ""),
 ];
 
@@ -33,7 +39,8 @@ pub const MULTI_NOTE: &str = "Show multiple channels in one split. From the inpu
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelPick {
-    /// `twitch`, `whispers`, `mentions`, `live`, `automod` or `multi`.
+    /// `twitch`, `whispers`, `mentions`, `live`, `automod`, `activity` or
+    /// `multi`.
     pub kind: &'static str,
     /// The Twitch page's channel.
     pub text: String,

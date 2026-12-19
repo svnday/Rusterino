@@ -60,6 +60,7 @@ pub fn split_channel_name(split: &Split) -> Option<String> {
         "mentions" => Some(MENTIONS_CHANNEL.to_owned()),
         "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
         "live" => Some(LIVE_CHANNEL.to_owned()),
+        "activity" => Some(chatterino_core::ACTIVITY_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
         _ => split.twitch_channel().map(Channel::normalize_name),
     }

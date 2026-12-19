@@ -17,6 +17,12 @@ in the next stable release.
     month, with a filter, "Search all history" and links to lurkology.
   - **Profile banners** atop the card (off by default; Settings > General;
     hidden in streamer mode).
+- **Activity feed split** (from Moltorino): pick "Activity" when choosing a
+  split's channel to see subs, gifted subs, cheers, raids, channel point
+  redemptions and watch streaks from all your open channels in one place.
+  Choose which alerts show (and a minimum for cheers, only some channels,
+  hidden users) in Settings > General > Activity Feed, or right-click an
+  alert to hide its user or its kind. Works in both renderers.
 - **More third-party badges**: FFZ:AP, Bluzyrino, JilChat, Wydios, BadgeHQ
   and Homies (supporter and custom), each with its own toggle under
   Settings > General > Badges. Wydios is off by default.

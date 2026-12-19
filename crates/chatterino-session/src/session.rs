@@ -411,6 +411,7 @@ impl Session {
         );
         self.state.set_markdown(s.get(&keys::MARKDOWN_PARSING));
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
+        self.state.activity_options = crate::activity::options(s);
         self.state
             .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
         if let Ok(mut personal) = self.state.personal_emotes.write() {
