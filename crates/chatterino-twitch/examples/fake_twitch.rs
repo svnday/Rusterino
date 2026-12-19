@@ -603,7 +603,12 @@ mod mirror {
                 for p in frame.pixels_mut() {
                     p.0[0] = p.0[0].wrapping_add(shade);
                 }
-                let delay = Delay::from_numer_denom_ms(300, 1);
+                // FAKE_GIF_MS: faster frames, like real emotes.
+                let ms = std::env::var("FAKE_GIF_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(300);
+                let delay = Delay::from_numer_denom_ms(ms, 1);
                 encoder
                     .encode_frame(Frame::from_parts(frame, 0, 0, delay))
                     .unwrap();

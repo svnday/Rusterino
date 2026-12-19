@@ -54,21 +54,6 @@ const COMPACT_EMOTES_OFFSET: f32 = 4.0;
 /// Layouts kept for messages this many entries above and below the view,
 /// so small scrolls don't lay them out again.
 const KEEP_AROUND_VIEW: usize = 20;
-/// The image size tooltips load: 2x, shown as large as the 4x one C++
-/// shows. An animated 4x image has 4 times the pixels of 2x, often 10 MB
-/// or more per hovered emote; with busy chats on Windows, committed memory
-/// jumped while hovering and stayed (Julian chose this on 2026-12-19).
-const TOOLTIP_IMAGE_SCALE: f32 = 2.0;
-
-/// A tooltip's image: the 2x one ([`TOOLTIP_IMAGE_SCALE`]) and how much
-/// to enlarge it so it is as large as the largest image of `set`.
-fn tooltip_image(set: &ImageSet) -> Option<(String, f32)> {
-    let shown = set.best_for(TOOLTIP_IMAGE_SCALE)?;
-    let largest = set.best_for(f32::MAX).unwrap_or(shown);
-    let zoom = (shown.scale / largest.scale.max(f32::EPSILON)).max(1.0);
-    Some((shown.url.clone(), zoom))
-}
-
 enum Item {
     Text {
         pos: Pos2,
@@ -142,6 +127,7 @@ pub enum ElementLink {
 }
 
 use chatterino_session::message_menu::ImageMenu;
+use chatterino_session::tooltip_image;
 
 /// Something the chat view asks the rest of the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4702,16 +4688,6 @@ pub fn theme_color([r, g, b, a]: ThemeRgba) -> Color32 {
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn tooltips_load_2x_shown_as_large_as_4x() {
-        let url = |s: &str| Some(s.to_owned());
-        let full = ImageSet::from_urls([url("1x"), url("2x"), url("4x")], [28.0, 28.0]);
-        assert_eq!(tooltip_image(&full), Some(("2x".to_owned(), 2.0)));
-        let small = ImageSet::from_urls([url("1x"), None, None], [28.0, 28.0]);
-        assert_eq!(tooltip_image(&small), Some(("1x".to_owned(), 1.0)));
-        let two = ImageSet::from_urls([url("1x"), url("2x"), None], [28.0, 28.0]);
-        assert_eq!(tooltip_image(&two), Some(("2x".to_owned(), 1.0)));
-    }
     use super::*;
     use chatterino_twitch::Badge;
 
