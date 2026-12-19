@@ -348,6 +348,18 @@ fn tag(msg: &IrcMessage, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Chatterino and 7TV-style clients append an invisible character (and a
+/// space) to a message that repeats the last one, to get past Twitch's
+/// duplicate check. Some fonts draw it as a small circle, so it's dropped.
+fn strip_duplicate_suffix(mut text: String) -> String {
+    let trimmed = text.trim_end_matches(['\u{034f}', '\u{e0000}']);
+    if trimmed.len() != text.len() {
+        let keep = trimmed.trim_end_matches(' ').len();
+        text.truncate(keep);
+    }
+    text
+}
+
 fn parse_chat_message(msg: &IrcMessage) -> Option<ChatMessage> {
     let channel = channel_name(msg.param(0)?);
     let sender_login = match &msg.prefix {
@@ -366,6 +378,7 @@ fn parse_chat_message(msg: &IrcMessage) -> Option<ChatMessage> {
         Some(action) => (action.to_owned(), true),
         None => (raw_text.to_owned(), false),
     };
+    let text = strip_duplicate_suffix(text);
 
     let reply_parent = tag(msg, "reply-parent-msg-id").map(|message_id| ReplyParent {
         message_id,
@@ -464,6 +477,16 @@ mod tests {
 
     fn event(line: &str) -> TwitchEvent {
         TwitchEvent::from_irc(IrcMessage::parse(line).unwrap())
+    }
+
+    #[test]
+    fn duplicate_check_suffix_is_dropped() {
+        assert_eq!(strip_duplicate_suffix("hello \u{034f}".to_owned()), "hello");
+        assert_eq!(
+            strip_duplicate_suffix("hello \u{e0000}".to_owned()),
+            "hello"
+        );
+        assert_eq!(strip_duplicate_suffix("hello ".to_owned()), "hello ");
     }
 
     #[test]
