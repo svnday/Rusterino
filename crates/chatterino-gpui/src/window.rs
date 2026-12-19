@@ -31,6 +31,7 @@ mod scrollbar;
 mod search;
 mod selection;
 mod settings;
+mod smooth;
 mod split_drag;
 mod split_filters;
 mod split_menu;
@@ -89,6 +90,10 @@ struct SplitView {
     bar: std::cell::RefCell<scrollbar::BarMarks>,
     bar_grab: std::rc::Rc<std::cell::Cell<Option<gpui::Pixels>>>,
     collapse: collapse::Collapse,
+    /// Messages that came at the bottom while following, since the
+    /// slide last looked.
+    appended: usize,
+    slide: smooth::Slide,
 }
 
 struct Seen {
@@ -115,6 +120,8 @@ impl SplitView {
             bar: Default::default(),
             bar_grab: Default::default(),
             collapse: Default::default(),
+            appended: 0,
+            slide: Default::default(),
         }
     }
 
@@ -161,6 +168,9 @@ impl SplitView {
                     self.list.splice(0..dropped, 0);
                 }
                 if len > kept {
+                    if self.list.is_following_tail() && kept > 0 {
+                        self.appended += len - kept;
+                    }
                     self.list.splice(kept..kept, len - kept);
                 }
             }
@@ -250,6 +260,7 @@ pub struct ChatWindow {
     /// "Pause while holding a key": that key alone is held.
     pause_modifier_held: bool,
     input_live: input_live::InputLive,
+    slide_clock: smooth::SlideClock,
     thumbnail: stream_thumbnail::Thumbnail,
     zoom: zoom::Zoom,
     focus_prompt: bool,
@@ -379,6 +390,7 @@ impl ChatWindow {
             last_read_watch: Default::default(),
             pause_modifier_held: false,
             input_live: Default::default(),
+            slide_clock: Default::default(),
             thumbnail: Default::default(),
             zoom: Default::default(),
             focus_prompt: false,
@@ -641,6 +653,7 @@ impl ChatWindow {
                 typing::SplitInput::new(input, [sent, keys, cancelled])
             });
         }
+        self.start_slides(cx);
     }
 
     /// Typing goes to the shown tab's first split.
@@ -851,7 +864,9 @@ impl ChatWindow {
                                 },
                             )
                         })
-                        .size_full(),
+                        .size_full()
+                        .relative()
+                        .top(self.slide_offset(id)),
                     )
             }
             _ => div().id("no-chat").flex_1(),
@@ -916,6 +931,7 @@ impl ChatWindow {
             .min_h_0()
             .w_full()
             .child(chat.size_full())
+            .children(self.slide_watch(split.id))
             .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
             .children(self.wheel_multiplier(split.id))
             .children(self.go_bottom_bar(split.id, cx))
