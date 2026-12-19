@@ -10,6 +10,10 @@ in the next stable release.
 
 ## Unreleased
 
+- **Hidden users**: `/hide <user>` hides a user's messages, and messages
+  that tag them, on this device only. `/unhide <user>` brings them back.
+- **Chatty highlight import**: `/importchatty <file>` converts a Chatty
+  highlight list into regex message highlights and reports what it skipped.
 - **More third-party badges**: FFZ:AP, Bluzyrino, JilChat, Wydios, BadgeHQ
   and Homies (supporter and custom), each with its own toggle under
   Settings > General > Badges. Wydios is off by default.
