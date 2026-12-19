@@ -475,6 +475,13 @@ impl ChatWindow {
         self.style.zero_width = s.get(&keys::ENABLE_ZERO_WIDTH_EMOTES);
         self.style.gigantified_scale = s.get(&keys::GIGANTIFIED_EMOTE_SCALE);
         self.style.color_usernames = s.get(&keys::COLOR_USERNAMES);
+        self.style.lowercase_links = s.get(&keys::LOWERCASE_DOMAINS);
+        self.style.reply_button = s.get(&keys::SHOW_REPLY_BUTTON);
+        self.style.font_weight =
+            gpui::FontWeight(s.get(&keys::CHAT_FONT_WEIGHT).clamp(100, 900) as f32);
+        self.style.bold_weight = gpui::FontWeight(chatterino_settings::username_boldness(
+            s.get(&keys::BOLD_SCALE),
+        ) as f32);
         self.style.bold_usernames = s.get(&keys::BOLD_USERNAMES);
         self.paint = message_look::PaintOptions::from_settings(s, &self.theme);
         crate::animation::set_playing(

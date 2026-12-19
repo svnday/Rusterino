@@ -86,6 +86,14 @@ pub struct Style {
     /// The zoom (`uiScale`, Ctrl +/-): images are this much bigger; the
     /// font size already has it.
     pub zoom: f32,
+    /// `lowercaseDomains`: links show their domain in lowercase.
+    pub lowercase_links: bool,
+    /// `showReplyButton`: a ↩ after each message that can be answered.
+    pub reply_button: bool,
+    /// `currentFontWeight`: the weight of normal chat text.
+    pub font_weight: FontWeight,
+    /// `boldScale`: the weight of names and other bold text.
+    pub bold_weight: FontWeight,
     /// `colorUsernames` and `boldUsernames`, for @mentions.
     pub color_usernames: bool,
     pub bold_usernames: bool,
@@ -378,6 +386,10 @@ impl Style {
             fade_history: false,
             emote_scale: 1.0,
             zoom: 1.0,
+            lowercase_links: true,
+            reply_button: false,
+            font_weight: FontWeight::NORMAL,
+            bold_weight: FontWeight::SEMIBOLD,
             emote_images: true,
             zero_width: true,
             gigantified_scale: 4.0,
@@ -467,7 +479,7 @@ fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
         .max_w_full()
         .relative()
         .text_color(color)
-        .font_weight(FontWeight::BOLD);
+        .font_weight(style.bold_weight);
     // An image paint stays plain, shadows included, as in egui until
     // its image is read.
     if style.badges.paint_shadows && !highlights.is_empty() {
@@ -886,7 +898,7 @@ impl Row<'_, '_> {
             .text_color(color)
             .child(SharedString::from(text.to_owned()));
         if bold {
-            word = word.font_weight(FontWeight::BOLD);
+            word = word.font_weight(self.style.bold_weight);
         }
         word
     }
@@ -1003,7 +1015,7 @@ impl Row<'_, '_> {
             let word = div()
                 .flex_none()
                 .text_color(color)
-                .font_weight(FontWeight::BOLD)
+                .font_weight(style.bold_weight)
                 .child(name);
             let action = ChatAction::UserCard {
                 login: reply.login.clone(),
@@ -1115,7 +1127,12 @@ impl Row<'_, '_> {
             }
             Word::Link(_) | Word::LinkSpan { .. } => {
                 if let Some(link) = word.link(text) {
-                    let text = format!("{}{}{}", link.prefix, link.lowercase, link.suffix);
+                    let shown = if style.lowercase_links {
+                        &link.lowercase
+                    } else {
+                        &link.original
+                    };
+                    let text = format!("{}{shown}{}", link.prefix, link.suffix);
                     self.link(
                         &text,
                         link_color,
@@ -1312,6 +1329,7 @@ fn build<'a, 'b>(
             .px(px(8.0))
             .py(px(3.0))
             .font_family(style.font.clone())
+            .font_weight(style.font_weight)
             .text_size(style.font_size)
             .line_height(style.font_size * 1.3),
         next_image: 0,
@@ -1418,6 +1436,24 @@ fn build<'a, 'b>(
                 style.text
             };
             out.words(msg, color, style.link);
+            // The reply button, not on whispers, announcements or subs.
+            if style.reply_button
+                && out.assets.can_reply
+                && msg.rare.whisper_to.is_none()
+                && !msg.traits.announcement
+                && !msg.traits.subscription
+                && let Some(id) = &msg.id
+            {
+                let action = match msg.reply.as_ref().and_then(|r| r.thread.clone()) {
+                    Some(root) => ChatAction::ViewThread {
+                        root_id: root.to_string(),
+                    },
+                    None => ChatAction::Reply {
+                        message_id: id.to_string(),
+                    },
+                };
+                out.link("\u{21a9}", style.system, false, action);
+            }
         }
     }
     out
