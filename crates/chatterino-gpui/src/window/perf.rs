@@ -1,24 +1,21 @@
 //! The performance log for the GPUI renderer, like egui's (`perf.rs` in
 //! the app crate), so the two can be compared side by side.
 //!
-//! With the "Performance log" setting on (`Misc/performance-log.txt`) or
-//! `CHATTERINO_PERF_LOG` set to a file name, a line is written every few
-//! seconds: memory, how often windows were drawn, how long building them
-//! took, chat events, and what the image store holds. The keys match
+//! With the "Performance log" setting on (a new file in
+//! `Misc/performance-logs` each start) or `CHATTERINO_PERF_LOG` set to a
+//! file name, a line is written every few seconds: how often windows were
+//! drawn, how long building them took, chat events, and what the image
+//! store holds, after the time/CPU/memory columns and header that
+//! `chatterino_session::perf_log` writes for both renderers. The keys match
 //! egui's log where they mean the same thing; `renderer=gpui` tells the
 //! logs apart.
 
-use std::fs::File;
-use std::io::Write as _;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chatterino_settings::keys;
+use chatterino_session::perf_log::{LogFile, PERF_LOG_ENV};
+use chatterino_settings::{Settings, keys};
 
 use super::ChatWindow;
-
-/// The file to write the log to (truncated at start).
-const PERF_LOG: &str = "CHATTERINO_PERF_LOG";
 
 /// How often a line is written.
 const INTERVAL: Duration = Duration::from_secs(5);
@@ -36,7 +33,7 @@ struct Counts {
 }
 
 pub(super) struct PerfLog {
-    file: Option<File>,
+    file: Option<LogFile>,
     /// Set by [`PERF_LOG`]; the setting then changes nothing.
     from_env: bool,
     setting: bool,
@@ -54,35 +51,11 @@ struct Snapshot {
     windows: usize,
 }
 
-fn create(path: &Path) -> Option<File> {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    match File::create(path) {
-        Ok(mut file) => {
-            let build = chatterino_session::updates::current_build();
-            let _ = writeln!(
-                file,
-                "# Rusterino {}{} (commit {}) GPUI renderer",
-                env!("CARGO_PKG_VERSION"),
-                if cfg!(debug_assertions) { " DEBUG" } else { "" },
-                build.commit,
-            )
-            .and_then(|()| file.flush());
-            Some(file)
-        }
-        Err(err) => {
-            tracing::warn!(?path, %err, "could not create the performance log");
-            None
-        }
-    }
-}
-
 impl PerfLog {
-    pub(super) fn from_env() -> Self {
-        let file = std::env::var_os(PERF_LOG)
+    pub(super) fn from_env(settings: &Settings) -> Self {
+        let file = std::env::var_os(PERF_LOG_ENV)
             .filter(|p| !p.is_empty())
-            .and_then(|path| create(Path::new(&path)));
+            .and_then(|_| LogFile::open("gpui", true, settings));
         Self {
             from_env: file.is_some(),
             file,
@@ -92,18 +65,23 @@ impl PerfLog {
         }
     }
 
-    fn set_enabled(&mut self, on: bool) {
+    fn set_enabled(&mut self, on: bool, settings: &Settings) {
         if self.from_env || on == self.setting {
             return;
         }
         self.setting = on;
         self.file = if on {
-            chatterino_session::performance_log_path().and_then(|p| create(&p))
+            LogFile::open("gpui", false, settings)
         } else {
             None
         };
         self.since = Instant::now();
         self.counts = Counts::default();
+    }
+
+    /// The app is closing: the file gets its end line.
+    pub(super) fn close(&mut self) {
+        self.file = None;
     }
 
     fn enabled(&self) -> bool {
@@ -128,41 +106,24 @@ impl PerfLog {
         let Some(file) = &mut self.file else { return };
         let counts = std::mem::take(&mut self.counts);
         self.since = Instant::now();
-        let line = format_line(elapsed, &counts, snap, memory());
-        if writeln!(file, "{line}")
-            .and_then(|()| file.flush())
-            .is_err()
-        {
+        let line = format_line(elapsed, &counts, snap);
+        if file.write_line(&line).is_err() {
             self.file = None;
         }
     }
 }
 
-/// What is in RAM and what is committed, in bytes.
-fn memory() -> Option<(usize, usize)> {
-    memory_stats::memory_stats().map(|m| (m.physical_mem, m.virtual_mem))
-}
-
-fn format_line(
-    elapsed: Duration,
-    counts: &Counts,
-    snap: &Snapshot,
-    process: Option<(usize, usize)>,
-) -> String {
+fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
     let secs = elapsed.as_secs_f64().max(0.001);
     let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
-    let (ram_mb, committed_mb) = process.map_or((0.0, 0.0), |(ram, c)| (mb(ram), mb(c)));
     let avg_ms = if counts.frames == 0 {
         0.0
     } else {
         counts.draw_time.as_secs_f64() * 1000.0 / f64::from(counts.frames)
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
     let [ready, loading, failed, image_bytes] = snap.images;
     format!(
-        "t={now} renderer=gpui ram_mb={ram_mb:.1} committed_mb={committed_mb:.1} fps={:.1} ticks/s={:.1} \
+        "renderer=gpui fps={:.1} ticks/s={:.1} \
          draw_ms avg={avg_ms:.2} max={:.2} events/s={:.1} focused={} windows={} channels={} messages={} \
          images ready={ready} loading={loading} failed={failed} image_mb={:.1}",
         f64::from(counts.frames) / secs,
@@ -182,7 +143,7 @@ impl ChatWindow {
     /// one is due.
     pub(super) fn perf_tick(&mut self, events: usize, cx: &gpui::App) {
         let on = self.session.settings.get(&keys::PERFORMANCE_LOG);
-        self.perf.set_enabled(on);
+        self.perf.set_enabled(on, &self.session.settings);
         if !self.perf.enabled() {
             return;
         }
@@ -223,17 +184,11 @@ mod tests {
             images: [2, 1, 0, 3 * 1024 * 1024],
             windows: 1,
         };
-        let line = format_line(
-            Duration::from_secs(5),
-            &counts,
-            &snap,
-            Some((200 * 1024 * 1024, 250 * 1024 * 1024)),
-        );
+        let line = format_line(Duration::from_secs(5), &counts, &snap);
         assert!(
-            line.contains("renderer=gpui ram_mb=200.0 committed_mb=250.0"),
+            line.starts_with("renderer=gpui fps=10.0 ticks/s=5.0"),
             "{line}"
         );
-        assert!(line.contains("fps=10.0 ticks/s=5.0"), "{line}");
         assert!(
             line.contains("draw_ms avg=2.00 max=7.00 events/s=20.0"),
             "{line}"

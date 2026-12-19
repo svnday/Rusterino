@@ -109,6 +109,7 @@ fn main() -> eframe::Result {
         .any(|a| a == crash::CRASH_RECOVERY_ARG);
     extra_channels.retain(|a| a != crash::CRASH_RECOVERY_ARG);
     chatterino_session::updates::set_build(updates::current_build());
+    chatterino_session::perf_log::set_build_line(perf::build_line());
 
     if renderer(crash_recovery) == Renderer::Gpui {
         // Left behind if GPUI dies before its window opens, so the next

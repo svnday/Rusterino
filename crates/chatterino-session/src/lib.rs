@@ -17,6 +17,7 @@ pub mod incognito;
 pub mod link_info;
 pub mod message_menu;
 pub mod notifications;
+pub mod perf_log;
 pub mod pinned;
 mod repaint;
 pub mod room_modes;
@@ -40,5 +41,5 @@ pub use chat_options::{
 pub use repaint::Repaint;
 pub use session::{
     Legacy, NOTIFIED_CHANNELS, Pumped, Session, TokenNotice, WINDOW_LAYOUT_FILENAME, helix_auth,
-    logs_dir, moderation_options, performance_log_path, settings_dir,
+    logs_dir, moderation_options, settings_dir,
 };

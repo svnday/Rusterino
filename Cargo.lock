@@ -1069,7 +1069,6 @@ dependencies = [
  "fastrand",
  "fontdb 0.24.0",
  "image",
- "memory-stats",
  "reqwest",
  "rfd",
  "serde",
@@ -1147,7 +1146,6 @@ dependencies = [
  "gpui_platform_linux",
  "gpui_platform_windows",
  "image",
- "memory-stats",
  "reqwest",
  "tokio",
  "tracing",
@@ -1213,8 +1211,10 @@ dependencies = [
  "chatterino-settings",
  "chatterino-twitch",
  "chrono",
+ "cpu-time",
  "image",
  "keyring",
+ "memory-stats",
  "mime_guess",
  "reqwest",
  "rodio",
@@ -1543,6 +1543,16 @@ dependencies = [
  "web-sys",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "cpu-time"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9e393a7668fe1fad3075085b86c781883000b4ede868f43627b34a87c8b7ded"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]

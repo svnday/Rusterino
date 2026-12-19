@@ -448,8 +448,12 @@ impl SettingsDialog {
                 }
             }
             Action::ShowPerformanceLog => {
-                if let Some(file) = chatterino_session::performance_log_path() {
+                // The newest file selected, else the (maybe empty) folder.
+                if let Some(file) = chatterino_session::perf_log::newest() {
                     show_file(&file);
+                } else if let Some(dir) = chatterino_session::perf_log::logs_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_folder(&dir);
                 }
             }
             Action::ChooseCachePath => {
