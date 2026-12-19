@@ -610,15 +610,6 @@ impl ChatterinoApp {
             self.load_theme();
         }
         self.load_appearance();
-        chatterino_providers::seventv::set_allow_avif(
-            self.session.settings.get(&keys::ALLOW_AVIF_IMAGES),
-        );
-        // `Emojis::loadEmojiSet`: the image set for emojis in new messages.
-        if let Some(style) = chatterino_core::emoji::Style::from_name(
-            self.session.settings.get(&keys::EMOJI_SET).name(),
-        ) {
-            chatterino_core::emoji::set_style(style);
-        }
     }
 
     /// `/c2-theme-autoreload`: re-reads the theme file every 500 ms.

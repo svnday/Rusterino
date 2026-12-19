@@ -368,6 +368,13 @@ impl Session {
     /// settings for every message).
     pub fn apply_chat_settings(&mut self) {
         let s = &self.settings;
+        chatterino_providers::seventv::set_allow_avif(s.get(&keys::ALLOW_AVIF_IMAGES));
+        // `Emojis::loadEmojiSet`: the image set for emojis in new messages.
+        if let Some(style) =
+            chatterino_core::emoji::Style::from_name(s.get(&keys::EMOJI_SET).name())
+        {
+            chatterino_core::emoji::set_style(style);
+        }
         self.state
             .set_highlight_settings(HighlightSettings::from_values(
                 s.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
