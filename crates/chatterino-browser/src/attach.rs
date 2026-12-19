@@ -68,10 +68,19 @@ pub fn placement(browser: Rect, dpi: Option<u32>, g: &Geometry) -> Option<Rect> 
     };
     let top = f64::from(browser.bottom) - height - border;
     let (left, top) = (left as i32, top as i32);
+    let mut right = left + width as i32;
+    // Not in C++. Twitch's chat is the page's right column, but the size
+    // the extension measures can stop a few pixels short of the window's
+    // edge, leaving a strip of the page showing. Close a small gap.
+    let edge = browser.right - border as i32;
+    let slack = (24.0 * scale) as i32;
+    if right < edge && edge - right <= slack {
+        right = edge;
+    }
     Some(Rect {
         left,
         top,
-        right: left + width as i32,
+        right,
         bottom: top + height as i32,
     })
 }
@@ -424,6 +433,9 @@ mod tests {
         let mut g = geometry(-1.0, -1.0, 340, 700);
         g.fullscreen = true;
         assert_eq!(placement(BROWSER, None, &g).unwrap().bottom, 950);
+        // A small gap to the window's right edge is closed.
+        let g = geometry(1040.0, 1.0, 340, 700);
+        assert_eq!(placement(BROWSER, None, &g).unwrap().right, 1500 - 8);
         // No size yet.
         assert_eq!(placement(BROWSER, None, &geometry(1.0, 1.0, -1, -1)), None);
     }
