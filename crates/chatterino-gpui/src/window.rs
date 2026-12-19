@@ -485,6 +485,8 @@ impl ChatWindow {
         self.style.reply_button = s.get(&keys::SHOW_REPLY_BUTTON);
         self.style.remove_emote_spaces = s.get(&keys::REMOVE_SPACES_BETWEEN_EMOTES);
         self.style.wrap_ascii_art = s.get(&keys::WRAP_ASCII_ART);
+        self.style.twitch_gifs = s.get(&keys::SHOW_TWITCH_GIFS);
+        self.style.twitch_gif_scale = s.get(&keys::TWITCH_GIF_SCALE);
         self.style.font_weight =
             gpui::FontWeight(s.get(&keys::CHAT_FONT_WEIGHT).clamp(100, 900) as f32);
         self.style.bold_weight = gpui::FontWeight(chatterino_settings::username_boldness(

@@ -94,6 +94,9 @@ pub struct Style {
     pub reply_button: bool,
     /// `removeSpacesBetweenEmotes`.
     pub remove_emote_spaces: bool,
+    /// `showTwitchGifs` and `twitchGifScale`.
+    pub twitch_gifs: bool,
+    pub twitch_gif_scale: f32,
     /// `wrapAsciiArt`.
     pub wrap_ascii_art: bool,
     /// `currentFontWeight`: the weight of normal chat text.
@@ -399,6 +402,8 @@ impl Style {
             reply_button: false,
             remove_emote_spaces: false,
             wrap_ascii_art: false,
+            twitch_gifs: true,
+            twitch_gif_scale: 1.0,
             font_weight: FontWeight::NORMAL,
             bold_weight: FontWeight::SEMIBOLD,
             emote_images: true,
@@ -609,10 +614,16 @@ impl Row<'_, '_> {
         if !self.style.emote_images {
             return None;
         }
-        let mut scale = self.style.emote_scale * self.style.zoom;
+        let mut scale = self.style.emote_scale;
         if self.giant {
             scale *= self.style.gigantified_scale;
         }
+        self.scaled_image(set, scale)
+    }
+
+    /// The image of `set` for `scale` (times the zoom), sized by it.
+    fn scaled_image(&mut self, set: &ImageSet, scale: f32) -> Option<(Option<Loaded>, [f32; 2])> {
+        let scale = scale * self.style.zoom;
         let images = &*self.assets.images;
         let image = set.best_usable(self.style.pixels_per_point * scale, |url| {
             images.failed(url)
@@ -627,6 +638,34 @@ impl Row<'_, '_> {
             None => set.size,
         };
         Some((loaded, [size[0] * scale, size[1] * scale]))
+    }
+
+    /// `addTwitchGif`: the GIF on a line of its own, scaled by
+    /// `twitchGifScale`, or a link to it without `showTwitchGifs`.
+    fn twitch_gif(&mut self, id: &str, original: &str, link_color: Rgba) {
+        let url = chatterino_core::words::twitch_gif_link(id);
+        if !self.style.twitch_gifs {
+            self.link(original, link_color, false, ChatAction::OpenLink(url));
+            return;
+        }
+        let set = chatterino_core::words::twitch_gif_images(id);
+        let Some((loaded, size)) = self.scaled_image(&set, self.style.twitch_gif_scale) else {
+            return;
+        };
+        self.line_break();
+        if self.texts.is_some() {
+            self.next_text = Some(original.to_owned());
+        }
+        let image = self.image_box(loaded, size);
+        let tip = tooltip(vec![(None, SharedString::from(original.to_owned()))]);
+        let image = self
+            .clickable(
+                div().flex_none().child(image),
+                ChatAction::OpenLink(url),
+                None,
+            )
+            .tooltip(tip);
+        self.push_any(image.into_any_element());
     }
 
     /// `appendTwitchBadges` and the third-party badges after them.
@@ -1163,11 +1202,9 @@ impl Row<'_, '_> {
                     );
                 }
             }
-            // TODO: draw the GIF (`showTwitchGifs`); its link for now.
             Word::TwitchGif { id, start, end } => {
                 let text = text.get(*start as usize..*end as usize).unwrap_or("");
-                let url = chatterino_core::words::twitch_gif_link(id);
-                self.link(text, link_color, false, ChatAction::OpenLink(url));
+                self.twitch_gif(id, text, link_color);
             }
             Word::ChannelLink { .. } => {
                 if let Some((text, name)) = word.channel_link(text) {
