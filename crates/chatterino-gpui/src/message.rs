@@ -83,6 +83,9 @@ pub struct Style {
     pub zero_width: bool,
     /// `gigantifiedEmoteScale`.
     pub gigantified_scale: f32,
+    /// The zoom (`uiScale`, Ctrl +/-): images are this much bigger; the
+    /// font size already has it.
+    pub zoom: f32,
     /// `colorUsernames` and `boldUsernames`, for @mentions.
     pub color_usernames: bool,
     pub bold_usernames: bool,
@@ -374,6 +377,7 @@ impl Style {
             disabled: theme_color(theme.messages.disabled),
             fade_history: false,
             emote_scale: 1.0,
+            zoom: 1.0,
             emote_images: true,
             zero_width: true,
             gigantified_scale: 4.0,
@@ -554,7 +558,11 @@ impl Row<'_, '_> {
     /// loaded, and its size on screen. `None` when there is none or it
     /// can't be had.
     fn image(&mut self, set: &ImageSet) -> Option<(Option<Loaded>, [f32; 2])> {
-        let image = set.best_for(self.style.pixels_per_point)?;
+        let zoom = self.style.zoom;
+        // A bigger image that failed falls back to a smaller one.
+        let images = &*self.assets.images;
+        let image =
+            set.best_usable(self.style.pixels_per_point * zoom, |url| images.failed(url))?;
         let loaded = match self.assets.images.get(&image.url) {
             Lookup::Ready(loaded) => Some(loaded),
             Lookup::Loading => None,
@@ -564,7 +572,7 @@ impl Row<'_, '_> {
             Some(loaded) => [loaded.size[0] * image.scale, loaded.size[1] * image.scale],
             None => set.size,
         };
-        Some((loaded, size))
+        Some((loaded, [size[0] * zoom, size[1] * zoom]))
     }
 
     /// `EmoteElement::addToContainer`: an emote's image for the scale
@@ -574,11 +582,14 @@ impl Row<'_, '_> {
         if !self.style.emote_images {
             return None;
         }
-        let mut scale = self.style.emote_scale;
+        let mut scale = self.style.emote_scale * self.style.zoom;
         if self.giant {
             scale *= self.style.gigantified_scale;
         }
-        let image = set.best_for(self.style.pixels_per_point * scale)?;
+        let images = &*self.assets.images;
+        let image = set.best_usable(self.style.pixels_per_point * scale, |url| {
+            images.failed(url)
+        })?;
         let loaded = match self.assets.images.get(&image.url) {
             Lookup::Ready(loaded) => Some(loaded),
             Lookup::Loading => None,
