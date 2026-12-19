@@ -2,7 +2,7 @@
 //!
 //! The same elements, in the same order, as the egui renderer's
 //! `MessageLayout::layout` (and `MessageBuilder` in the C++), minus what
-//! isn't ported yet: name paints, text selection, moderation buttons.
+//! isn't ported yet: text selection, moderation buttons.
 //!
 //! Links, names and mentions are clickable, emotes and badges have
 //! tooltips, and a right click anywhere asks for the context menu
@@ -18,7 +18,7 @@ use chatterino_core::threads::Reply;
 use chatterino_core::words::WordAction;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
-use chatterino_providers::paints::Paint;
+use chatterino_providers::paints::{Paint, PaintKind, Samples, overlay};
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::emotes::Badges;
 use chatterino_session::message_menu::ImageMenu;
@@ -29,7 +29,7 @@ use gpui::{
     Stateful, Window, div, img, prelude::*, px,
 };
 
-use crate::images::{Images, Loaded, Lookup};
+use crate::images::{Images, Loaded, Lookup, PaintSamples};
 
 /// The colors and sizes messages are drawn with.
 #[derive(Clone)]
@@ -479,43 +479,49 @@ fn rgb([r, g, b]: chatterino_core::Rgb) -> Rgba {
     theme_color([r, g, b, 255])
 }
 
-/// A name filled with a 7TV paint (`Paint::getPixmap`). GPUI colors
-/// text per run, not with a brush, so every letter takes the paint's
-/// color at its place in the name; a drop shadow is a copy of the name
-/// in the shadow's color behind it, with fainter ones around it for
-/// its blur. Image paints stay plain, and a gradient that runs straight
-/// up or down shows as its middle color.
-fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
+/// A name filled with a 7TV paint (`Paint::getPixmap`). GPUI can't fill
+/// text with a brush, so the name is laid out invisible and drawn again
+/// on top cell by cell: each cell shows the letters under it clipped to
+/// the cell, in the paint's color at the cell's center, like Qt's brush
+/// colors pixels. Cells are as small as a screen pixel for narrow
+/// stripes and bigger for smooth gradients ([`Paint::cell_size`]). A drop shadow
+/// is a copy of the name in the shadow's color behind it, with fainter
+/// ones around it for its blur. The colon keeps the text color.
+fn painted_name(
+    text: &str,
+    color: Rgba,
+    paint: Arc<Paint>,
+    samples: Option<Arc<PaintSamples>>,
+    style: &Style,
+) -> Div {
     let user = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
-    // The colon after a name keeps the name's color.
     let name = text.strip_suffix(':').unwrap_or(text);
-    let letters = name.chars().count().max(1) as f32;
-    let size = f32::from(style.font_size);
-    // Bold letters are about 0.6 em wide; only the proportions matter.
-    let (w, h) = (letters * size * 0.6, size * 1.3);
-    let highlights: Vec<_> = name
-        .char_indices()
-        .enumerate()
-        .filter_map(|(i, (at, c))| {
-            let x = (i as f32 + 0.5) / letters * w;
-            let [r, g, b] = paint.color_at(x, h / 2.0, w, h, user)?;
-            let highlight = gpui::HighlightStyle {
-                color: Some(gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()),
+    let invisible = Rgba { a: 0.0, ..color };
+    let mut highlights = vec![(
+        0..name.len(),
+        gpui::HighlightStyle {
+            color: Some(invisible.into()),
+            ..Default::default()
+        },
+    )];
+    if name.len() < text.len() {
+        highlights.push((
+            name.len()..text.len(),
+            gpui::HighlightStyle {
+                color: Some(style.text.into()),
                 ..Default::default()
-            };
-            Some((at..at + c.len_utf8(), highlight))
-        })
-        .collect();
+            },
+        ));
+    }
     let label = SharedString::from(text.to_owned());
+    let name = SharedString::from(name.to_owned());
     let mut word = div()
         .flex_none()
         .max_w_full()
         .relative()
         .text_color(color)
         .font_weight(style.bold_weight);
-    // An image paint stays plain, shadows included, as in egui until
-    // its image is read.
-    if style.badges.paint_shadows && !highlights.is_empty() {
+    if style.badges.paint_shadows {
         // How many copies around the offset stand in for the blur.
         const BLUR_STEPS: usize = 8;
         let copy = |x: f32, y: f32, [r, g, b, a]: chatterino_core::theme::Rgba| {
@@ -524,7 +530,7 @@ fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
                 .left(px(x))
                 .top(px(y))
                 .text_color(theme_color([r, g, b, a]))
-                .child(label.clone())
+                .child(name.clone())
         };
         // Each shadow lies under the name and the shadows before it.
         for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
@@ -554,6 +560,125 @@ fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
             .relative()
             .child(gpui::StyledText::new(label).with_highlights(highlights)),
     )
+    .child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, (), window, cx| {
+                let samples = samples.as_deref().map(|s| s.now(window, cx));
+                paint_cells(bounds, &name, &paint, samples, user, window);
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
+}
+
+/// The most cells a name is cut into (each draws the letters under it
+/// again); bigger cells past that.
+const MAX_PAINT_CELLS: f32 = 1200.0;
+
+/// Draws `name` at the top left of `bounds` in `paint`, cell by cell
+/// (see [`painted_name`]).
+fn paint_cells(
+    bounds: Bounds<Pixels>,
+    name: &SharedString,
+    paint: &Paint,
+    samples: Option<&Samples>,
+    user: [u8; 3],
+    window: &mut Window,
+) {
+    let text_style = window.text_style();
+    let rem = window.rem_size();
+    let font_size = text_style.font_size.to_pixels(rem);
+    let line_height = text_style.line_height_in_pixels(rem);
+    let line = window.text_system().shape_line(
+        name.clone(),
+        font_size,
+        &[text_style.to_run(name.len())],
+        None,
+    );
+    let (w, h) = (f32::from(line.width), f32::from(line_height));
+    let baseline = bounds.origin.y + (line_height - line.ascent - line.descent) / 2.0 + line.ascent;
+    let color_at = |x: f32, y: f32| -> [u8; 3] {
+        if let Some(samples) = samples {
+            return overlay(user, samples.at(x / w.max(1.0), y / h.max(1.0)));
+        }
+        paint.color_at(x, y, w, h, user).unwrap_or(user)
+    };
+    // Letters reach a little past their advance (bold, italics).
+    let overhang = f32::from(font_size) * 0.25;
+    struct Glyph {
+        from: f32,
+        to: f32,
+        x: f32,
+        font: gpui::FontId,
+        id: gpui::GlyphId,
+        emoji: bool,
+    }
+    let mut glyphs = Vec::new();
+    for run in &line.runs {
+        for glyph in &run.glyphs {
+            glyphs.push(Glyph {
+                from: f32::from(glyph.position.x),
+                to: f32::from(glyph.position.x),
+                x: f32::from(glyph.position.x),
+                font: run.font_id,
+                id: glyph.id,
+                emoji: glyph.is_emoji,
+            });
+        }
+    }
+    // Each letter runs to the next one.
+    for i in 0..glyphs.len() {
+        let next = glyphs.get(i + 1).map_or(w, |g| g.x);
+        glyphs[i].to = next.max(glyphs[i].x) + overhang;
+        glyphs[i].from -= overhang;
+    }
+    let pixel = 1.0 / window.scale_factor();
+    let (left, right) = (-overhang, w + overhang);
+    let mut cell = paint.cell_size(w, h, pixel);
+    if !paint.varies().0 {
+        cell[0] = right - left;
+    }
+    let count = |cell: [f32; 2]| ((right - left) / cell[0]).ceil() * (h / cell[1]).ceil();
+    if count(cell) > MAX_PAINT_CELLS {
+        let grow = (count(cell) / MAX_PAINT_CELLS).sqrt();
+        cell = cell.map(|c| c * grow);
+    }
+    let origin_x = bounds.origin.x;
+    for glyph in glyphs.iter().filter(|g| g.emoji) {
+        let at = gpui::point(origin_x + px(glyph.x), baseline);
+        let _ = window.paint_emoji(at, glyph.font, glyph.id, font_size);
+    }
+    let mut y = 0.0;
+    while y < h {
+        let cell_h = cell[1].min(h - y);
+        let mut x = left;
+        while x < right {
+            let cell_w = cell[0].min(right - x);
+            let [r, g, b] = color_at(x + cell_w / 2.0, y + cell_h / 2.0);
+            let fill: gpui::Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
+            let mask = gpui::ContentMask {
+                bounds: Bounds::new(
+                    gpui::point(origin_x + px(x), bounds.origin.y + px(y)),
+                    gpui::size(px(cell_w), px(cell_h)),
+                ),
+            };
+            window.with_content_mask(Some(mask), |window| {
+                for glyph in glyphs
+                    .iter()
+                    .filter(|g| !g.emoji && g.from < x + cell_w && g.to > x)
+                {
+                    let at = gpui::point(origin_x + px(glyph.x), baseline);
+                    let _ = window.paint_glyph(at, glyph.font, glyph.id, font_size, fill);
+                }
+            });
+            x += cell_w;
+        }
+        y += cell_h;
+    }
 }
 
 /// The words of a message, in the order they are laid out.
@@ -946,7 +1071,14 @@ impl Row<'_, '_> {
         if self.style.shadow.is_none()
             && let Some(paint) = self.paint(login, color)
         {
-            word = painted_name(text, color, &paint, self.style);
+            // An image paint stays plain until its image is read.
+            let samples = match &paint.kind {
+                PaintKind::Url { url } => self.assets.images.samples(url).map(Some),
+                _ => Some(None),
+            };
+            if let Some(samples) = samples {
+                word = painted_name(text, color, paint, samples, self.style);
+            }
         }
         let card = ChatAction::UserCard {
             login: login.to_owned(),

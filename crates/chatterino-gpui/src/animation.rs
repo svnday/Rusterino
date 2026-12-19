@@ -85,7 +85,7 @@ fn frame_at(delays: &[Duration], elapsed: Duration) -> (usize, Duration) {
 
 /// Like browsers, Chatterino plays frames of 10 ms or less at 100 ms,
 /// and none faster than 20 ms (`readFrames` in `Image.cpp`).
-fn frame_delay(delay: image::Delay) -> Duration {
+pub(crate) fn frame_delay(delay: image::Delay) -> Duration {
     let (numer, denom) = delay.numer_denom_ms();
     let ms = u64::from(numer) / u64::from(denom.max(1));
     Duration::from_millis(if ms <= 10 { 100 } else { ms.max(20) })
@@ -99,13 +99,23 @@ fn current_frame(data: &gpui::RenderImage, window: &Window, cx: &mut App) -> usi
         return 0;
     }
     let delays: Vec<Duration> = (0..count).map(|i| frame_delay(data.delay(i))).collect();
+    frame_now(&delays, window, cx)
+}
+
+/// The frame of an animation with these frame `delays` to draw in
+/// `window` now, by the shared clock; asks for a redraw when the next
+/// one is due.
+pub fn frame_now(delays: &[Duration], window: &Window, cx: &mut App) -> usize {
+    if delays.len() < 2 {
+        return 0;
+    }
     let request = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;
         let playing = state.enabled && (!state.when_focused || window.is_window_active());
         if !playing {
             return Some((0, None));
         }
-        let (frame, wait) = frame_at(&delays, state.epoch.elapsed());
+        let (frame, wait) = frame_at(delays, state.epoch.elapsed());
         let due = Instant::now() + wait;
         let schedule = match state.pending {
             // One redraw serves every image due by then.

@@ -116,6 +116,63 @@ impl Paint {
         })
     }
 
+    /// Whether the paint's color changes across a name (`x`) and down it
+    /// (`y`). Renderers that can't fill text with a brush color it in
+    /// small cells, and need cells only along the axes that change: a
+    /// left-to-right gradient needs thin columns, not a grid.
+    pub fn varies(&self) -> (bool, bool) {
+        match &self.kind {
+            PaintKind::Linear { angle, stops, .. } => {
+                if stops.windows(2).all(|p| p[0].color == p[1].color) {
+                    return (false, false);
+                }
+                let (sin, cos) = angle.to_radians().sin_cos();
+                (sin.abs() > 1e-3, cos.abs() > 1e-3)
+            }
+            PaintKind::Radial { .. } | PaintKind::Url { .. } => (true, true),
+        }
+    }
+
+    /// How big the cells that color a name `w` by `h` should be, across
+    /// and down, in the units of `w` and `h`; `pixel` is one screen pixel
+    /// there. A third of the paint's smallest detail (a stripe, the gap
+    /// between two stops) keeps stripes sharp; smooth gradients get cells
+    /// up to four pixels, since their color hardly changes across one.
+    /// Along an axis the paint doesn't change, a cell spans the name.
+    pub fn cell_size(&self, w: f32, h: f32, pixel: f32) -> [f32; 2] {
+        let (varies_x, varies_y) = self.varies();
+        let span = |varies: bool, side: f32, cell: f32| {
+            if varies {
+                cell.clamp(pixel, (4.0 * pixel).max(pixel))
+            } else {
+                side.max(pixel)
+            }
+        };
+        // The smallest gap between stops, along the gradient.
+        let smallest = |stops: &[Stop], length: f32| {
+            let gap = stops
+                .windows(2)
+                .map(|p| p[1].at - p[0].at)
+                .filter(|gap| *gap > 1e-4)
+                .fold(1.0_f32, f32::min);
+            gap * length / 3.0
+        };
+        let cell = match &self.kind {
+            PaintKind::Linear { angle, stops, .. } => {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let c = smallest(stops, (w * sin).abs() + (h * cos).abs());
+                [c, c]
+            }
+            PaintKind::Radial { stops, .. } => {
+                let c = smallest(stops, w.max(h) / 2.0);
+                [c, c]
+            }
+            // As fine as the image's samples.
+            PaintKind::Url { .. } => [w / 32.0, h / 4.0],
+        };
+        [span(varies_x, w, cell[0]), span(varies_y, h, cell[1])]
+    }
+
     /// The paint's color at `(x, y)` in a name of size `w` by `h`, laid
     /// over the user's own color (`asBrush` with `overlayColors`). `None`
     /// for image paints, whose colors come from their image.
@@ -194,6 +251,63 @@ pub fn overlay(bottom: [u8; 3], top: Rgba) -> [u8; 3] {
     let alpha = f32::from(top[3]) / 255.0;
     let mix = |i: usize| ((1.0 - alpha) * f32::from(bottom[i]) + alpha * f32::from(top[i])) as u8;
     [mix(0), mix(1), mix(2)]
+}
+
+/// An image paint's first frame shrunk to a small grid of average
+/// colors, for renderers that color text cell by cell instead of
+/// clipping the image to the glyphs.
+#[derive(Debug, Clone)]
+pub struct Samples {
+    width: usize,
+    height: usize,
+    pixels: Vec<Rgba>,
+}
+
+impl Samples {
+    const WIDTH: usize = 32;
+    const HEIGHT: usize = 4;
+
+    /// From an image `iw` by `ih` pixels; `pixel(i)` is the unmultiplied
+    /// RGBA of pixel `i`, row by row.
+    pub fn from_pixels(iw: usize, ih: usize, pixel: impl Fn(usize) -> Rgba) -> Self {
+        let (width, height) = (Self::WIDTH.min(iw.max(1)), Self::HEIGHT.min(ih.max(1)));
+        let mut pixels = Vec::with_capacity(width * height);
+        for gy in 0..height {
+            for gx in 0..width {
+                let (x0, x1) = (
+                    gx * iw / width,
+                    ((gx + 1) * iw / width).max(gx * iw / width + 1),
+                );
+                let (y0, y1) = (
+                    gy * ih / height,
+                    ((gy + 1) * ih / height).max(gy * ih / height + 1),
+                );
+                let mut sum = [0u64; 4];
+                let mut n = 0u64;
+                for y in y0..y1.min(ih) {
+                    for x in x0..x1.min(iw) {
+                        for (s, v) in sum.iter_mut().zip(pixel(y * iw + x)) {
+                            *s += u64::from(v);
+                        }
+                        n += 1;
+                    }
+                }
+                let n = n.max(1);
+                pixels.push(sum.map(|s| (s / n) as u8));
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// The color at `u`, `v` (0 to 1 across and down).
+    pub fn at(&self, u: f32, v: f32) -> Rgba {
+        let index = |t: f32, n: usize| ((t.clamp(0.0, 1.0) * n as f32) as usize).min(n - 1);
+        self.pixels[index(v, self.height) * self.width + index(u, self.width)]
+    }
 }
 
 /// `SeventvPaints`: known paints, and who wears which (by Twitch login).
@@ -365,6 +479,43 @@ mod tests {
             p.color_at(10.0, 0.0, 10.0, 10.0, [0, 0, 200]),
             Some([128, 0, 99])
         );
+    }
+
+    #[test]
+    fn varies_along_the_gradient() {
+        assert_eq!(
+            linear(90.0, false, &[(0.0, RED), (1.0, BLUE)]).varies(),
+            (true, false)
+        );
+        assert_eq!(
+            linear(180.0, false, &[(0.0, RED), (1.0, BLUE)]).varies(),
+            (false, true)
+        );
+        assert_eq!(
+            linear(45.0, true, &[(0.0, RED), (1.0, BLUE)]).varies(),
+            (true, true)
+        );
+        assert_eq!(
+            linear(45.0, false, &[(0.0, RED), (1.0, RED)]).varies(),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn cells_follow_the_smallest_detail() {
+        // A smooth gradient: cells of four pixels, across only.
+        let smooth = linear(90.0, false, &[(0.0, RED), (1.0, BLUE)]);
+        assert_eq!(smooth.cell_size(100.0, 10.0, 1.0), [4.0, 10.0]);
+        // Diagonal stripes 2.4 px wide: one-pixel cells both ways, and a
+        // third of a stripe on a sharper screen.
+        let stripes = linear(
+            45.0,
+            true,
+            &[(0.0, RED), (0.06, RED), (0.06, BLUE), (0.12, BLUE)],
+        );
+        assert_eq!(stripes.cell_size(40.0, 17.0, 1.0), [1.0, 1.0]);
+        let [x, y] = stripes.cell_size(40.0, 17.0, 0.25);
+        assert!((x - 0.806).abs() < 0.01 && x == y, "{x} {y}");
     }
 
     #[test]

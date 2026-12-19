@@ -662,11 +662,30 @@ mod mirror {
                 let badge = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"BADGE","data":{"id":"7tvbadge","name":"NNYS 2024","tooltip":"7TV NNYS 2024","host":{"url":"//cdn.7tv.app/badges/7tvbadge","files":[{"name":"1x.webp","static_name":"1x_static.webp","width":18,"height":18,"format":"WEBP"},{"name":"2x.webp","static_name":"2x_static.webp","width":36,"height":36,"format":"WEBP"},{"name":"4x.webp","static_name":"4x_static.webp","width":72,"height":72,"format":"WEBP"}]}}}}}}"#;
                 // A rainbow paint with a shadow for Pajlada.
                 let paint = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvpaint","name":"Rainbow","function":"LINEAR_GRADIENT","angle":90,"repeat":false,"stops":[{"at":0,"color":-16776961},{"at":0.5,"color":16711935},{"at":1,"color":65535}],"shadows":[{"x_offset":0,"y_offset":0,"radius":1,"color":-16776961}]}}}}}"#;
-                let mut out = vec![badge.to_owned(), paint.to_owned()];
-                out.push(format!(
-                    r#"{{"op":0,"d":{{"type":"entitlement.create","body":{{"object":{{"kind":"PAINT","ref_id":"7tvpaint","user":{{"connections":[{{"platform":"TWITCH","id":"{}","username":"pajlada"}}]}}}}}}}}}}"#,
-                    super::user_id("Pajlada")
-                ));
+                // Narrow diagonal pink and blue stripes for Chatter: they
+                // are thinner than a letter, which once came out garbled.
+                let stripes = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvstripes","name":"Stripes","function":"LINEAR_GRADIENT","angle":45,"repeat":true,"stops":[{"at":0,"color":-9452801},{"at":0.06,"color":-9452801},{"at":0.06,"color":1690763007},{"at":0.12,"color":1690763007}],"shadows":[]}}}}}"#;
+                // An animated image paint for VipFriend (the mirror draws
+                // "catjam" as a two-frame GIF).
+                let image = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvimage","name":"Blink","function":"URL","image_url":"https://cdn.7tv.app/paint/catjam/1x.gif","stops":[],"shadows":[]}}}}}"#;
+                let mut out = vec![
+                    badge.to_owned(),
+                    paint.to_owned(),
+                    stripes.to_owned(),
+                    image.to_owned(),
+                ];
+                for (id, name) in [
+                    ("7tvpaint", "Pajlada"),
+                    ("7tvstripes", "Chatter"),
+                    ("7tvimage", "VipFriend"),
+                ] {
+                    out.push(format!(
+                        r#"{{"op":0,"d":{{"type":"entitlement.create","body":{{"object":{{"kind":"PAINT","ref_id":"{}","user":{{"connections":[{{"platform":"TWITCH","id":"{}","username":"{}"}}]}}}}}}}}}}"#,
+                        id,
+                        super::user_id(name),
+                        name.to_lowercase()
+                    ));
+                }
                 for name in ["Pajlada", "Chatter"] {
                     out.push(format!(
                         r#"{{"op":0,"d":{{"type":"entitlement.create","body":{{"object":{{"kind":"BADGE","ref_id":"7tvbadge","user":{{"connections":[{{"platform":"TWITCH","id":"{}","username":"{}"}}]}}}}}}}}}}"#,
