@@ -603,7 +603,12 @@ mod mirror {
                 for p in frame.pixels_mut() {
                     p.0[0] = p.0[0].wrapping_add(shade);
                 }
-                let delay = Delay::from_numer_denom_ms(300, 1);
+                // FAKE_GIF_MS: faster frames, like real emotes.
+                let ms = std::env::var("FAKE_GIF_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(300);
+                let delay = Delay::from_numer_denom_ms(ms, 1);
                 encoder
                     .encode_frame(Frame::from_parts(frame, 0, 0, delay))
                     .unwrap();
@@ -707,6 +712,43 @@ mod mirror {
         }
     }
 
+    /// A running poll for `polls.<id>` and a locked prediction for
+    /// `predictions-channel-v1.<id>`, sent right after the listen.
+    fn fake_poll_or_prediction(topic: &str) -> Option<serde_json::Value> {
+        if topic.starts_with("polls.") {
+            return Some(serde_json::json!({"type": "POLL_UPDATE", "data": {"poll": {
+                "poll_id": "poll1",
+                "title": "Which emote is the best?",
+                "status": "ACTIVE",
+                "started_at": "2026-12-19T22:00:00Z",
+                "duration_seconds": 300,
+                "remaining_duration_milliseconds": 300_000,
+                "choices": [
+                    {"choice_id": "a", "title": "Kappa", "votes": {"total": 1234}},
+                    {"choice_id": "b", "title": "PogChamp", "votes": {"total": 860}},
+                    {"choice_id": "c", "title": "LUL", "votes": {"total": 312}},
+                ],
+                "votes": {"total": 2406},
+            }}}));
+        }
+        if topic.starts_with("predictions-channel-v1.") {
+            return Some(
+                serde_json::json!({"type": "event-locked", "data": {"event": {
+                    "id": "pred1",
+                    "title": "Will we beat the boss this try?",
+                    "status": "LOCKED",
+                    "created_at": "2026-12-19T22:00:00Z",
+                    "prediction_window_seconds": 120,
+                    "outcomes": [
+                        {"id": "yes", "title": "Yes", "color": "BLUE", "total_points": 152_300, "total_users": 210},
+                        {"id": "no", "title": "No", "color": "PINK", "total_points": 98_100, "total_users": 175},
+                    ],
+                }}}),
+            );
+        }
+        None
+    }
+
     /// Twitch PubSub: answers `LISTEN`s and `PING`s. 20 s after the first
     /// `pinned-chat-updates-v1` listen it says the pin was removed; after
     /// the first `community-points-channel-v1` listen Pajlada redeems
@@ -773,6 +815,7 @@ mod mirror {
                 }
             };
             let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let mut extra = None::<serde_json::Value>;
             let reply = match json["type"].as_str() {
                 Some("PING") => serde_json::json!({"type": "PONG"}),
                 Some(kind @ ("LISTEN" | "UNLISTEN")) => {
@@ -798,11 +841,26 @@ mod mirror {
                             tokio::time::Instant::now() + std::time::Duration::from_secs(20),
                         );
                     }
+                    if kind == "LISTEN"
+                        && let Some(t) = json["data"]["topics"][0].as_str()
+                        && let Some(inner) = fake_poll_or_prediction(t)
+                    {
+                        println!("PubSub: LISTEN {t}");
+                        extra = Some(serde_json::json!({
+                            "type": "MESSAGE",
+                            "data": {"topic": t, "message": inner.to_string()},
+                        }));
+                    }
                     serde_json::json!({"type": "RESPONSE", "nonce": json["nonce"], "error": ""})
                 }
                 _ => continue,
             };
             if tx.send(Message::text(reply.to_string())).await.is_err() {
+                return;
+            }
+            if let Some(extra) = extra.take()
+                && tx.send(Message::text(extra.to_string())).await.is_err()
+            {
                 return;
             }
         }

@@ -20,6 +20,7 @@ pub mod message_menu;
 pub mod notifications;
 pub mod perf_log;
 pub mod pinned;
+pub mod polls;
 mod repaint;
 pub mod room_modes;
 mod session;
@@ -37,7 +38,7 @@ pub mod user_card;
 
 pub use chat_options::{
     BadgeOptions, automod_error_message, badge_tooltip, completion_settings, disk_cache,
-    moderation_actions, read_local_image,
+    moderation_actions, read_local_image, tooltip_image,
 };
 pub use repaint::Repaint;
 pub use session::{

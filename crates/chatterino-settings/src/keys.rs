@@ -271,6 +271,8 @@ settings! {
     DISPLAY_SEVEN_TV_PAINT_SHADOWS: bool = "/misc/displaySevenTVPaintShadows", true;
     /// chatterino7 `largeSevenTVPaintShadows`.
     LARGE_SEVEN_TV_PAINT_SHADOWS: bool = "/misc/largeSevenTVPaintShadows", true;
+    /// Moltorino's poll and prediction banners (read-only here).
+    SHOW_POLL_BANNERS: bool = "/behaviour/showPollAndPredictionBanners", true;
     /// C++ `alwaysShowPinnedMessage`.
     ALWAYS_SHOW_PINNED_MESSAGE: bool = "/behaviour/alwaysShowPinnedMessage", false;
     /// C++ `allowDuplicateMessages`.

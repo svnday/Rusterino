@@ -25,6 +25,7 @@ mod overlay;
 mod pause;
 mod perf;
 mod pinned;
+mod polls;
 mod popups;
 mod quick_switcher;
 mod reply_thread;
@@ -284,6 +285,10 @@ pub struct ChatWindow {
     window_handle: Option<gpui::AnyWindowHandle>,
     /// Whether each split shows its channel's pinned message.
     pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
+    /// The shown channels' poll and prediction banners, by channel name.
+    poll_banners: HashMap<String, Vec<chatterino_session::polls::PollBanner>>,
+    /// Each split's hidden poll and prediction banners, by their key.
+    dismissed_polls: HashMap<SplitId, std::collections::HashSet<String>>,
     /// The update button's popup is open.
     update_popup: bool,
     /// Pasted and dropped files going to the image host.
@@ -324,14 +329,8 @@ impl ChatWindow {
         }));
         // Animated images ask for the redraw of their next frame.
         let this = cx.weak_entity();
-        crate::animation::init(std::rc::Rc::new(move |after, cx: &mut gpui::App| {
-            let this = this.clone();
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(after).await;
-                crate::animation::fired();
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
+        crate::animation::init(std::rc::Rc::new(move |cx: &mut gpui::App| {
+            let _ = this.update(cx, |_, cx| cx.notify());
         }));
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         let perf = perf::PerfLog::from_env(&session.settings);
@@ -406,6 +405,8 @@ impl ChatWindow {
             streamlink_popups: Vec::new(),
             window_handle: None,
             pinned_banners: HashMap::new(),
+            poll_banners: HashMap::new(),
+            dismissed_polls: HashMap::new(),
             update_popup: false,
             uploads,
             dialogs: dialogs::Dialogs::default(),
@@ -451,6 +452,7 @@ impl ChatWindow {
         self.load_hotkeys();
         self.poll_streamlink();
         self.update_pinned_banners();
+        self.update_poll_banners();
         self.updater_tick(cx);
         self.poll_uploads(cx);
         self.browser_extension_events(cx);
@@ -959,6 +961,7 @@ impl ChatWindow {
             }))
             .child(header)
             .children(self.pinned_banner(split, cx))
+            .children(self.poll_banners(split, cx))
             .child(chat)
             .children(reply_bar)
             .child(input)
