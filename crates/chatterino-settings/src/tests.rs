@@ -69,8 +69,9 @@ fn paths_are_unique() {
     // twitchReadConnectionMode, plus Technorino's channelLinks,
     // showTextInputPlaceholder, logsUrl, stvUsercardButton, client
     // detection (8 keys), markdownParsing and fakeWebChat, plus our own
-    // renderer setting, plus Moltorino's nine activity feed settings.
-    assert_eq!(keys::ALL_PATHS.len(), 269);
+    // renderer setting, Moltorino's poll/prediction banner toggle and its
+    // nine activity feed settings.
+    assert_eq!(keys::ALL_PATHS.len(), 270);
 }
 
 #[test]
