@@ -12,16 +12,20 @@ mod go_bottom;
 mod go_to_message;
 mod header;
 mod hotkeys;
+mod input_extras;
 mod login;
 mod manage;
 mod menu;
+mod message_look;
 mod notebook;
 mod overlay;
+mod pause;
 mod perf;
 mod pinned;
 mod popups;
 mod quick_switcher;
 mod reply_thread;
+mod scrollbar;
 mod search;
 mod selection;
 mod settings;
@@ -29,6 +33,7 @@ mod split_drag;
 mod split_filters;
 mod split_menu;
 mod streamlink;
+mod tab_highlights;
 mod tab_history;
 mod title_bar;
 mod typing;
@@ -71,6 +76,14 @@ struct SplitView {
     list: ListState,
     /// What `list` was last told about.
     seen: Option<Seen>,
+    /// The newest message when the split was last read, for the last
+    /// read line.
+    last_read: Option<u64>,
+    /// While any holds, new messages wait.
+    pauses: chatterino_core::pause::Pauses,
+    /// The scrollbar's marks, and where the thumb is held while dragged.
+    bar: std::cell::RefCell<scrollbar::BarMarks>,
+    bar_grab: std::rc::Rc<std::cell::Cell<Option<gpui::Pixels>>>,
 }
 
 struct Seen {
@@ -92,6 +105,10 @@ impl SplitView {
             index: MessageIndex::default(),
             list,
             seen: None,
+            last_read: None,
+            pauses: Default::default(),
+            bar: Default::default(),
+            bar_grab: Default::default(),
         }
     }
 
@@ -220,6 +237,12 @@ pub struct ChatWindow {
     overlays: overlay::Overlays,
     split_filters: split_filters::SplitFilters,
     perf: perf::PerfLog,
+    tab_highlights: chatterino_core::tab_highlight::TabHighlights,
+    /// Backgrounds, separators and the last read line.
+    paint: message_look::PaintOptions,
+    last_read_watch: message_look::LastReadWatch,
+    /// "Pause while holding a key": that key alone is held.
+    pause_modifier_held: bool,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
@@ -342,6 +365,10 @@ impl ChatWindow {
             overlays: overlay::Overlays::default(),
             split_filters: split_filters::SplitFilters::default(),
             perf: perf::PerfLog::from_env(),
+            tab_highlights: Default::default(),
+            paint: Default::default(),
+            last_read_watch: Default::default(),
+            pause_modifier_held: false,
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
@@ -400,6 +427,7 @@ impl ChatWindow {
         self.poll_uploads(cx);
         self.tick_dialogs(cx);
         self.sync_views(cx);
+        self.update_tab_highlights();
         self.perf_tick(pumped.events, cx);
         cx.notify();
     }
@@ -434,6 +462,14 @@ impl ChatWindow {
         self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
         self.style.timestamps = s.get(&keys::SHOW_TIMESTAMPS);
+        self.style.fade_history = s.get(&keys::FADE_MESSAGE_HISTORY);
+        self.style.emote_scale = s.get(&keys::EMOTE_SCALE);
+        self.style.emote_images = s.get(&keys::ENABLE_EMOTE_IMAGES);
+        self.style.zero_width = s.get(&keys::ENABLE_ZERO_WIDTH_EMOTES);
+        self.style.gigantified_scale = s.get(&keys::GIGANTIFIED_EMOTE_SCALE);
+        self.style.color_usernames = s.get(&keys::COLOR_USERNAMES);
+        self.style.bold_usernames = s.get(&keys::BOLD_USERNAMES);
+        self.paint = message_look::PaintOptions::from_settings(s, &self.theme);
         crate::animation::set_playing(
             s.get(&keys::ANIMATE_EMOTES),
             s.get(&keys::ANIMATIONS_WHEN_FOCUSED),
@@ -493,6 +529,7 @@ impl ChatWindow {
     /// their channels.
     fn sync_views(&mut self, cx: &mut Context<Self>) {
         self.record_tab_visit();
+        self.watch_last_read_tabs();
         let shown = self.session.layout.windows.iter().filter_map(|window| {
             let tabs = &window.tabs;
             tabs.iter().find(|t| t.selected).or(tabs.first())
@@ -505,6 +542,12 @@ impl ChatWindow {
             else {
                 continue;
             };
+            // A paused split keeps what it shows; new messages wait.
+            if let Some(view) = self.splits.get_mut(&split.id)
+                && pause::paused(&mut view.pauses, self.pause_modifier_held)
+            {
+                continue;
+            }
             let filter = split_filters::split_filter(
                 &self.split_filters,
                 &self.session.settings,
@@ -622,7 +665,11 @@ impl ChatWindow {
     ) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
             let channel = self.session.state.channel(channel)?;
-            Some((view.index.seq(index), view.index.message(channel, index)?))
+            Some((
+                view.index.seq(index),
+                view.index.ordinal(index),
+                view.index.message(channel, index)?,
+            ))
         });
         let selection = self.selected_items(split, index);
         let moderation = self.split_moderation(split);
@@ -643,8 +690,9 @@ impl ChatWindow {
             channel,
         };
         match message {
-            Some((seq, message)) => {
+            Some((seq, ordinal, message)) => {
                 let row = message_row(seq, &message, style, &mut assets);
+                let row = self.paint_row(split, seq, ordinal, row);
                 // Outline the reply target (`ChannelView::paintEvent`).
                 if self
                     .navigated_reply(split)
@@ -713,15 +761,22 @@ impl ChatWindow {
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.chat_pressed(id, cx);
                             this.selection_start(id, event.position, cx);
                         }),
                     )
                     .on_mouse_move(
                         cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            this.chat_hovered(id, cx);
                             let held = event.pressed_button == Some(gpui::MouseButton::Left);
                             this.selection_drag(id, event.position, held, cx);
                         }),
                     )
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if !*hovered {
+                            this.chat_left(id, cx);
+                        }
+                    }))
                     .on_mouse_up(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, _, cx| this.selection_end(cx)),
@@ -767,7 +822,15 @@ impl ChatWindow {
             .bg(theme_color(splits.input.background))
             .border_t_1()
             .border_color(theme_color(splits.header.border))
-            .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .children(self.input_placeholder(split, cx))
+                    .children(self.inputs.get(&split.id).map(|entry| entry.input.clone())),
+            )
+            .children(self.input_extras(split, cx))
             // `ui_.emoteButton`.
             .child({
                 let id = split.id;
@@ -783,6 +846,12 @@ impl ChatWindow {
                         this.toggle_emote_picker(id, cx);
                     }))
             });
+        // Kept in the tree, so it keeps the keyboard focus.
+        let input = if self.input_hidden(split, cx) {
+            input.min_h_0().h_0().py_0().border_t_0()
+        } else {
+            input
+        };
         let reply_bar = self.reply_bar(split.id, cx);
         // The emote picker lies over the bottom of the chat, above the
         // reply line and the input however tall they are.
@@ -794,6 +863,7 @@ impl ChatWindow {
             .min_h_0()
             .w_full()
             .child(chat.size_full())
+            .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
             .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
             .children(self.completion_popup(split.id, rect.w - 8.0, cx));

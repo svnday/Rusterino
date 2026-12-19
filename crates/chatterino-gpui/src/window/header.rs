@@ -91,14 +91,15 @@ impl ChatWindow {
             .border_1()
             .border_color(theme_color(border))
             .text_color(theme_color(text))
-            .relative()
-            // The title is centered over the whole header, under the
-            // buttons (`SplitHeader`'s layout).
+            // The title takes the room the buttons leave, centered in it,
+            // and is cut short with "…" when it doesn't fit
+            // (`SplitHeader`'s layout, `ElidedLabel`).
             .child(
                 div()
                     .id(("split-title", split_id))
-                    .absolute()
-                    .inset_0()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .px(px(4.0))
                     .flex()
                     .items_center()
@@ -141,9 +142,14 @@ impl ChatWindow {
                     .when(!tooltip.is_empty(), |title| {
                         title.tooltip(move |_, cx| text_tooltip(tooltip.clone(), cx))
                     })
-                    .child(SharedString::from(title)),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .truncate()
+                            .child(SharedString::from(title)),
+                    ),
             )
-            .child(div().flex_1())
             .children(self.header_extras(split, cx))
             .child(button("split-menu-button", "⋮").on_click(cx.listener(
                 move |this, event: &gpui::ClickEvent, _, cx| {

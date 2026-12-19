@@ -129,6 +129,11 @@ impl ChatWindow {
             .size_full()
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
             .capture_key_down(cx.listener(move |this, _, _, _| this.select_window(id)))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    this.pause_modifiers_changed(event.modifiers, cx);
+                },
+            ))
             .child(contents)
             // Over the contents' top, which the notebook leaves free.
             .children(title_bar.map(|bar| bar.absolute().top_0().left_0()))
@@ -139,6 +144,7 @@ impl ChatWindow {
     /// `WindowActivate`): keys typed now belong to it. One whose keys go
     /// nowhere yet (a restored popup) hands them to its input.
     fn window_activated(&mut self, uid: WindowUid, window: &Window, cx: &mut Context<Self>) {
+        self.watch_last_read(uid.0, Some(window.is_window_active()));
         if !window.is_window_active() {
             return;
         }

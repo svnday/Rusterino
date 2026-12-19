@@ -15,6 +15,7 @@ pub mod followed_channels;
 pub mod hotkeys;
 pub mod incognito;
 pub mod link_info;
+pub mod message_menu;
 pub mod notifications;
 pub mod pinned;
 mod repaint;

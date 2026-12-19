@@ -25,7 +25,7 @@ pub(super) struct SplitInput {
     tab: Option<TabCompletion>,
     history: InputHistory,
     /// The message the next send replies to (`SplitInput::replyTarget_`).
-    reply: Option<ReplyTo>,
+    pub(super) reply: Option<ReplyTo>,
     /// The open `:emote` / `@user` list (`InputCompletionPopup`).
     popup: Option<Popup>,
     /// The chat followed the newest messages when Ctrl+Up/Down began to

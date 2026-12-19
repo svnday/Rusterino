@@ -11,7 +11,9 @@ use gpui::{
     prelude::*, px,
 };
 
-use chatterino_session::{commands, link_info};
+use chatterino_session::{commands, link_info, message_menu};
+
+use super::manage::PromptKind;
 
 use super::{ChatWindow, split_channel_name};
 use crate::message::{ChatAction, OnAction, theme_color};
@@ -21,7 +23,7 @@ pub(super) struct Menu {
     split: SplitId,
     at: Point<Pixels>,
     /// Label, what it does, and whether it can be picked.
-    items: Vec<(&'static str, Item, bool)>,
+    items: Vec<(SharedString, Item, bool)>,
 }
 
 #[derive(Clone)]
@@ -31,11 +33,28 @@ enum Item {
     Reply(String),
     /// Adds an emote to the favourites or removes it.
     Favourite(String),
+    OpenIncognito(String),
+    /// "Search with …": the search engine's URL for the selection.
+    Search(String),
+    /// "Open player in browser".
+    OpenStream(String),
+    /// "Open in new split" or, with `new_tab`, "Open in new tab".
+    OpenChannel {
+        name: String,
+        new_tab: bool,
+    },
+    Streamlink(String),
+    GoToMessage {
+        channel: String,
+        id: String,
+    },
+    ViewThread(String),
 }
 
 /// "Copy message" (`CopyMode::OnlyTextAndEmotes`) or, with `full`,
-/// "Copy full message": the time and the name too.
-pub(super) fn copy_text(msg: &Message, full: bool) -> String {
+/// "Copy full message": the name too, after the time in `time_format`
+/// when timestamps are shown.
+pub(super) fn copy_text(msg: &Message, full: bool, time_format: Option<&str>) -> String {
     // What the row shows in the text's place.
     let text = if msg.deleted {
         "<message deleted>"
@@ -45,16 +64,22 @@ pub(super) fn copy_text(msg: &Message, full: bool) -> String {
     if !full {
         return text.to_owned();
     }
-    let time = msg.time.format("%-H:%M");
     let name = &msg.sender.display_name;
-    if let Some(to) = &msg.rare.whisper_to {
-        format!("{time} {name} -> {to}: {text}")
+    let line = if let Some(to) = &msg.rare.whisper_to {
+        format!("{name} -> {to}: {text}")
     } else if name.is_empty() {
-        format!("{time} {text}")
+        text.to_owned()
     } else if msg.is_action {
-        format!("{time} {name} {text}")
+        format!("{name} {text}")
     } else {
-        format!("{time} {name}: {text}")
+        format!("{name}: {text}")
+    };
+    match time_format {
+        Some(format) => {
+            let time = chatterino_core::logging::format_qt_time(msg.time, format);
+            format!("{time} {line}")
+        }
+        None => line,
     }
 }
 
@@ -127,7 +152,7 @@ impl ChatWindow {
 
     /// The reply entries of `addMessageContextMenuItems`, where replying
     /// is possible (`ChannelView::canReplyToMessages`).
-    fn reply_items(&self, split: SplitId, msg: &Message) -> Vec<(&'static str, Item, bool)> {
+    fn reply_items(&self, split: SplitId, msg: &Message) -> Vec<(SharedString, Item, bool)> {
         let mut items = Vec::new();
         let Some(channel) = self.split_channel(split) else {
             return items;
@@ -141,7 +166,7 @@ impl ChatWindow {
         let id = |msg: &Message| msg.id.as_ref().map(ToString::to_string);
         let target = id(msg);
         items.push((
-            "Reply to message",
+            "Reply to message".into(),
             Item::Reply(target.clone().unwrap_or_default()),
             status.can_reply() && target.is_some(),
         ));
@@ -149,7 +174,20 @@ impl ChatWindow {
             && let Some(root) = root.and_then(id)
         {
             let enabled = status != threads::ReplyStatus::NotReplyableDueToThread;
-            items.push(("Reply to original thread", Item::Reply(root), enabled));
+            items.push((
+                "Reply to original thread".into(),
+                Item::Reply(root),
+                enabled,
+            ));
+        }
+        if let Some(root_id) = msg.reply.as_ref().and_then(|r| r.thread.clone())
+            && channel.thread_of(msg).is_some()
+        {
+            items.push((
+                "View thread".into(),
+                Item::ViewThread(root_id.to_string()),
+                true,
+            ));
         }
         items
     }
@@ -244,20 +282,8 @@ impl ChatWindow {
             }
             ChatAction::ViewThread { root_id } => self.open_reply_thread(split, &root_id, cx),
             ChatAction::Menu { seq, link } => {
-                let mut items = Vec::new();
-                if let Some(link) = link {
-                    items.push(("Open link", Item::OpenLink(link.clone()), true));
-                    items.push(("Copy link", Item::Copy(link), true));
-                }
-                // "Copy selection", shown only with a selection.
-                if let Some(text) = self.selected_text(cx) {
-                    items.push(("Copy selection", Item::Copy(text), true));
-                }
-                if let Some(msg) = self.split_message(split, seq) {
-                    items.push(("Copy message", Item::Copy(copy_text(&msg, false)), true));
-                    items.push(("Copy full message", Item::Copy(copy_text(&msg, true)), true));
-                    items.extend(self.reply_items(split, &msg));
-                }
+                let shift = window.modifiers().shift;
+                let items = self.message_menu_items(split, seq, link, shift, cx);
                 if !items.is_empty() {
                     self.menu = Some(Menu {
                         split,
@@ -268,6 +294,118 @@ impl ChatWindow {
                 }
             }
         }
+    }
+
+    /// `ChannelView::addContextMenuItems` for the message `seq` of
+    /// `split`, right-clicked on `link` (if any); `shift` adds the hidden
+    /// entries.
+    fn message_menu_items(
+        &mut self,
+        split: SplitId,
+        seq: u64,
+        link: Option<String>,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<(SharedString, Item, bool)> {
+        let mut items = Vec::new();
+        // addLinkContextMenuItems
+        if let Some(link) = &link {
+            items.push(("Open link".into(), Item::OpenLink(link.clone()), true));
+            if chatterino_session::incognito::supported() {
+                items.push((
+                    "Open link incognito".into(),
+                    Item::OpenIncognito(link.clone()),
+                    true,
+                ));
+            }
+            items.push(("Copy link".into(), Item::Copy(link.clone()), true));
+        }
+        // addMessageContextMenuItems: "Copy selection", shown only with
+        // a selection.
+        let selection = self.selected_text(cx);
+        if let Some(text) = &selection {
+            items.push(("Copy selection".into(), Item::Copy(text.clone()), true));
+        }
+        let msg = self.split_message(split, seq);
+        let channel_name = self.split_channel_name(split).unwrap_or_default();
+        if let Some(msg) = &msg {
+            let time = self
+                .style
+                .for_channel(self.channel_live(&channel_name))
+                .timestamps
+                .then(|| self.style.timestamp_format.to_string());
+            items.push((
+                "Copy message".into(),
+                Item::Copy(copy_text(msg, false, None)),
+                true,
+            ));
+            let full = copy_text(msg, true, time.as_deref());
+            items.push(("Copy full message".into(), Item::Copy(full), true));
+            items.extend(self.reply_items(split, msg));
+        }
+        // "Search with …" for selected text.
+        if let Some(text) = &selection
+            && let Some((url, label)) = message_menu::search(&self.session.settings, text)
+        {
+            items.push((label.into(), Item::Search(url), true));
+        }
+        if let Some(msg) = &msg {
+            // ChannelView::inferChannel: the message's own channel in
+            // mentions, AutoMod and multi splits, where "Go to message"
+            // is offered.
+            let source = Some(msg.channel.trim_start_matches('#'))
+                .filter(|c| !c.is_empty())
+                .unwrap_or(&channel_name);
+            let go_to = channel_name == chatterino_core::MENTIONS_CHANNEL
+                || channel_name == chatterino_core::AUTOMOD_CHANNEL;
+            if go_to && let Some(id) = msg.id.as_ref().map(ToString::to_string) {
+                let item = Item::GoToMessage {
+                    channel: source.to_owned(),
+                    id,
+                };
+                items.push(("Go to message".into(), item, true));
+            }
+        }
+        // addTwitchLinkContextMenuItems
+        if let Some(name) = link
+            .as_deref()
+            .and_then(message_menu::twitch_channel_from_url)
+        {
+            let open = |new_tab| Item::OpenChannel {
+                name: name.clone(),
+                new_tab,
+            };
+            items.push(("Open in new split".into(), open(false), true));
+            items.push(("Open in new tab".into(), open(true), true));
+            let player = format!("https://player.twitch.tv/?channel={name}&parent=twitch.tv");
+            items.push((
+                "Open player in browser".into(),
+                Item::OpenStream(player),
+                true,
+            ));
+            items.push((
+                "Open in streamlink".into(),
+                Item::Streamlink(name.clone()),
+                true,
+            ));
+        }
+        // addHiddenContextMenuItems
+        if shift && let Some(msg) = &msg {
+            if let Some(id) = msg
+                .id
+                .as_ref()
+                .map(|id| id.text())
+                .filter(|id| !id.is_empty())
+            {
+                items.push(("Copy message ID".into(), Item::Copy(id.to_string()), true));
+            }
+            items.push((
+                "Copy message JSON".into(),
+                Item::Copy(msg.to_json_string()),
+                true,
+            ));
+        }
+        items
     }
 
     /// The emote picker's right-click menu (`EmotePopup`'s "Favourite").
@@ -286,7 +424,7 @@ impl ChatWindow {
         self.menu = Some(Menu {
             split,
             at: window.mouse_position(),
-            items: vec![(label, Item::Favourite(name.to_owned()), true)],
+            items: vec![(label.into(), Item::Favourite(name.to_owned()), true)],
         });
         cx.notify();
     }
@@ -356,13 +494,44 @@ impl ChatWindow {
                                         this.set_input_reply(split, id, window, cx);
                                     }
                                 }
+                                Item::OpenIncognito(url) => {
+                                    chatterino_session::incognito::open_private(url);
+                                }
+                                Item::Search(url) => {
+                                    chatterino_session::incognito::open_search(url);
+                                }
+                                Item::OpenStream(url) => {
+                                    chatterino_session::incognito::open_stream(url);
+                                }
+                                Item::OpenChannel { name, new_tab } => {
+                                    let kind = if *new_tab {
+                                        PromptKind::NewTab
+                                    } else {
+                                        PromptKind::AddSplit(split)
+                                    };
+                                    this.apply_channel(kind, &name.to_lowercase());
+                                    this.layout_changed(cx);
+                                }
+                                Item::Streamlink(name) => {
+                                    chatterino_session::streamlink::request(name);
+                                }
+                                Item::GoToMessage { channel, id } => {
+                                    if let Some(split) = split {
+                                        this.go_to_message(split, channel, id, cx);
+                                    }
+                                }
+                                Item::ViewThread(root) => {
+                                    if let Some(split) = split {
+                                        this.open_reply_thread(split, root, cx);
+                                    }
+                                }
                             }
                             this.menu = None;
                             cx.stop_propagation();
                             cx.notify();
                         }),
                     )
-                    .child(SharedString::from(*label)),
+                    .child(label.clone()),
             );
         }
         let close = cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
@@ -401,10 +570,11 @@ mod tests {
     #[test]
     fn full_copy_has_time_and_name() {
         let mut msg = Message::system("hello there");
-        assert_eq!(copy_text(&msg, false), "hello there");
-        let full = copy_text(&msg, true);
+        assert_eq!(copy_text(&msg, false, None), "hello there");
+        let full = copy_text(&msg, true, Some("h:mm"));
         assert!(full.ends_with(" hello there"), "{full}");
         msg.set_display_name("Forsen");
-        assert!(copy_text(&msg, true).ends_with(" Forsen: hello there"));
+        assert!(copy_text(&msg, true, Some("h:mm")).ends_with(" Forsen: hello there"));
+        assert_eq!(copy_text(&msg, true, None), "Forsen: hello there");
     }
 }
