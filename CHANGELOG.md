@@ -10,6 +10,11 @@ in the next stable release.
 
 ## Unreleased
 
+- **Hidden users**: `/hide <user>` hides a user's messages, and messages
+  that tag them, on this device only. `/unhide <user>` brings them back.
+- **Chatty highlight import**: `/importchatty <file>` converts a Chatty
+  highlight list into regex message highlights and reports what it skipped.
+
 - **Activity feed split** (from Moltorino): pick "Activity" when choosing a
   split's channel to see subs, gifted subs, cheers, raids, channel point
   redemptions and watch streaks from all your open channels in one place.

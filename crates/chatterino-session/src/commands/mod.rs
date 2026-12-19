@@ -114,6 +114,9 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/uptime", misc::uptime);
     commands.register("/block", twitch::block_user);
     commands.register("/unblock", twitch::unblock_user);
+    commands.register("/importchatty", technorino::import_chatty);
+    commands.register("/hide", technorino::hide_user);
+    commands.register("/unhide", technorino::unhide_user);
     commands.register("/user", misc::user);
     commands.register("/usercard", misc::open_usercard);
     commands.register("/requests", misc::requests);

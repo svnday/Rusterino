@@ -9,6 +9,7 @@ pub mod channel_action;
 pub mod channel_pick;
 pub mod channel_points;
 pub mod chatter_list;
+pub mod chatty_import;
 pub mod cheers;
 pub mod client_detection;
 pub mod cold;
@@ -818,13 +819,14 @@ impl Channel {
 
     /// `MessageBuilder::isIgnored`.
     fn is_ignored(&self, ignores: &IgnoreSettings, m: &ChatMessage) -> bool {
-        ignores.is_ignored(&IgnoreParams {
-            message: &m.text,
-            user_id: m.sender_id.as_deref().unwrap_or_default(),
-            user_login: "",
-            is_mod: self.is_mod,
-            is_broadcaster: self.is_broadcaster(),
-        })
+        ignores.hides_user(&m.sender_login, &m.text)
+            || ignores.is_ignored(&IgnoreParams {
+                message: &m.text,
+                user_id: m.sender_id.as_deref().unwrap_or_default(),
+                user_login: "",
+                is_mod: self.is_mod,
+                is_broadcaster: self.is_broadcaster(),
+            })
     }
 
     /// Whether we are this channel's broadcaster. Set from `USERSTATE`'s
