@@ -29,7 +29,7 @@ use gpui::{
     Stateful, Window, div, img, prelude::*, px,
 };
 
-use crate::images::{Images, Loaded, Lookup};
+use crate::images::{Images, Loaded, Lookup, PaintSamples};
 
 /// The colors and sizes messages are drawn with.
 #[derive(Clone)]
@@ -491,7 +491,7 @@ fn painted_name(
     text: &str,
     color: Rgba,
     paint: Arc<Paint>,
-    samples: Option<Arc<Samples>>,
+    samples: Option<Arc<PaintSamples>>,
     style: &Style,
 ) -> Div {
     let user = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
@@ -563,8 +563,9 @@ fn painted_name(
     .child(
         gpui::canvas(
             |_, _, _| {},
-            move |bounds, (), window, _| {
-                paint_cells(bounds, &name, &paint, samples.as_deref(), user, window);
+            move |bounds, (), window, cx| {
+                let samples = samples.as_deref().map(|s| s.now(window, cx));
+                paint_cells(bounds, &name, &paint, samples, user, window);
             },
         )
         .absolute()

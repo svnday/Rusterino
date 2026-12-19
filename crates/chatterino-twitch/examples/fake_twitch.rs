@@ -665,8 +665,20 @@ mod mirror {
                 // Narrow diagonal pink and blue stripes for Chatter: they
                 // are thinner than a letter, which once came out garbled.
                 let stripes = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvstripes","name":"Stripes","function":"LINEAR_GRADIENT","angle":45,"repeat":true,"stops":[{"at":0,"color":-9452801},{"at":0.06,"color":-9452801},{"at":0.06,"color":1690763007},{"at":0.12,"color":1690763007}],"shadows":[]}}}}}"#;
-                let mut out = vec![badge.to_owned(), paint.to_owned(), stripes.to_owned()];
-                for (id, name) in [("7tvpaint", "Pajlada"), ("7tvstripes", "Chatter")] {
+                // An animated image paint for VipFriend (the mirror draws
+                // "catjam" as a two-frame GIF).
+                let image = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvimage","name":"Blink","function":"URL","image_url":"https://cdn.7tv.app/paint/catjam/1x.gif","stops":[],"shadows":[]}}}}}"#;
+                let mut out = vec![
+                    badge.to_owned(),
+                    paint.to_owned(),
+                    stripes.to_owned(),
+                    image.to_owned(),
+                ];
+                for (id, name) in [
+                    ("7tvpaint", "Pajlada"),
+                    ("7tvstripes", "Chatter"),
+                    ("7tvimage", "VipFriend"),
+                ] {
                     out.push(format!(
                         r#"{{"op":0,"d":{{"type":"entitlement.create","body":{{"object":{{"kind":"PAINT","ref_id":"{}","user":{{"connections":[{{"platform":"TWITCH","id":"{}","username":"{}"}}]}}}}}}}}}}"#,
                         id,

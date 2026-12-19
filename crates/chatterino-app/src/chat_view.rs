@@ -1610,7 +1610,7 @@ impl ChatView {
                                         &paint,
                                         cosmetics,
                                         colors.text,
-                                        ctx.images,
+                                        (ctx.images, &mut animation),
                                     ),
                                     None => painter.galley(at, galley.clone(), colors.text),
                                 }
@@ -4421,7 +4421,7 @@ mod paint {
     use eframe::egui::{Color32, Galley, Painter, Pos2, epaint::Vertex, vec2};
 
     use super::BadgeOptions;
-    use crate::images::ImageStore;
+    use crate::images::{Animation, ImageStore};
 
     /// How many copies around the offset stand in for a shadow's blur.
     const BLUR_STEPS: usize = 8;
@@ -4435,7 +4435,7 @@ mod paint {
         paint: &Paint,
         options: BadgeOptions,
         text_color: Color32,
-        images: &mut ImageStore,
+        (images, animation): (&mut ImageStore, &mut Animation),
     ) {
         let user = galley
             .job
@@ -4453,7 +4453,7 @@ mod paint {
         let (w, h) = (colon_x.min(galley.size().x), galley.size().y);
         let samples = match &paint.kind {
             PaintKind::Url { url } => match images.get_sampled(url) {
-                Some(image) => image.samples.as_ref(),
+                Some(image) => image.samples(animation),
                 // Plain until the image loads.
                 None => return painter.galley(at, galley.clone(), text_color),
             },

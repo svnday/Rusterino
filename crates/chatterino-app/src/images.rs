@@ -59,8 +59,9 @@ fn frame_delay(delay: image::Delay) -> Duration {
 pub struct LoadedImage {
     /// Size in pixels.
     pub size: [u32; 2],
-    /// A few colors of the first frame (for 7TV image paints).
-    pub samples: Option<Samples>,
+    /// A few colors of the first frame, or of every frame of an image
+    /// loaded with [`ImageStore::get_sampled`] (7TV image paints).
+    samples: Vec<Samples>,
     /// The textures the frames are on: one for a still, and for an
     /// animation one sheet with every frame (more if they don't fit).
     pages: Vec<TextureHandle>,
@@ -126,6 +127,18 @@ impl LoadedImage {
             texture: self.pages[frame.page].id(),
             uv: frame.uv,
         }
+    }
+
+    /// A few colors of the frame `animation` shows, for a 7TV image
+    /// paint (`UrlPaint` draws the current frame, so animated paints move).
+    pub fn samples(&self, animation: &mut Animation) -> Option<&Samples> {
+        if self.is_animated() && self.samples.len() == self.frames.len() {
+            animation.note(self);
+            let delays = self.frames.iter().map(|f| f.delay);
+            let index = frame_position(delays, self.total, animation.time).0;
+            return self.samples.get(index);
+        }
+        self.samples.first()
     }
 
     /// How long the frame shown at `time` stays up; `None` for a still.
@@ -237,7 +250,7 @@ struct Decoded {
 /// emotes several thousand; each costs far more than its pixels.)
 struct Sheets {
     size: [u32; 2],
-    samples: Option<Samples>,
+    samples: Vec<Samples>,
     pages: Vec<ColorImage>,
     /// Each frame's page, its top left corner on it in pixels, and delay.
     frames: Vec<(usize, [usize; 2], Duration)>,
@@ -250,8 +263,15 @@ const MAX_SHEET_SIDE: usize = 2048;
 /// Packs the frames of `decoded` into sheets. A still stays as it is.
 /// Frames of an animation get a border one pixel wide that repeats their
 /// edge, so that smooth scaling never blends in the frame next door.
-fn pack(decoded: Decoded) -> Sheets {
-    let samples = decoded.frames.first().map(|(f, _)| samples_of(f));
+/// `every_frame` samples the colors of every frame, not just the first.
+fn pack(decoded: Decoded, every_frame: bool) -> Sheets {
+    let sampled = if every_frame { decoded.frames.len() } else { 1 };
+    let samples = decoded
+        .frames
+        .iter()
+        .take(sampled)
+        .map(|(f, _)| samples_of(f))
+        .collect();
     let size = decoded.size;
     let [w, h] = decoded
         .frames
@@ -440,7 +460,7 @@ impl ImageStore {
     pub fn get(&mut self, url: &str) -> Option<&LoadedImage> {
         if !self.entries.contains_key(url) {
             self.entries.insert(url.to_owned(), Entry::Loading);
-            self.start(url.to_owned());
+            self.start(url.to_owned(), false);
         }
         match self.entries.get_mut(url) {
             Some(Entry::Ready(image, used)) => {
@@ -457,9 +477,13 @@ impl ImageStore {
         matches!(self.entries.get(url), Some(Entry::Failed))
     }
 
-    /// [`Self::get`], keeping a few colors of the image ([`Samples`]).
-    /// Every image keeps them now, so this is [`Self::get`].
+    /// [`Self::get`] for a 7TV image paint: keeps a few colors of every
+    /// frame ([`LoadedImage::samples`]), not just of the first.
     pub fn get_sampled(&mut self, url: &str) -> Option<&LoadedImage> {
+        if !self.entries.contains_key(url) {
+            self.entries.insert(url.to_owned(), Entry::Loading);
+            self.start(url.to_owned(), true);
+        }
         self.get(url)
     }
 
@@ -603,10 +627,13 @@ impl ImageStore {
             .collect();
         let entry = self.upload(
             url,
-            pack(Decoded {
-                size: [28, 28],
-                frames,
-            }),
+            pack(
+                Decoded {
+                    size: [28, 28],
+                    frames,
+                },
+                false,
+            ),
         );
         self.entries.insert(url.to_owned(), entry);
         self.generation += 1;
@@ -622,10 +649,13 @@ impl ImageStore {
         );
         let mut entry = self.upload(
             url,
-            pack(Decoded {
-                size: [side as u32, side as u32],
-                frames: vec![frame],
-            }),
+            pack(
+                Decoded {
+                    size: [side as u32, side as u32],
+                    frames: vec![frame],
+                },
+                false,
+            ),
         );
         if let Entry::Ready(_, used) = &mut entry {
             *used = Instant::now().checked_sub(ago).unwrap();
@@ -641,7 +671,7 @@ impl ImageStore {
         }
     }
 
-    fn start(&self, url: String) {
+    fn start(&self, url: String, every_frame: bool) {
         let client = self.client.clone();
         let cache = self.cache.clone();
         let decoders = self.decoders.clone();
@@ -676,11 +706,11 @@ impl ImageStore {
                         // Show the first frame of an animation while the
                         // rest decodes.
                         decode(&bytes, &mut |first| {
-                            let first = pack(first);
+                            let first = pack(first, false);
                             let _ = preview_done.send((preview_url.clone(), Some(first), false));
                             preview_ctx.request_repaint();
                         })
-                        .map(|decoded| (decoded.frames.len(), pack(decoded)))
+                        .map(|decoded| (decoded.frames.len(), pack(decoded, every_frame)))
                     })
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
@@ -885,10 +915,13 @@ mod tests {
 
     #[test]
     fn a_still_keeps_its_own_texture() {
-        let sheets = pack(Decoded {
-            size: [4, 3],
-            frames: vec![solid([4, 3], 7)],
-        });
+        let sheets = pack(
+            Decoded {
+                size: [4, 3],
+                frames: vec![solid([4, 3], 7)],
+            },
+            false,
+        );
         assert_eq!(sheets.pages.len(), 1);
         assert_eq!(sheets.pages[0].resolution(), [4, 3]);
         assert_eq!(sheets.frames[0].0, 0);
@@ -898,10 +931,13 @@ mod tests {
     #[test]
     fn an_animation_shares_one_sheet_with_borders_of_its_own_color() {
         let frames: Vec<_> = (0..7).map(|i| solid([4, 3], 10 * (i + 1))).collect();
-        let sheets = pack(Decoded {
-            size: [4, 3],
-            frames,
-        });
+        let sheets = pack(
+            Decoded {
+                size: [4, 3],
+                frames,
+            },
+            false,
+        );
         assert_eq!(sheets.pages.len(), 1, "seven frames, one texture");
         let page = &sheets.pages[0];
         let [page_w, page_h] = page.resolution();
@@ -924,10 +960,13 @@ mod tests {
     fn frames_that_do_not_fit_one_sheet_go_on_more() {
         // 202 px cells: ten columns by ten rows fit in 2048.
         let frames: Vec<_> = (0..230).map(|i| solid([200, 200], i as u8)).collect();
-        let sheets = pack(Decoded {
-            size: [200, 200],
-            frames,
-        });
+        let sheets = pack(
+            Decoded {
+                size: [200, 200],
+                frames,
+            },
+            false,
+        );
         assert_eq!(sheets.pages.len(), 3);
         for page in &sheets.pages {
             let [w, h] = page.resolution();

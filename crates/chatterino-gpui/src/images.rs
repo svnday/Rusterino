@@ -48,8 +48,8 @@ pub struct Images {
     cache: Arc<DiskCache>,
     repaint: Repaint,
     entries: HashMap<String, Entry>,
-    /// A few colors of the first frame of image paints, read once.
-    samples: HashMap<String, Option<Arc<Samples>>>,
+    /// A few colors of every frame of image paints, read once.
+    samples: HashMap<String, Option<Arc<PaintSamples>>>,
     /// Counts calls to `poll`.
     tick: u64,
     done_tx: Sender<(String, Option<Loaded>)>,
@@ -117,27 +117,16 @@ impl Images {
         }
     }
 
-    /// A few colors of the image at `url`, for a 7TV image paint (GPUI
-    /// can't clip an image to the letters of a name). `None` while it
-    /// loads or if it can't be read.
-    pub fn samples(&mut self, url: &str) -> Option<Arc<Samples>> {
+    /// A few colors of each frame of the image at `url`, for a 7TV
+    /// image paint (GPUI can't clip an image to the letters of a name).
+    /// `None` while it loads or if it can't be read.
+    pub fn samples(&mut self, url: &str) -> Option<Arc<PaintSamples>> {
         let Lookup::Ready(loaded) = self.get(url) else {
             return None;
         };
         self.samples
             .entry(url.to_owned())
-            .or_insert_with(|| {
-                let frame = image::load_from_memory(&loaded.image.bytes)
-                    .ok()?
-                    .to_rgba8();
-                let (w, h) = frame.dimensions();
-                let raw = frame.as_raw();
-                Some(Arc::new(Samples::from_pixels(
-                    w as usize,
-                    h as usize,
-                    |i| [raw[i * 4], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]],
-                )))
-            })
+            .or_insert_with(|| PaintSamples::read(&loaded.image.bytes).map(Arc::new))
             .clone()
     }
 
@@ -193,6 +182,68 @@ impl Images {
             let _ = done.send((url, loaded));
             repaint.request_repaint();
         });
+    }
+}
+
+/// The colors of an image paint, frame by frame (`UrlPaint` draws the
+/// image's current frame, so animated paints move).
+pub struct PaintSamples {
+    frames: Vec<Samples>,
+    delays: Vec<Duration>,
+}
+
+/// The most frames of a paint that are sampled.
+const MAX_PAINT_FRAMES: usize = 1000;
+
+impl PaintSamples {
+    fn read(bytes: &[u8]) -> Option<Self> {
+        use image::AnimationDecoder;
+        let sample = |frame: &image::RgbaImage| {
+            let (w, h) = frame.dimensions();
+            let raw = frame.as_raw();
+            Samples::from_pixels(w as usize, h as usize, |i| {
+                [raw[i * 4], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]]
+            })
+        };
+        let frames = match image::guess_format(bytes).ok()? {
+            image::ImageFormat::WebP => {
+                let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+                decoder
+                    .has_animation()
+                    .then(|| decoder.into_frames().take(MAX_PAINT_FRAMES).collect())
+            }
+            image::ImageFormat::Gif => {
+                let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
+                Some(decoder.into_frames().take(MAX_PAINT_FRAMES).collect())
+            }
+            _ => None,
+        };
+        let frames: Option<Vec<image::Frame>> =
+            frames.and_then(|f: Vec<image::ImageResult<image::Frame>>| {
+                f.into_iter().collect::<image::ImageResult<Vec<_>>>().ok()
+            });
+        match frames {
+            Some(frames) if frames.len() > 1 => Some(Self {
+                delays: frames
+                    .iter()
+                    .map(|f| crate::animation::frame_delay(f.delay()))
+                    .collect(),
+                frames: frames.iter().map(|f| sample(f.buffer())).collect(),
+            }),
+            _ => {
+                let still = image::load_from_memory(bytes).ok()?.to_rgba8();
+                Some(Self {
+                    frames: vec![sample(&still)],
+                    delays: Vec::new(),
+                })
+            }
+        }
+    }
+
+    /// The colors of the frame to draw in `window` now.
+    pub fn now(&self, window: &gpui::Window, cx: &mut gpui::App) -> &Samples {
+        let index = crate::animation::frame_now(&self.delays, window, cx);
+        &self.frames[index.min(self.frames.len() - 1)]
     }
 }
 
