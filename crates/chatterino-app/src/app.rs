@@ -3495,6 +3495,7 @@ impl ChatterinoApp {
         }
         // The rename and close dialogs of this window's tabs.
         self.notebook_dialogs_ui(&ctx);
+        self.browser_extension_events();
         self.popup_windows_ui(&ctx);
         self.overlays_ui(&ctx);
         self.end_split_drag();

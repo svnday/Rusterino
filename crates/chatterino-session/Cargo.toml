@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 arboard.workspace = true
+chatterino-browser.workspace = true
 chatterino-core.workspace = true
 chatterino-eventsub.workspace = true
 chatterino-helix.workspace = true

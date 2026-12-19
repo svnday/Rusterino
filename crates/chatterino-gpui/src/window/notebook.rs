@@ -355,8 +355,14 @@ impl ChatWindow {
             .collect();
         let (buttons, account_button) = self.notebook_buttons(window, cx);
         let (button_widths, buttons): (Vec<f32>, Vec<AnyElement>) = buttons.into_iter().unzip();
-        // The custom frame's title bar sits above everything.
-        let top = super::title_bar::title_height();
+        // The custom frame's title bar sits above everything. A split
+        // docked over a browser has neither it nor tabs.
+        let docked = self.window().docked.is_some();
+        let top = if docked {
+            0.0
+        } else {
+            super::title_bar::title_height()
+        };
         let height = (height - top).max(0.0);
         let mut layout = nl::layout(&nl::LayoutInput {
             location,
@@ -364,7 +370,7 @@ impl ChatWindow {
             height,
             tab_widths: &widths,
             buttons: &button_widths,
-            show_tabs: !self.notebook.tabs_hidden,
+            show_tabs: !self.notebook.tabs_hidden && !docked,
             grow_lines,
         });
         shift_down(&mut layout, top);

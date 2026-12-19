@@ -125,6 +125,8 @@ pub struct Session {
     /// Where `layout` is saved, and what was last written there.
     layout_path: Option<PathBuf>,
     saved_layout: String,
+    /// The browser extension: docked splits arrive as events.
+    pub browser: crate::browser::BrowserExtension,
 }
 
 impl Session {
@@ -205,6 +207,7 @@ impl Session {
         // Popup windows from the saved layout get a tab too.
         layout.ensure_tabs();
 
+        let browser = crate::browser::BrowserExtension::start(&runtime, &repaint, &settings);
         let logger = chatterino_core::logging::Logger::new(log_settings(&settings));
         let mut state = ChatState::default();
         state.status = "Connecting...".to_owned();
@@ -235,6 +238,7 @@ impl Session {
                 .unwrap_or_default(),
             layout_path,
             saved_layout: String::new(),
+            browser,
         }
     }
 

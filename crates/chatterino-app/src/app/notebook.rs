@@ -162,6 +162,16 @@ struct MenuInfo {
     groups: Vec<String>,
 }
 
+impl NotebookUi {
+    /// A docked split's window shows no tabs.
+    pub(super) fn without_tabs() -> Self {
+        Self {
+            tabs_hidden: true,
+            ..Self::default()
+        }
+    }
+}
+
 impl ChatterinoApp {
     /// `/appearance/tabVisibility` plus "Hide all tabs".
     fn tab_visibility(&self) -> Visibility {

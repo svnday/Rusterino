@@ -672,6 +672,18 @@ pub struct Window {
     pub tabs: Vec<Tab>,
     /// Keys we don't use, written back unchanged.
     pub extra: Map<String, Value>,
+    /// A split docked over Twitch's chat in a browser window
+    /// (`AttachedWindow`); never saved.
+    pub docked: Option<Docked>,
+}
+
+/// What a window docked over a browser is (see [`Window::docked`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Docked {
+    /// The browser extension's name for it.
+    pub key: u64,
+    /// The OS window's title, by which it is kept in place.
+    pub title: String,
 }
 
 impl Window {
@@ -683,6 +695,7 @@ impl Window {
             geometry: None,
             tabs,
             extra: Map::new(),
+            docked: None,
         }
     }
 }
@@ -748,6 +761,7 @@ impl WindowLayout {
                 geometry,
                 tabs,
                 extra,
+                docked: None,
             });
         }
         Ok(layout)
@@ -758,6 +772,8 @@ impl WindowLayout {
         let windows: Vec<Value> = self
             .windows
             .iter()
+            // `AttachedWindow`s aren't part of the layout.
+            .filter(|w| w.docked.is_none())
             .map(|w| {
                 let mut obj = w.extra.clone();
                 obj.insert("type".into(), json!(if w.main { "main" } else { "popup" }));
