@@ -12,7 +12,7 @@ use chatterino_providers::Emote;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, ListAlignment, ListState, MouseButton,
-    SharedString, Subscription, Window, div, img, list, prelude::*, px,
+    SharedString, Subscription, Window, div, list, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -311,13 +311,14 @@ impl ChatWindow {
                             let aspect = loaded.size[0] / loaded.size[1].max(1.0);
                             holder
                                 .w(px(h * aspect))
-                                .child(img(loaded.image.clone()).id(("image", i)).size_full())
+                                .child(crate::animation::image(loaded.image.clone()))
                         }
                         None => holder
                             .w(px(w))
                             .bg(theme_color(self.theme.splits.input.background)),
                     };
-                    let tip = vec![(loaded, SharedString::from(emote.tooltip.clone()))];
+                    let large = chatterino_session::tooltip_image(&emote.images);
+                    let tip = vec![(large, SharedString::from(emote.tooltip.clone()))];
                     let pick = emote.name.clone();
                     let menu = emote.name.clone();
                     line = line.child(

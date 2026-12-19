@@ -4,8 +4,12 @@
 //! (`animationsWhenFocused`), and plays every copy of an emote in step
 //! (one clock for all, like `Image::frames` advancing on a shared timer).
 //!
-//! Each animated image asks for a redraw when its next frame is due,
-//! instead of every display frame.
+//! Redraws are timed by the window's own frames (vsync), not by timers:
+//! on each frame the window shows, we look whether a drawn animation has
+//! a new frame by then, and redraw only if so and no more than 30 times
+//! a second (egui's `MIN_WAKE`, Chatterino's `GIFTimer`). Timers asked
+//! for each next frame lost about a third of the frames: a redraw that
+//! came late pushed the next one back, and Windows timers are coarse.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,34 +18,52 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Corners, IntoElement, Styled, Window, canvas};
 
-/// Schedules a redraw after the given time.
-pub type Schedule = Rc<dyn Fn(Duration, &mut App)>;
+/// Redraws the chat windows.
+pub type Redraw = Rc<dyn Fn(&mut App)>;
+
+/// No more redraws than this for animations.
+const MIN_REDRAW: Duration = Duration::from_millis(30);
+
+/// A frame that changes this soon counts as changed: the window shows
+/// what is drawn a little later.
+const AHEAD: Duration = Duration::from_millis(4);
+
+/// Frames with nothing to animate before the frame watch stops.
+const IDLE_FRAMES: u32 = 60;
 
 struct State {
-    schedule: Schedule,
+    redraw: Redraw,
     /// `animateEmotes`.
     enabled: bool,
     /// `animationsWhenFocused`.
     when_focused: bool,
     /// The shared clock.
     epoch: Instant,
-    /// When the redraw already asked for comes.
-    pending: Option<Instant>,
+    /// When the first drawn animation shows its next frame.
+    next_change: Option<Instant>,
+    last_redraw: Instant,
+    /// A window's frames are being watched: when it last saw one.
+    watching: Option<Instant>,
+    /// Frames in a row with nothing to animate.
+    idle: u32,
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-/// Called once, with how to redraw the chat windows later.
-pub fn init(schedule: Schedule) {
+/// Called once, with how to redraw the chat windows.
+pub fn init(redraw: Redraw) {
     STATE.with_borrow_mut(|state| {
         *state = Some(State {
-            schedule,
+            redraw,
             enabled: true,
             when_focused: false,
             epoch: Instant::now(),
-            pending: None,
+            next_change: None,
+            last_redraw: Instant::now(),
+            watching: None,
+            idle: 0,
         });
     });
 }
@@ -56,13 +78,53 @@ pub fn set_playing(enabled: bool, when_focused: bool) {
     });
 }
 
-/// The redraw asked for has happened.
-pub fn fired() {
-    STATE.with_borrow_mut(|state| {
-        if let Some(state) = state
-            && state.pending.is_some_and(|at| at <= Instant::now())
-        {
-            state.pending = None;
+/// What to do on a window frame.
+#[derive(Debug, PartialEq, Eq)]
+enum OnFrame {
+    Redraw,
+    Watch,
+    Stop,
+}
+
+/// A window frame came: redraw when a drawn animation has a new frame
+/// by now, keep watching while one will, stop after a while with none.
+fn on_frame(state: &mut State, now: Instant) -> OnFrame {
+    state.watching = Some(now);
+    match state.next_change {
+        Some(at) if at <= now + AHEAD && now >= state.last_redraw + MIN_REDRAW => {
+            state.next_change = None;
+            state.last_redraw = now;
+            state.idle = 0;
+            OnFrame::Redraw
+        }
+        Some(_) => OnFrame::Watch,
+        None => {
+            state.idle += 1;
+            if state.idle >= IDLE_FRAMES {
+                state.watching = None;
+                state.idle = 0;
+                OnFrame::Stop
+            } else {
+                OnFrame::Watch
+            }
+        }
+    }
+}
+
+/// Watches `window`'s frames until there is nothing to animate.
+fn watch_frames(window: &Window) {
+    window.on_next_frame(|window, cx| {
+        let step = STATE.with_borrow_mut(|state| {
+            let state = state.as_mut()?;
+            Some((on_frame(state, Instant::now()), state.redraw.clone()))
+        });
+        match step {
+            Some((OnFrame::Redraw, redraw)) => {
+                redraw(cx);
+                watch_frames(window);
+            }
+            Some((OnFrame::Watch, _)) => watch_frames(window),
+            Some((OnFrame::Stop, _)) | None => {}
         }
     });
 }
@@ -105,43 +167,48 @@ fn current_frame(data: &gpui::RenderImage, window: &Window, cx: &mut App) -> usi
 /// The frame of an animation with these frame `delays` to draw in
 /// `window` now, by the shared clock; asks for a redraw when the next
 /// one is due.
-pub fn frame_now(delays: &[Duration], window: &Window, cx: &mut App) -> usize {
+pub fn frame_now(delays: &[Duration], window: &Window, _cx: &mut App) -> usize {
     if delays.len() < 2 {
         return 0;
     }
-    let request = STATE.with_borrow_mut(|state| {
-        let state = state.as_mut()?;
+    let (frame, watch) = STATE.with_borrow_mut(|state| {
+        let Some(state) = state.as_mut() else {
+            return (0, false);
+        };
         let playing = state.enabled && (!state.when_focused || window.is_window_active());
         if !playing {
-            return Some((0, None));
+            return (0, false);
         }
         let (frame, wait) = frame_at(delays, state.epoch.elapsed());
-        let due = Instant::now() + wait;
-        let schedule = match state.pending {
-            // One redraw serves every image due by then.
-            Some(at) if at <= due => None,
-            _ => {
-                state.pending = Some(due);
-                Some(state.schedule.clone())
-            }
-        };
-        Some((frame, schedule.map(|s| (s, wait))))
-    });
-    match request {
-        Some((frame, schedule)) => {
-            if let Some((schedule, wait)) = schedule {
-                schedule(wait, cx);
-            }
-            frame
+        let now = Instant::now();
+        let change = now + wait;
+        state.next_change = Some(state.next_change.map_or(change, |at| at.min(change)));
+        state.idle = 0;
+        // Watch this window's frames unless another window's are being
+        // watched (and still come: a minimized window gets none).
+        let watched = state
+            .watching
+            .is_some_and(|seen| now.duration_since(seen) < Duration::from_millis(250));
+        if !watched {
+            state.watching = Some(now);
         }
-        None => 0,
+        (frame, !watched)
+    });
+    if watch {
+        watch_frames(window);
     }
+    frame
 }
 
 /// `image`, filling its parent, animated by the shared clock.
 pub fn image(image: Arc<gpui::Image>) -> impl IntoElement {
     canvas(
-        move |_, window, cx| image.use_render_image(window, cx),
+        move |_, window, cx| {
+            let data = image.clone().use_render_image(window, cx)?;
+            // Counted toward the image budget (images.rs).
+            crate::images::note_decoded(&image, &data);
+            Some(data)
+        },
         |bounds, data, window, cx| {
             let Some(data) = data else { return };
             let frame = current_frame(&data, window, cx);
@@ -171,6 +238,30 @@ mod tests {
             frame_at(&delays, Duration::from_millis(160)),
             (0, Duration::from_millis(90))
         );
+    }
+
+    #[test]
+    fn frames_redraw_at_most_30_times_a_second() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut state = State {
+            redraw: Rc::new(|_| {}),
+            enabled: true,
+            when_focused: false,
+            epoch: t0,
+            next_change: Some(t0 + ms(10)),
+            last_redraw: t0,
+            watching: None,
+            idle: 0,
+        };
+        // Not due yet.
+        assert_eq!(on_frame(&mut state, t0 + ms(5)), OnFrame::Watch);
+        // Due, but too soon after the last redraw.
+        assert_eq!(on_frame(&mut state, t0 + ms(20)), OnFrame::Watch);
+        assert_eq!(on_frame(&mut state, t0 + ms(33)), OnFrame::Redraw);
+        // Nothing drawn since: stops after a while.
+        let stops = (0..IDLE_FRAMES).map(|i| on_frame(&mut state, t0 + ms(40 + u64::from(i))));
+        assert_eq!(stops.last(), Some(OnFrame::Stop));
     }
 
     #[test]

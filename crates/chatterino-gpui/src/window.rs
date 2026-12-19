@@ -324,14 +324,8 @@ impl ChatWindow {
         }));
         // Animated images ask for the redraw of their next frame.
         let this = cx.weak_entity();
-        crate::animation::init(std::rc::Rc::new(move |after, cx: &mut gpui::App| {
-            let this = this.clone();
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(after).await;
-                crate::animation::fired();
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
+        crate::animation::init(std::rc::Rc::new(move |cx: &mut gpui::App| {
+            let _ = this.update(cx, |_, cx| cx.notify());
         }));
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         let perf = perf::PerfLog::from_env(&session.settings);

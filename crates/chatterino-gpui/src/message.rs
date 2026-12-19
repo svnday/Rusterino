@@ -240,7 +240,7 @@ pub type OnAction = Rc<dyn Fn(ChatAction, &mut Window, &mut App)>;
 /// The text shown while the pointer rests on an emote or a badge, with
 /// its image.
 struct Tip {
-    lines: Vec<(Option<Loaded>, SharedString)>,
+    lines: Vec<TipLine>,
     /// A link's preview (`ChannelView::setLinkInfoTooltip`): wrapped
     /// text under a thumbnail fitted to the "thumbnail size" setting.
     /// Read from the resolver each time it draws, so an answer that
@@ -248,8 +248,13 @@ struct Tip {
     link: Option<String>,
 }
 
-/// Where a link preview's thumbnail comes from: the window's image
-/// cache, asked only while the preview shows.
+/// One entry of a tooltip: an image (its URL and how much to enlarge
+/// it, [`chatterino_session::tooltip_image`]) over a text.
+pub type TipLine = (Option<(String, f32)>, SharedString);
+
+/// Where tooltip images and link preview thumbnails come from: the
+/// window's image cache, asked only while the tooltip shows, so hovering
+/// is what loads them (like egui).
 pub type Thumbnails = Rc<dyn Fn(&str, &mut App) -> Option<Loaded>>;
 
 thread_local! {
@@ -276,12 +281,8 @@ impl Render for Tip {
             // Streamer mode shows no thumbnails.
             let thumbnail = info
                 .thumbnail
-                .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails)
-                .and_then(|url| {
-                    let source = THUMBNAILS.with(|slot| slot.borrow().clone())?;
-                    source(&url, cx)
-                });
-            self.lines = vec![(thumbnail, info.tooltip.into())];
+                .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails);
+            self.lines = vec![(thumbnail.map(|url| (url, 1.0)), info.tooltip.into())];
         }
         let link = self.link.is_some();
         // `emotesTooltipPreview`: emote and badge images can be off, or
@@ -304,22 +305,30 @@ impl Render for Tip {
         if link {
             tip = tip.max_w(px(LINK_TIP_WIDTH));
         }
+        let source = THUMBNAILS.with(|slot| slot.borrow().clone());
+        let pixels_per_point = window.scale_factor().max(f32::EPSILON);
         for (i, (image, text)) in self.lines.iter().enumerate() {
-            if let Some(loaded) = image.as_ref().filter(|_| images) {
+            let loaded = image
+                .as_ref()
+                .filter(|_| images)
+                .and_then(|(url, zoom)| Some((source.as_ref()?(url, cx)?, *zoom)));
+            if let Some((loaded, zoom)) = loaded {
                 let scale = if link {
                     // Fitted into the thumbnail box, keeping its shape.
                     let side = options.thumbnail_size as f32;
                     side / loaded.size[0].max(loaded.size[1]).max(1.0)
                 } else {
-                    // Up to three times its size in chat, as the 3x
-                    // image, times `emoteTooltipScale`.
-                    (112.0 / loaded.size[1].max(1.0)).clamp(1.0, 3.0) * options.scale
+                    // Its own pixel size, enlarged as large as the
+                    // largest image, times `emoteTooltipScale`.
+                    zoom / pixels_per_point * options.scale
                 };
                 tip = tip.child(
-                    img(loaded.image.clone())
+                    div()
                         .id(i)
+                        .flex_none()
                         .w(px(loaded.size[0] * scale))
-                        .h(px(loaded.size[1] * scale)),
+                        .h(px(loaded.size[1] * scale))
+                        .child(crate::animation::image(loaded.image)),
                 );
             }
             for line in text.lines() {
@@ -337,9 +346,7 @@ impl Render for Tip {
 }
 
 /// A tooltip of images over their texts.
-pub fn tooltip(
-    lines: Vec<(Option<Loaded>, SharedString)>,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+pub fn tooltip(lines: Vec<TipLine>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     move |_, cx| {
         cx.new(|_| Tip {
             lines: lines.clone(),
@@ -841,9 +848,10 @@ impl Row<'_, '_> {
             let image = image.clone();
             if let Some((loaded, size)) = self.image(&image.images) {
                 let tip = chatterino_session::badge_tooltip(&image.title, badge, msg);
-                let holder = self.image_box(loaded.clone(), size);
+                let holder = self.image_box(loaded, size);
                 let menu = vec![ImageMenu::new(None, "badge", &image.images, None)];
-                self.push_tip(holder, vec![(loaded, tip.into())], menu);
+                let large = chatterino_session::tooltip_image(&image.images);
+                self.push_tip(holder, vec![(large, tip.into())], menu);
             } else {
                 self.placeholder();
             }
@@ -864,12 +872,13 @@ impl Row<'_, '_> {
             self.placeholder();
             return;
         };
-        let mut holder = self.image_box(loaded.clone(), size);
+        let mut holder = self.image_box(loaded, size);
         if let Some(color) = badge.background.filter(|_| self.style.shadow.is_none()) {
             holder = holder.bg(theme_color(color));
         }
         let menu = vec![ImageMenu::new(None, "badge", images, None)];
-        self.push_tip(holder, vec![(loaded, badge.tooltip.clone().into())], menu);
+        let large = chatterino_session::tooltip_image(images);
+        self.push_tip(holder, vec![(large, badge.tooltip.clone().into())], menu);
     }
 
     /// An emote with its zero-width layers drawn over it, or its name
@@ -902,7 +911,13 @@ impl Row<'_, '_> {
                 // it only its name.
                 let text = if i == 0 { &emote.tooltip } else { &emote.name };
                 if !text.is_empty() {
-                    tip.push((loaded.clone(), text.clone().into()));
+                    // The emote's large image, a layer's own size.
+                    let image = if i == 0 {
+                        chatterino_session::tooltip_image(&emote.images)
+                    } else {
+                        emote.images.best_for(1.0).map(|i| (i.url.clone(), 1.0))
+                    };
+                    tip.push((image, text.clone().into()));
                 }
                 drawn.push((loaded, s));
             }
@@ -942,12 +957,7 @@ impl Row<'_, '_> {
 
     /// Adds an image that says `tip` while the pointer rests on it; a
     /// right click on it adds `menu` to the row's menu.
-    fn push_tip(
-        &mut self,
-        holder: Div,
-        tip: Vec<(Option<Loaded>, SharedString)>,
-        menu: Vec<ImageMenu>,
-    ) {
+    fn push_tip(&mut self, holder: Div, tip: Vec<TipLine>, menu: Vec<ImageMenu>) {
         let holder = if menu.is_empty() {
             holder
         } else {
