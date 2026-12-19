@@ -871,6 +871,7 @@ impl ChatWindow {
             .w_full()
             .child(chat.size_full())
             .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
+            .children(self.wheel_multiplier(split.id))
             .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
             .children(self.completion_popup(split.id, rect.w - 8.0, cx));
