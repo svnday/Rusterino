@@ -43,6 +43,48 @@ impl DropShadow {
     pub fn is_valid(&self) -> bool {
         self.radius > 0.0
     }
+
+    /// The shadow as copies of the text, for renderers that can't blur:
+    /// where each copy goes (the shadow's offset included) and its share
+    /// of the shadow color's alpha. The copies sample a Gaussian blur
+    /// (`QPixmapDropShadowFilter`) whose blur radius is `radius` (three
+    /// times that with `large`), so thin letters get a faint glow, as in
+    /// chatterino7, not a sharp second copy of the name.
+    pub fn blur_copies(&self, large: bool) -> Vec<([f32; 2], f32)> {
+        let radius = if large {
+            self.radius * 3.0
+        } else {
+            self.radius
+        };
+        let at = |dx: f32, dy: f32| [self.x_offset + dx, self.y_offset + dy];
+        // The blur reaches about three sigmas.
+        let sigma = radius / 3.0;
+        if sigma < 0.5 {
+            return vec![(at(0.0, 0.0), 1.0)];
+        }
+        // A disc in the middle and rings at one and two sigmas, each
+        // weighted by the Gaussian times the area it stands for.
+        let rings: [(f32, usize); 2] = [(sigma, 6), (2.0 * sigma, 10)];
+        let gauss = |d: f32| (-d * d / (2.0 * sigma * sigma)).exp();
+        let center = std::f32::consts::PI * (sigma / 2.0).powi(2);
+        let ring_weight =
+            |d: f32, n: usize| std::f32::consts::TAU * d * sigma * gauss(d) / n as f32;
+        let total = center
+            + rings
+                .iter()
+                .map(|&(d, n)| ring_weight(d, n) * n as f32)
+                .sum::<f32>();
+        let mut copies = vec![(at(0.0, 0.0), center / total)];
+        for (d, n) in rings {
+            let share = ring_weight(d, n) / total;
+            for i in 0..n {
+                // Rings turned against each other fill the gaps.
+                let angle = (i as f32 + d / sigma / 2.0) / n as f32 * std::f32::consts::TAU;
+                copies.push((at(angle.cos() * d, angle.sin() * d), share));
+            }
+        }
+        copies
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -516,6 +558,37 @@ mod tests {
         assert_eq!(stripes.cell_size(40.0, 17.0, 1.0), [1.0, 1.0]);
         let [x, y] = stripes.cell_size(40.0, 17.0, 0.25);
         assert!((x - 0.806).abs() < 0.01 && x == y, "{x} {y}");
+    }
+
+    #[test]
+    fn shadows_blur_into_faint_copies() {
+        let shadow = DropShadow {
+            x_offset: 1.0,
+            y_offset: 0.0,
+            radius: 3.0,
+            color: [255; 4],
+        };
+        // A tiny blur is one copy at the offset.
+        assert_eq!(
+            DropShadow {
+                radius: 1.0,
+                ..shadow
+            }
+            .blur_copies(false),
+            [([1.0, 0.0], 1.0)]
+        );
+        let copies = shadow.blur_copies(true);
+        assert_eq!(copies.len(), 17);
+        let sum: f32 = copies.iter().map(|c| c.1).sum();
+        assert!((sum - 1.0).abs() < 1e-4);
+        // No copy is strong enough to read as a second name, and the
+        // farthest are 6 px (two sigmas of a 9 px blur) from the offset.
+        assert!(copies.iter().all(|c| c.1 < 0.15), "{copies:?}");
+        let far = copies
+            .iter()
+            .map(|([x, y], _)| (x - 1.0).hypot(*y))
+            .fold(0.0, f32::max);
+        assert!((far - 6.0).abs() < 1e-3, "{far}");
     }
 
     #[test]

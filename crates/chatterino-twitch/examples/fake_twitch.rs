@@ -665,9 +665,10 @@ mod mirror {
                 // Narrow diagonal pink and blue stripes for Chatter: they
                 // are thinner than a letter, which once came out garbled.
                 let stripes = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvstripes","name":"Stripes","function":"LINEAR_GRADIENT","angle":45,"repeat":true,"stops":[{"at":0,"color":-9452801},{"at":0.06,"color":-9452801},{"at":0.06,"color":1690763007},{"at":0.12,"color":1690763007}],"shadows":[]}}}}}"#;
-                // An animated image paint for VipFriend (the mirror draws
+                // An animated image paint with a pink glow (like the real "Emiru"
+                // paint) for VipFriend (the mirror draws
                 // "catjam" as a two-frame GIF).
-                let image = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvimage","name":"Blink","function":"URL","image_url":"https://cdn.7tv.app/paint/catjam/1x.gif","stops":[],"shadows":[]}}}}}"#;
+                let image = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvimage","name":"Blink","function":"URL","image_url":"https://cdn.7tv.app/paint/catjam/1x.gif","stops":[],"shadows":[{"x_offset":0,"y_offset":0,"radius":3,"color":-7290625}]}}}}}"#;
                 let mut out = vec![
                     badge.to_owned(),
                     paint.to_owned(),
