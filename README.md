@@ -36,6 +36,8 @@ Other downloads:
   untested: [nightly installer](https://github.com/svnday/rusterino/releases/download/nightly/Rusterino.Nightly.Installer.exe),
   [nightly portable](https://github.com/svnday/rusterino/releases/download/nightly/Rusterino.Nightly.Portable.zip).
 - Every version and its release notes: [Releases](https://github.com/svnday/rusterino/releases).
+  A shorter summary of what changed in each version is in the
+  [changelog](CHANGELOG.md).
 
 **Updates** come by themselves: when a newer version is out, an update
 button appears at the top right of the window; click it, then **Install**.
@@ -85,15 +87,25 @@ And some things it doesn't have:
 - **[Technorino](https://github.com/2547techno/technorino) extras**: client
   detection (opt-in), Markdown in chat, uploading any file (not just images),
   `#channel` links and `/mods`, `/vips`, `/founders` for any channel.
+- **Replace Twitch chat in the browser**: with the Chatterino browser
+  extension (Chrome, Edge, Firefox, Helium), a Rusterino split docks over
+  Twitch's own chat on twitch.tv and follows the tab you watch.
 - **Built-in updater** with a stable and a beta channel.
 
 ### Renderers
 
-The app draws its window with [egui](https://github.com/emilk/egui), and that
-is what you should use. Under **Settings > General > Advanced > Renderer**
-there is also **GPUI (experimental, incomplete)**, a second renderer still
-being built: it shows tabs, splits and chat but misses most other features.
-Leave it on egui.
+Rusterino can draw its windows with two renderers, and you pick one under
+**Settings > General > Advanced > Renderer**:
+
+- **egui** (default): the one to use. Every feature works here.
+- **GPUI (experimental)**: a second renderer, built on the toolkit of the Zed
+  editor. It is close to egui in features and is being brought level, but it
+  is newer and less tested, so some things may be missing or rough.
+
+Choosing GPUI asks you to confirm and restarts the app. To go back, use
+**Switch to egui** in the GPUI window. Both renderers share the same chat,
+settings and accounts, so nothing is lost when you switch. Bug fixes and new
+features are meant to land in both.
 
 ## Support
 

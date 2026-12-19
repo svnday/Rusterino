@@ -28,10 +28,14 @@ There is nothing to do for beta: merging to `master` publishes it.
 
 1. Pick the new version, e.g. `0.2.0` ([semver](https://semver.org): bump the
    last number for fixes, the middle one for new features).
-2. Set it in the root `Cargo.toml` (`[workspace.package]` `version = "0.2.0"`)
+2. Add a section for the new version to [`CHANGELOG.md`](../CHANGELOG.md):
+   move what is under **Unreleased** into a `## 0.2.0` heading and tidy it
+   into the few changes users will notice (not every pull request; GitHub's
+   generated notes already list those). Leave an empty **Unreleased** section.
+3. Set it in the root `Cargo.toml` (`[workspace.package]` `version = "0.2.0"`)
    and run `cargo check` so `Cargo.lock` follows. Open a pull request with the
-   change and merge it.
-3. Tag the merged commit and push the tag. In PowerShell, from your clone:
+   change (together with the changelog) and merge it.
+4. Tag the merged commit and push the tag. In PowerShell, from your clone:
 
    ```powershell
    git checkout master
@@ -44,7 +48,7 @@ There is nothing to do for beta: merging to `master` publishes it.
    `rust-v0.2.0`, target `master`, then **Publish release** (the workflow fills
    in the files; leave the title and notes empty or write your own).
 
-4. Wait for the **Rust release** workflow
+5. Wait for the **Rust release** workflow
    ([Actions tab](https://github.com/svnday/rusterino/actions/workflows/rust-release.yml))
    to finish, about 15 minutes. It checks that the tag matches the Cargo version
    (it fails if you skipped step 2), builds the installer and portable zip, and
