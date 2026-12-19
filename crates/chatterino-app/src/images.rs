@@ -39,7 +39,7 @@ const CLEANUP_INTERVAL: Duration = Duration::from_secs(15);
 const IMAGE_LIFETIME: Duration = Duration::from_secs(2 * 60);
 /// How many bytes of pixels stay loaded. Over this, the images drawn
 /// longest ago go first, whatever their age...
-const TEXTURE_BUDGET: usize = 48 * 1024 * 1024;
+const TEXTURE_BUDGET: usize = 32 * 1024 * 1024;
 /// ...except those drawn this recently, which are on screen or about to
 /// be again: freeing them would only load them straight back.
 const BUDGET_GRACE: Duration = Duration::from_secs(10);
@@ -991,19 +991,23 @@ mod tests {
             DiskCache::new(std::env::temp_dir().join("rusterino-budget-test"), None),
         );
         let secs = Duration::from_secs;
-        // 2048 x 2048 is 16 MB: three fit the 48 MB budget.
+        // 2048 x 2048 is 16 MB, 1448 x 1448 is 8 MB: the 32 MB budget
+        // holds the two 16 MB ones on screen and one 8 MB one.
         store.insert_drawn_ago("expired", 8, IMAGE_LIFETIME + secs(1));
         store.insert_drawn_ago("on screen", 2048, secs(0));
-        store.insert_drawn_ago("just drawn", 2048, secs(5));
+        store.insert_drawn_ago("just drawn", 1448, secs(5));
         for (name, ago) in [("a", 20), ("b", 30), ("c", 40), ("d", 50), ("e", 60)] {
-            store.insert_drawn_ago(name, 2048, secs(ago));
+            store.insert_drawn_ago(name, 1448, secs(ago));
         }
         store.free_old(Instant::now());
         let mut left: Vec<&str> = store.entries.keys().map(String::as_str).collect();
         left.sort_unstable();
         // The oldest go; what was drawn in the last seconds never does.
         assert_eq!(left, ["a", "just drawn", "on screen"]);
-        assert_eq!(store.stats().texture_bytes, 3 * 2048 * 2048 * 4);
+        assert_eq!(
+            store.stats().texture_bytes,
+            2048 * 2048 * 4 + 2 * 1448 * 1448 * 4
+        );
     }
 
     #[test]
