@@ -415,6 +415,7 @@ impl ChatWindow {
         style.selection = theme_color(self.theme.overlay_messages.selection);
         style.font_size *= scale;
         let on_action: OnAction = Rc::new(|_, _, _| {});
+        let shadows = overlay_shadows(&self.session.settings);
         let mut assets = Assets {
             on_action: &on_action,
             on_layout: None,
@@ -424,7 +425,27 @@ impl ChatWindow {
             badges: &self.session.emotes.badges,
             channel: &channel,
         };
-        message_row(seq, &message, &style, &mut assets)
+        let row = message_row(seq, &message, &style, &mut assets);
+        if shadows.is_empty() {
+            return row;
+        }
+        // Each copy lies under the message, in its own id space.
+        let copies = shadows.into_iter().enumerate().map(|(n, (x, y, color))| {
+            let mut style = style.clone();
+            style.shadow = Some(color);
+            div()
+                .id(("overlay-shadow", n))
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w_full()
+                .child(message_row(seq, &message, &style, &mut assets))
+        });
+        div()
+            .relative()
+            .children(copies)
+            .child(row)
+            .into_any_element()
     }
 }
 
@@ -531,4 +552,40 @@ fn set_click_through(window: &mut Window, on: bool) {
         let none: &[Bounds<Pixels>] = &[];
         window.set_input_region(on.then_some(none));
     }
+}
+
+/// `QGraphicsDropShadowEffect` on the messages
+/// (`/appearance/overlay/shadow*`): where each copy of the text goes and
+/// its color. A blur is a few fainter copies around the offset.
+fn overlay_shadows(s: &chatterino_settings::Settings) -> Vec<(f32, f32, gpui::Rgba)> {
+    if !s.get(&keys::ENABLE_OVERLAY_SHADOW) {
+        return Vec::new();
+    }
+    let [r, g, b] = chatterino_core::theme::parse_color(&s.get(&keys::OVERLAY_SHADOW_COLOR))
+        .map_or([0, 0, 0], |[r, g, b, _]| [r, g, b]);
+    let opacity = s.get(&keys::OVERLAY_SHADOW_OPACITY).clamp(0, 255) as f32;
+    let (x, y) = (
+        s.get(&keys::OVERLAY_SHADOW_OFFSET_X) as f32,
+        s.get(&keys::OVERLAY_SHADOW_OFFSET_Y) as f32,
+    );
+    let radius = s.get(&keys::OVERLAY_SHADOW_RADIUS).max(0) as f32;
+    let copies: Vec<(f32, f32, f32)> = if radius <= 1.0 {
+        vec![(0.0, 0.0, 1.0)]
+    } else {
+        let d = radius / 4.0;
+        vec![
+            (0.0, 0.0, 0.6),
+            (-d, -d, 0.1),
+            (d, -d, 0.1),
+            (-d, d, 0.1),
+            (d, d, 0.1),
+        ]
+    };
+    copies
+        .into_iter()
+        .map(|(dx, dy, share)| {
+            let alpha = (opacity * share).round() as u8;
+            (x + dx, y + dy, theme_color([r, g, b, alpha]))
+        })
+        .collect()
 }

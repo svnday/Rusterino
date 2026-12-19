@@ -98,6 +98,9 @@ pub struct Style {
     /// `showTwitchGifs` and `twitchGifScale`.
     pub twitch_gifs: bool,
     pub twitch_gif_scale: f32,
+    /// Drawn as a drop shadow: all text in this color, no images or
+    /// backgrounds (`QGraphicsDropShadowEffect` on overlays).
+    pub shadow: Option<Rgba>,
     /// Technorino's client detection: webchat, Android, iOS and new
     /// mobile colors, and the icons.
     pub client_colors: Option<[Rgba; 4]>,
@@ -407,6 +410,7 @@ impl Style {
             reply_button: false,
             remove_emote_spaces: false,
             wrap_ascii_art: false,
+            shadow: None,
             client_colors: None,
             client_icons: false,
             twitch_gifs: true,
@@ -433,6 +437,11 @@ impl Style {
         } else {
             std::borrow::Cow::Borrowed(self)
         }
+    }
+
+    /// A text color, or the shadow's.
+    fn ink(&self, color: Rgba) -> Rgba {
+        self.shadow.unwrap_or(color)
     }
 
     /// `TimestampElement::formatTime`.
@@ -738,7 +747,7 @@ impl Row<'_, '_> {
             return;
         };
         let mut holder = self.image_box(loaded.clone(), size);
-        if let Some(color) = badge.background {
+        if let Some(color) = badge.background.filter(|_| self.style.shadow.is_none()) {
             holder = holder.bg(theme_color(color));
         }
         let menu = vec![ImageMenu::new(None, "badge", images, None)];
@@ -934,7 +943,9 @@ impl Row<'_, '_> {
         bold: bool,
     ) {
         let mut word = self.word_div(text, color, bold);
-        if let Some(paint) = self.paint(login, color) {
+        if self.style.shadow.is_none()
+            && let Some(paint) = self.paint(login, color)
+        {
             word = painted_name(text, color, &paint, self.style);
         }
         let card = ChatAction::UserCard {
@@ -962,7 +973,7 @@ impl Row<'_, '_> {
             .flex_none()
             .max_w_full()
             .overflow_hidden()
-            .text_color(color)
+            .text_color(self.style.ink(color))
             .child(SharedString::from(text.to_owned()));
         if bold {
             word = word.font_weight(self.style.bold_weight);
@@ -1000,7 +1011,7 @@ impl Row<'_, '_> {
                     .justify_center()
                     .text_size(px(8.0))
                     .line_height(px(8.0))
-                    .text_color(style.system)
+                    .text_color(style.ink(style.system))
                     .child(SharedString::from(action.line1.clone()))
                     .child(SharedString::from(action.line2.clone())),
             };
@@ -1067,7 +1078,7 @@ impl Row<'_, '_> {
             .overflow_hidden();
         let lead = div()
             .flex_none()
-            .text_color(style.system)
+            .text_color(style.ink(style.system))
             .child("Replying to");
         let view = reply.thread.as_ref().map(|root| ChatAction::ViewThread {
             root_id: root.clone(),
@@ -1081,7 +1092,7 @@ impl Row<'_, '_> {
             let color = reply.color.map_or(style.text, rgb);
             let word = div()
                 .flex_none()
-                .text_color(color)
+                .text_color(style.ink(color))
                 .font_weight(style.bold_weight)
                 .child(name);
             let action = ChatAction::UserCard {
@@ -1099,7 +1110,7 @@ impl Row<'_, '_> {
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_color(color)
+            .text_color(style.ink(color))
             .child(SharedString::from(reply.text.clone()));
         line = match view {
             Some(view) => line.child(self.clickable(text, view, None)),
@@ -1126,6 +1137,8 @@ impl Row<'_, '_> {
 
     fn image_box(&mut self, loaded: Option<Loaded>, size: [f32; 2]) -> Div {
         self.next_image += 1;
+        // A shadow copy keeps the images' room and draws only text.
+        let loaded = loaded.filter(|_| self.style.shadow.is_none());
         image_box(self.next_image, loaded, size)
     }
 
@@ -1344,7 +1357,9 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     }
     let mut out = build(msg, style, assets, false);
     let mut row = std::mem::replace(&mut out.row, div());
-    if msg.highlighted
+    if style.shadow.is_some() {
+        // A shadow copy is only the text.
+    } else if msg.highlighted
         && let Some(color) = msg.rare.highlight_color
     {
         row = row.bg(theme_color([color.r, color.g, color.b, color.a]));
@@ -1379,7 +1394,8 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
         });
     // `MessageLayout::paint`: the client icon, 16 px at the right edge,
     // left of the scrollbar padding.
-    let row: AnyElement = match client_icon(style, msg.client) {
+    let icon = client_icon(style, msg.client).filter(|_| style.shadow.is_none());
+    let row: AnyElement = match icon {
         Some(icon) => div()
             .relative()
             .child(row)
@@ -1399,7 +1415,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     // `MessageLayout::paint`: disabled messages (timed out and similar)
     // and, with `fadeMessageHistory`, ones from history are covered with
     // `messages.disabled`.
-    if msg.disabled || (msg.history && style.fade_history) {
+    if style.shadow.is_none() && (msg.disabled || (msg.history && style.fade_history)) {
         div()
             .relative()
             .child(row)
