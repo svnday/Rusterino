@@ -13,6 +13,8 @@ use super::ChatWindow;
 const HEIGHT: f32 = 26.0;
 /// The click scrolls after this long.
 const DELAY: Duration = Duration::from_millis(180);
+/// Time between checks that the end is shown.
+const RETRY: Duration = Duration::from_millis(60);
 
 impl ChatWindow {
     /// The bar, while `split`'s chat isn't showing its newest message.
@@ -50,13 +52,31 @@ impl ChatWindow {
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(DELAY).await;
-                        this.update(cx, |this, cx| {
-                            if let Some(view) = this.splits.get(&split) {
-                                view.list.set_follow_mode(FollowMode::Tail);
+                        // Rows below weren't measured and messages keep
+                        // coming, so one jump can land short: check again
+                        // a few times until the end is really shown.
+                        for _ in 0..8 {
+                            let done = this
+                                .update(cx, |this, cx| {
+                                    let Some(view) = this.splits.get(&split) else {
+                                        return true;
+                                    };
+                                    if view.list.is_following_tail()
+                                        && view.list.is_scrolled_to_end() != Some(false)
+                                    {
+                                        return true;
+                                    }
+                                    view.list.scroll_to_end();
+                                    view.list.set_follow_mode(FollowMode::Tail);
+                                    cx.notify();
+                                    false
+                                })
+                                .unwrap_or(true);
+                            if done {
+                                break;
                             }
-                            cx.notify();
-                        })
-                        .ok();
+                            cx.background_executor().timer(RETRY).await;
+                        }
                     })
                     .detach();
                 }))

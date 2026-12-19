@@ -500,6 +500,11 @@ struct SplitView {
     last_offset: f32,
     /// When "More messages below" was clicked.
     go_bottom: Option<f64>,
+    /// After a jump or slide to the bottom: when it started. The offset
+    /// is set to the largest one every frame until the bottom is really
+    /// shown, since the content keeps growing (new messages, rows
+    /// measured late) and a single jump lands short.
+    pin_bottom: Option<f64>,
 }
 
 /// `Scrollbar::currentValueAnimation_`: 150 ms.
@@ -1248,6 +1253,7 @@ impl ChatView {
                 } else {
                     jump_to_bottom = true;
                 }
+                view.pin_bottom = Some(now);
             }
         }
         // `scrollToBottom(animated)`: while sliding to the bottom the
@@ -1266,10 +1272,19 @@ impl ChatView {
             None if view.smooth.take().is_some() => {
                 // Done: exactly at the bottom, so egui sticks there again.
                 scroll = scroll.vertical_scroll_offset(view.last_max);
+                view.pin_bottom.get_or_insert(now);
             }
             // At the bottom, egui sticks there again.
             None if jump_to_bottom => scroll = scroll.vertical_scroll_offset(view.last_max),
+            // Still pinned: the content grew since last frame.
+            None if view.pin_bottom.is_some() => {
+                scroll = scroll.vertical_scroll_offset(view.last_max);
+            }
             None => {}
+        }
+        // The user scrolling ends the pin.
+        if view.pin_bottom.is_some() && ui.input(|i| i.smooth_scroll_delta != Vec2::ZERO) {
+            view.pin_bottom = None;
         }
 
         let output = scroll
@@ -2022,6 +2037,16 @@ impl ChatView {
             _ => {}
         }
         view.at_bottom = showing_bottom.then_some((max_offset, newest));
+        if let Some(since) = view.pin_bottom {
+            if smooth_offset.is_none() && offset >= max_offset - 1.0 && now - since > 0.05
+                || now - since > 1.5
+            {
+                view.pin_bottom = None;
+            } else {
+                // Not there yet: the next frame aims at the new bottom.
+                ui.ctx().request_repaint();
+            }
+        }
         view.last_max = max_offset;
         view.last_offset = offset;
 
