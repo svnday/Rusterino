@@ -8,7 +8,9 @@
 //! them and keeps them in the [`WindowLayout`] so `window-layout.json`
 //! saves them with `"type": "popup"`.
 
-use crate::layout::{Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout, WindowUid};
+use crate::layout::{
+    Direction, Docked, Ids, Split, SplitTree, Tab, Window, WindowLayout, WindowUid,
+};
 use crate::notebook;
 
 /// A popup window with one tab, selected.
@@ -59,7 +61,41 @@ pub fn for_channel(channel: &str, ids: &mut Ids) -> Window {
     popup_with(Tab::new(tree))
 }
 
+/// `AttachedWindow`: a window with one split showing `channel` (empty
+/// for none yet), docked over a browser window. Not saved.
+pub fn docked(channel: &str, docked: Docked, ids: &mut Ids) -> Window {
+    let mut window = for_channel(channel, ids);
+    window.docked = Some(docked);
+    window
+}
+
+/// `AttachedWindow::setChannel`: the docked window's split shows
+/// `channel` now. Returns whether that changed anything.
+pub fn show_in_docked(window: &mut Window, channel: &str) -> bool {
+    let Some(tab) = window.tabs.first_mut() else {
+        return false;
+    };
+    let Some(id) = tab.splits.splits().first().map(|s| s.id) else {
+        return false;
+    };
+    let Some(split) = tab.splits.split_mut(id) else {
+        return false;
+    };
+    if split.kind == "twitch" && split.channel == channel {
+        return false;
+    }
+    *split = Split::twitch(id, channel);
+    true
+}
+
 impl WindowLayout {
+    /// The index of the window docked as `key`.
+    pub fn docked_index(&self, key: u64) -> Option<usize> {
+        self.windows
+            .iter()
+            .position(|w| w.docked.as_ref().is_some_and(|d| d.key == key))
+    }
+
     /// The index of a window, by its uid.
     pub fn index_of(&self, uid: WindowUid) -> Option<usize> {
         self.windows.iter().position(|w| w.uid.0 == uid.0)
@@ -180,5 +216,32 @@ mod tests {
         let again = WindowLayout::parse(&json, &mut Ids::default()).unwrap();
         assert!(!again.windows[1].main);
         assert_eq!(again.windows[1].tabs[0].title(), "pajlada");
+    }
+
+    #[test]
+    fn docked_windows_are_not_saved() {
+        let mut ids = Ids::default();
+        let mut layout = WindowLayout {
+            windows: vec![Window::main(Vec::new())],
+        };
+        let docked = Docked {
+            key: 3,
+            title: "t".to_owned(),
+        };
+        layout
+            .windows
+            .push(super::docked("forsen", docked, &mut ids));
+        assert_eq!(layout.docked_index(3), Some(1));
+        assert_eq!(layout.docked_index(4), None);
+        assert_eq!(layout.windows[1].tabs[0].title(), "forsen");
+        let again = WindowLayout::parse(&layout.to_json(), &mut Ids::default()).unwrap();
+        assert_eq!(again.windows.len(), 1);
+
+        let window = &mut layout.windows[1];
+        let id = window.tabs[0].splits.splits()[0].id;
+        assert!(!show_in_docked(window, "forsen"));
+        assert!(show_in_docked(window, "xqc"));
+        let split = window.tabs[0].splits.splits()[0];
+        assert_eq!((split.id, split.channel.as_str()), (id, "xqc"));
     }
 }

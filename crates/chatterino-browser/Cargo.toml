@@ -1,0 +1,35 @@
+[package]
+name = "chatterino-browser"
+description = "The browser extension's side of Chatterino: the native messaging host, its registration, and docking a split over Twitch's chat in the browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.101.0"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+# Not `workspace = true`: the workspace forbids unsafe code, and the Win32
+# calls that dock a window over the browser need it. Only `win32.rs`
+# allows it; everywhere else it stays an error.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

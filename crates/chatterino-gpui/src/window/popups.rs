@@ -124,7 +124,16 @@ impl ChatWindow {
         self.windows.current = self.windows.selected;
         let id = uid.0;
         let follow = self.follow_mouse(id, cx);
-        let title_bar = self.title_bar(window, cx);
+        let docked = self
+            .session
+            .layout
+            .index_of(uid)
+            .is_some_and(|i| self.session.layout.windows[i].docked.is_some());
+        let title_bar = if docked {
+            None
+        } else {
+            self.title_bar(window, cx)
+        };
         div()
             .size_full()
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
@@ -249,7 +258,10 @@ impl ChatWindow {
             } else {
                 keys::LAST_POPUP_SIZE.default()
             };
-            let options = window_options(window, fallback, MIN_SIZE, top_most, cx);
+            let options = match &window.docked {
+                Some(docked) => docked_options(&docked.title, cx),
+                None => window_options(window, fallback, MIN_SIZE, top_most, cx),
+            };
             let app = this.clone();
             let opened = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| PopupWindow::new(uid, app, window, cx))
@@ -279,13 +291,17 @@ impl ChatWindow {
 
     /// `Window::closeEvent` and `WindowManager::closePopup`: the popup
     /// leaves the layout, its size becomes `lastPopupSize`.
-    fn popup_closed(&mut self, uid: WindowUid, cx: &mut Context<Self>) {
+    pub(super) fn popup_closed(&mut self, uid: WindowUid, cx: &mut Context<Self>) {
         self.windows.open.remove(&uid.0);
         let Some(index) = self.session.layout.index_of(uid) else {
             return;
         };
         let window = self.session.layout.windows.remove(index);
-        if let Some([_, _, w, h]) = window.geometry
+        if let Some(docked) = &window.docked {
+            self.session.browser.closed(docked.key);
+        }
+        if window.docked.is_none()
+            && let Some([_, _, w, h]) = window.geometry
             && w > 0
             && h > 0
         {
@@ -342,6 +358,11 @@ impl ChatWindow {
         });
     }
 
+    /// The OS window of popup `uid`, once it has opened.
+    pub(super) fn popup_handle(&self, uid: WindowUid) -> Option<AnyWindowHandle> {
+        self.windows.open.get(&uid.0).copied().flatten()
+    }
+
     /// Keeps a window's place, size and maximized state in the layout, in
     /// logical pixels like C++.
     fn window_moved(&mut self, uid: WindowUid, window: &Window) {
@@ -349,6 +370,10 @@ impl ChatWindow {
             return;
         };
         let saved = &mut self.session.layout.windows[index];
+        if saved.docked.is_some() {
+            // Placed by the browser side; not saved.
+            return;
+        }
         // Maximized, the place and size stay what they were before, as
         // some platforms report the maximized ones.
         let bounds = match window.window_bounds() {
@@ -437,6 +462,30 @@ fn window_options(
         } else {
             gpui::WindowKind::Normal
         },
+        app_id: Some("chatterino".to_owned()),
+        ..Default::default()
+    }
+}
+
+/// `AttachedWindow`: a split docked over a browser window opens
+/// frameless, outside the taskbar and without taking the focus. The
+/// browser side finds it by its title and puts it in place.
+fn docked_options(title: &str, cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(340.0), px(600.0)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(50.0), px(50.0))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.to_owned().into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        focus: false,
+        kind: gpui::WindowKind::PopUp,
+        is_movable: false,
         app_id: Some("chatterino".to_owned()),
         ..Default::default()
     }

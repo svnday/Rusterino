@@ -12,9 +12,10 @@
 
 use std::collections::HashSet;
 
-use chatterino_core::layout::{ResizeHandle, SplitId, Window, WindowUid};
+use chatterino_core::layout::{Docked, ResizeHandle, SplitId, Window, WindowUid};
 use chatterino_core::popup_window;
 use chatterino_core::tab_history::TabHistory;
+use chatterino_session::browser::BrowserEvent;
 use chatterino_settings::Size;
 use chatterino_settings::keys;
 use eframe::egui;
@@ -46,6 +47,16 @@ impl WindowUi {
         Self {
             splits_have_keyboard: true,
             ..Self::default()
+        }
+    }
+
+    /// A split docked over a browser: no tabs, and a size the browser
+    /// side replaces at once.
+    fn docked(zoom: f32) -> Self {
+        Self {
+            notebook: NotebookUi::without_tabs(),
+            size: egui::vec2(340.0, 600.0) / zoom,
+            ..Self::new()
         }
     }
 }
@@ -269,6 +280,46 @@ impl ChatterinoApp {
         std::mem::swap(&mut self.tab_history, &mut ui.tab_history);
     }
 
+    /// The browser extension's requests (`NativeMessagingServer`): dock a
+    /// split over a browser window, show another channel in it, or close
+    /// it.
+    pub(super) fn browser_extension_events(&mut self) {
+        for event in self.session.browser.poll(&self.session.settings) {
+            match event {
+                BrowserEvent::Dock {
+                    key,
+                    title,
+                    channel,
+                } => {
+                    if let Some(index) = self.session.layout.docked_index(key) {
+                        let window = &mut self.session.layout.windows[index];
+                        if let Some(channel) = channel
+                            && popup_window::show_in_docked(window, &channel)
+                        {
+                            self.sync_channels();
+                        }
+                        continue;
+                    }
+                    let window = popup_window::docked(
+                        channel.as_deref().unwrap_or_default(),
+                        Docked { key, title },
+                        &mut self.session.ids,
+                    );
+                    self.window_uis
+                        .insert(window.uid.0, WindowUi::docked(self.ctx.zoom_factor()));
+                    self.session.layout.windows.push(window);
+                    self.sync_channels();
+                }
+                BrowserEvent::Undock { key } => {
+                    if let Some(index) = self.session.layout.docked_index(key) {
+                        let uid = self.session.layout.windows[index].uid;
+                        self.close_popup(uid);
+                    }
+                }
+            }
+        }
+    }
+
     /// Draws every popup window in its own OS window. Closed ones leave
     /// the layout (`WindowManager::closePopup`) and remember their size in
     /// `lastPopupSize` (`Window::closeEvent`).
@@ -281,7 +332,11 @@ impl ChatterinoApp {
             let Some(index) = self.session.layout.index_of(uid) else {
                 continue;
             };
+            let docked = self.session.layout.windows[index].docked.clone();
             let mut state = self.window_uis.remove(&uid.0).unwrap_or_else(|| {
+                if docked.is_some() {
+                    return WindowUi::docked(zoom);
+                }
                 // A popup restored from the saved layout
                 // (`WindowManager::initialize`).
                 let window = &self.session.layout.windows[index];
@@ -317,6 +372,20 @@ impl ChatterinoApp {
             if let Some(position) = state.position {
                 builder = builder.with_position(position);
             }
+            if let Some(docked) = &docked {
+                // `AttachedWindow`: frameless, not in the taskbar, and
+                // opened without taking the focus from the browser. The
+                // browser side finds it by its title and moves it.
+                builder = egui::ViewportBuilder::default()
+                    .with_title(docked.title.clone())
+                    .with_inner_size(state.size)
+                    .with_min_inner_size([50.0, 50.0])
+                    .with_app_id("chatterino")
+                    .with_icon(self.window_icon.clone())
+                    .with_decorations(false)
+                    .with_taskbar(false)
+                    .with_active(false);
+            }
             self.active_window = index;
             self.swap_window_ui(&mut state);
             // Restored minimized: once, as the builder has no such option.
@@ -327,7 +396,9 @@ impl ChatterinoApp {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
-                self.title_bar_panel(ui, false);
+                if docked.is_none() {
+                    self.title_bar_panel(ui, false);
+                }
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| self.notebook_ui(ui));
@@ -336,6 +407,11 @@ impl ChatterinoApp {
                 }
                 self.notebook_dialogs_ui(ui.ctx());
                 let info = ui.input(|i| i.viewport().clone());
+                close = info.close_requested();
+                if docked.is_some() {
+                    // Placed by the browser side; not saved.
+                    return;
+                }
                 let window = &mut self.session.layout.windows[index];
                 // In logical pixels like C++; the place only where the
                 // platform tells it (not on Wayland).
@@ -357,7 +433,6 @@ impl ChatterinoApp {
                     (_, Some(true)) => Some("maximized".to_owned()),
                     _ => None,
                 };
-                close = info.close_requested();
             });
             self.swap_window_ui(&mut state);
             if close {
@@ -378,12 +453,16 @@ impl ChatterinoApp {
             return;
         };
         let window = self.session.layout.windows.remove(index);
+        if let Some(docked) = &window.docked {
+            self.session.browser.closed(docked.key);
+        }
         // A split dragged out of it closes with it.
         if self.split_drag.as_ref().is_some_and(|d| d.window == uid.0) {
             self.split_drag = None;
         }
         self.window_order.retain(|u| *u != uid.0);
-        if let Some([_, _, w, h]) = window.geometry
+        if window.docked.is_none()
+            && let Some([_, _, w, h]) = window.geometry
             && w > 0
             && h > 0
         {

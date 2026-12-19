@@ -11,6 +11,7 @@ repository = "https://github.com/svnday/rusterino"
 
 [workspace.dependencies]
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "flac", "mp3"] }
+chatterino-browser = { path = "crates/chatterino-browser" }
 chatterino-core = { path = "crates/chatterino-core" }
 chatterino-gpui = { path = "crates/chatterino-gpui" }
 chatterino-helix = { path = "crates/chatterino-helix" }

@@ -1,6 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
 mod alerts;
+mod browser_dock;
 mod channel_picker;
 mod chat;
 mod chatter_list;
@@ -452,6 +453,7 @@ impl ChatWindow {
         self.update_pinned_banners();
         self.updater_tick(cx);
         self.poll_uploads(cx);
+        self.browser_extension_events(cx);
         self.tick_dialogs(cx);
         self.sync_views(cx);
         self.update_tab_highlights();

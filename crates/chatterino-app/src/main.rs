@@ -80,6 +80,13 @@ fn init_logging() {
 }
 
 fn main() -> eframe::Result {
+    // Started by a browser for the Chatterino extension: pass its messages
+    // to the running app and quit. Before logging, which would write to
+    // stdout, the browser's end of the pipe.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if chatterino_browser::host::is_host_invocation(&args) {
+        chatterino_browser::host::run();
+    }
     init_logging();
     // The About page (both renderers) shows the build and contributors.
     settings_dialog::about::register_build_info();

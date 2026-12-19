@@ -1054,6 +1054,7 @@ version = "0.1.1"
 dependencies = [
  "arboard",
  "avif-rust",
+ "chatterino-browser",
  "chatterino-core",
  "chatterino-gpui",
  "chatterino-helix",
@@ -1087,6 +1088,17 @@ dependencies = [
  "chatterino-core",
  "chatterino-twitch",
  "chrono",
+]
+
+[[package]]
+name = "chatterino-browser"
+version = "0.1.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "tracing",
+ "windows-registry 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1203,6 +1215,7 @@ name = "chatterino-session"
 version = "0.1.1"
 dependencies = [
  "arboard",
+ "chatterino-browser",
  "chatterino-core",
  "chatterino-eventsub",
  "chatterino-helix",
