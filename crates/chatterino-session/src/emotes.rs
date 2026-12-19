@@ -12,7 +12,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use chatterino_core::{ChatState, EmoteSets};
-use chatterino_providers::badges::{self, ExternalBadge, FfzBadgeList};
+use chatterino_providers::badges::{self, BadgeSource, ExternalBadge, FfzBadgeList};
+use chatterino_providers::extra_badges::{self, FfzApEntry, UserBadges};
 use chatterino_providers::twitch::{BadgeImage, BadgeSets, HelixAuth};
 use chatterino_providers::{EmoteMap, FetchError, Provider, bttv, ffz, seventv, twitch};
 use tokio::runtime::Handle;
@@ -36,6 +37,58 @@ impl Badges {
     }
 }
 
+/// Which of the extra badge lists are on (`showBadgesFfzAp` and friends);
+/// a list only loads while its badge is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtraBadgeToggles {
+    pub ffzap: bool,
+    pub bluzyrino: bool,
+    pub jilchat: bool,
+    pub wydios: bool,
+    pub badgehq: bool,
+    pub homies_supporter: bool,
+    pub homies_custom: bool,
+}
+
+impl Default for ExtraBadgeToggles {
+    fn default() -> Self {
+        Self {
+            ffzap: true,
+            bluzyrino: true,
+            jilchat: true,
+            wydios: false,
+            badgehq: true,
+            homies_supporter: true,
+            homies_custom: true,
+        }
+    }
+}
+
+impl ExtraBadgeToggles {
+    /// The sources of the bulk lists (Wydios is looked up per user).
+    const LISTS: [BadgeSource; 6] = [
+        BadgeSource::FfzAp,
+        BadgeSource::Bluzyrino,
+        BadgeSource::JilChat,
+        BadgeSource::BadgeHq,
+        BadgeSource::HomiesCustom,
+        BadgeSource::HomiesSupporter,
+    ];
+
+    fn on(&self, source: BadgeSource) -> bool {
+        match source {
+            BadgeSource::FfzAp => self.ffzap,
+            BadgeSource::Bluzyrino => self.bluzyrino,
+            BadgeSource::JilChat => self.jilchat,
+            BadgeSource::Wydios => self.wydios,
+            BadgeSource::BadgeHq => self.badgehq,
+            BadgeSource::HomiesCustom => self.homies_custom,
+            BadgeSource::HomiesSupporter => self.homies_supporter,
+            _ => false,
+        }
+    }
+}
+
 /// Which emote providers are on (`enableBTTVGlobalEmotes` and friends,
 /// `showUnlistedSevenTVEmotes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +100,7 @@ pub struct EmoteProviders {
     pub ffz_channel: bool,
     pub seventv_channel: bool,
     pub seventv_unlisted: bool,
+    pub extra_badges: ExtraBadgeToggles,
 }
 
 impl Default for EmoteProviders {
@@ -59,6 +113,7 @@ impl Default for EmoteProviders {
             ffz_channel: true,
             seventv_channel: true,
             seventv_unlisted: false,
+            extra_badges: ExtraBadgeToggles::default(),
         }
     }
 }
@@ -74,6 +129,15 @@ impl EmoteProviders {
             ffz_channel: s.get(&keys::ENABLE_FFZ_CHANNEL_EMOTES),
             seventv_channel: s.get(&keys::ENABLE_SEVEN_TV_CHANNEL_EMOTES),
             seventv_unlisted: s.get(&keys::SHOW_UNLISTED_SEVEN_TV_EMOTES),
+            extra_badges: ExtraBadgeToggles {
+                ffzap: s.get(&keys::SHOW_BADGES_FFZ_AP),
+                bluzyrino: s.get(&keys::SHOW_BADGES_BLUZYRINO),
+                jilchat: s.get(&keys::SHOW_BADGES_JIL_CHAT),
+                wydios: s.get(&keys::SHOW_BADGES_WYDIOS),
+                badgehq: s.get(&keys::SHOW_BADGES_BADGE_HQ),
+                homies_supporter: s.get(&keys::SHOW_BADGES_HOMIES_SUPPORTER),
+                homies_custom: s.get(&keys::SHOW_BADGES_HOMIES_CUSTOM),
+            },
         }
     }
 
@@ -110,6 +174,10 @@ enum Loaded {
     ChatterinoBadges(HashMap<String, Arc<ExternalBadge>>),
     /// `FfzBadges::load`.
     FfzBadges(FfzBadgeList),
+    /// FFZ:AP's supporters.
+    FfzApBadges(HashMap<String, FfzApEntry>),
+    /// A list of the other extra badge sources.
+    ExtraBadges(BadgeSource, UserBadges),
     /// A channel's FFZ room: emotes and badges.
     FfzRoom {
         channel: String,
@@ -148,6 +216,10 @@ pub struct EmoteLoader {
     /// When each channel's emotes were last reloaded by hand.
     last_reload: HashMap<String, Instant>,
     providers: EmoteProviders,
+    /// When the extra badge lists load again.
+    next_extra_refresh: Instant,
+    /// Whether a task is answering Wydios lookups.
+    wydios_running: bool,
 }
 
 impl EmoteLoader {
@@ -170,6 +242,8 @@ impl EmoteLoader {
             badge_generation: 0,
             last_reload: HashMap::new(),
             providers: EmoteProviders::default(),
+            next_extra_refresh: Instant::now() + extra_badges::REFRESH_INTERVAL,
+            wydios_running: false,
         }
     }
 
@@ -185,6 +259,7 @@ impl EmoteLoader {
     /// Unlisted 7TV emotes need the 7TV sets loaded again.
     pub fn set_providers(&mut self, providers: EmoteProviders, state: &mut ChatState) {
         let old = std::mem::replace(&mut self.providers, providers);
+        self.set_extra_badges(old.extra_badges, providers.extra_badges, state);
         if old == providers {
             return;
         }
@@ -217,6 +292,98 @@ impl EmoteLoader {
         }
     }
 
+    /// Turns the extra badge lists on and off: one turned off loses its
+    /// badges, one turned on loads its list.
+    fn set_extra_badges(
+        &mut self,
+        old: ExtraBadgeToggles,
+        new: ExtraBadgeToggles,
+        state: &mut ChatState,
+    ) {
+        for source in ExtraBadgeToggles::LISTS {
+            if new.on(source) == old.on(source) {
+                continue;
+            }
+            if new.on(source) {
+                self.spawn_extra(source);
+            } else if let Ok(mut b) = state.badges.write() {
+                b.extra.clear(source);
+            }
+        }
+        if new.wydios != self.wydios_running {
+            self.wydios_running = new.wydios;
+            let Ok(b) = state.badges.read() else { return };
+            if new.wydios {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                b.extra.wydios.set_requests(Some(tx));
+                self.spawn_wydios(rx, state.badges.clone());
+            } else {
+                // Dropping the sender ends the task.
+                b.extra.wydios.set_requests(None);
+            }
+        }
+    }
+
+    /// Fetches one extra badge list.
+    fn spawn_extra(&self, source: BadgeSource) {
+        let client = self.client.clone();
+        self.spawn(async move {
+            Ok(match source {
+                BadgeSource::FfzAp => {
+                    Loaded::FfzApBadges(extra_badges::fetch_ffzap(&client).await?)
+                }
+                BadgeSource::Bluzyrino => {
+                    Loaded::ExtraBadges(source, extra_badges::fetch_bluzyrino(&client).await?)
+                }
+                BadgeSource::JilChat => {
+                    Loaded::ExtraBadges(source, extra_badges::fetch_jilchat(&client).await?)
+                }
+                BadgeSource::BadgeHq => {
+                    Loaded::ExtraBadges(source, extra_badges::fetch_badgehq(&client).await?)
+                }
+                BadgeSource::HomiesCustom => {
+                    Loaded::ExtraBadges(source, extra_badges::fetch_homies_custom(&client).await?)
+                }
+                BadgeSource::HomiesSupporter => Loaded::ExtraBadges(
+                    source,
+                    extra_badges::fetch_homies_supporter(&client).await?,
+                ),
+                _ => return Err(FetchError::NotFound),
+            })
+        });
+    }
+
+    /// Answers Wydios lookups, a few at a time.
+    fn spawn_wydios(
+        &self,
+        mut requests: tokio::sync::mpsc::UnboundedReceiver<String>,
+        badges: chatterino_providers::badges::SharedBadges,
+    ) {
+        let client = self.client.clone();
+        let ctx = self.ctx.clone();
+        self.runtime.spawn(async move {
+            let limit = Arc::new(tokio::sync::Semaphore::new(4));
+            while let Some(user) = requests.recv().await {
+                let Ok(permit) = limit.clone().acquire_owned().await else {
+                    return;
+                };
+                let (client, badges, ctx) = (client.clone(), badges.clone(), ctx.clone());
+                tokio::spawn(async move {
+                    match extra_badges::fetch_wydios(&client, &user).await {
+                        Ok(badge) => {
+                            if let Ok(b) = badges.read() {
+                                b.extra.wydios.set(&user, badge.map(Arc::new));
+                            }
+                            ctx.request_repaint();
+                        }
+                        Err(err) => tracing::debug!(%err, user, "Wydios badge lookup failed"),
+                    }
+                    drop(permit);
+                });
+            }
+        });
+    }
+
     /// Helix needs an account; without one, badges come from the bundled
     /// list and channels have no sub badges.
     pub fn set_auth(&mut self, auth: Option<HelixAuth>) {
@@ -229,6 +396,11 @@ impl EmoteLoader {
         for provider in PROVIDERS {
             if self.providers.global(provider) {
                 self.spawn_global(provider);
+            }
+        }
+        for source in ExtraBadgeToggles::LISTS {
+            if self.providers.extra_badges.on(source) {
+                self.spawn_extra(source);
             }
         }
         // Application::initialize: Chatterino and FFZ badges load once.
@@ -413,6 +585,15 @@ impl EmoteLoader {
 
     /// Applies whatever finished loading. Call once per frame.
     pub fn poll(&mut self, state: &mut ChatState) {
+        // The extra badge lists refresh every half hour.
+        if Instant::now() >= self.next_extra_refresh {
+            self.next_extra_refresh = Instant::now() + extra_badges::REFRESH_INTERVAL;
+            for source in ExtraBadgeToggles::LISTS {
+                if self.providers.extra_badges.on(source) {
+                    self.spawn_extra(source);
+                }
+            }
+        }
         while let Ok(loaded) = self.rx.try_recv() {
             self.apply(state, loaded);
         }
@@ -440,6 +621,20 @@ impl EmoteLoader {
             Loaded::ChatterinoBadges(users) => {
                 if let Ok(mut b) = state.badges.write() {
                     b.set_chatterino(users);
+                }
+            }
+            Loaded::FfzApBadges(list) => {
+                if self.providers.extra_badges.ffzap
+                    && let Ok(mut b) = state.badges.write()
+                {
+                    b.extra.set_ffzap(list);
+                }
+            }
+            Loaded::ExtraBadges(source, users) => {
+                if self.providers.extra_badges.on(source)
+                    && let Ok(mut b) = state.badges.write()
+                {
+                    b.extra.set_users(source, users);
                 }
             }
             Loaded::FfzBadges(list) => {

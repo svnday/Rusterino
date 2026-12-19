@@ -600,6 +600,7 @@ impl ChatWindow {
         });
         let me = self.session.account.as_ref().map(|a| a.login.as_str());
         let settings_generation = self.applied.unwrap_or(0);
+        let connection = self.session.connection_hiding();
         for split in shown.flat_map(|tab| tab.splits.splits()) {
             let Some(channel) =
                 split_channel_name(split).and_then(|name| self.session.state.channel(&name))
@@ -619,6 +620,7 @@ impl ChatWindow {
                 settings_generation,
                 split,
                 channel.live.status.live,
+                connection,
             );
             self.splits
                 .entry(split.id)

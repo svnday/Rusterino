@@ -8,11 +8,12 @@
 //! here only grows as those events come in.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::extra_badges::{self, FfzApEntry, UserBadges, WydiosBadges};
 use crate::{FetchError, ImageSet, get_text};
 
 pub const CHATTERINO_BADGES_URL: &str = "https://api.chatterino.com/badges";
@@ -26,6 +27,15 @@ pub enum BadgeSource {
     Ffz,
     Bttv,
     SevenTv,
+    /// FFZ:AP, Bluzyrino, JilChat, Wydios, BadgeHQ and Chatterino Homies
+    /// (see [`crate::extra_badges`]).
+    FfzAp,
+    Bluzyrino,
+    JilChat,
+    Wydios,
+    BadgeHq,
+    HomiesSupporter,
+    HomiesCustom,
     /// A channel's custom FFZ moderator badge, drawn instead of Twitch's
     /// (`ModBadgeElement`, `BadgeChannelAuthority`).
     FfzModerator,
@@ -168,6 +178,66 @@ pub struct GlobalBadges {
     pub ffz_users: HashMap<String, Vec<i64>>,
     pub bttv: BadgeRegistry,
     pub seventv: BadgeRegistry,
+    pub extra: ExtraBadges,
+}
+
+/// The lists of [`crate::extra_badges`], loaded only while their badge is
+/// turned on.
+#[derive(Debug, Default)]
+pub struct ExtraBadges {
+    pub ffzap: HashMap<String, FfzApEntry>,
+    /// FFZ:AP badges made so far (every supporter has their own images).
+    ffzap_made: Mutex<HashMap<String, Arc<ExternalBadge>>>,
+    pub bluzyrino: UserBadges,
+    pub jilchat: UserBadges,
+    pub badgehq: UserBadges,
+    pub homies_custom: UserBadges,
+    pub homies_supporter: UserBadges,
+    pub wydios: WydiosBadges,
+}
+
+impl ExtraBadges {
+    fn ffzap_badge(&self, user_id: &str) -> Option<Arc<ExternalBadge>> {
+        let entry = *self.ffzap.get(user_id)?;
+        let mut made = self.ffzap_made.lock().ok()?;
+        Some(
+            made.entry(user_id.to_owned())
+                .or_insert_with(|| Arc::new(extra_badges::ffzap_badge(user_id, entry)))
+                .clone(),
+        )
+    }
+
+    pub fn set_ffzap(&mut self, list: HashMap<String, FfzApEntry>) {
+        self.ffzap = list;
+        self.ffzap_made = Mutex::default();
+    }
+
+    pub fn set_users(&mut self, source: BadgeSource, users: UserBadges) {
+        match source {
+            BadgeSource::Bluzyrino => self.bluzyrino = users,
+            BadgeSource::JilChat => self.jilchat = users,
+            BadgeSource::BadgeHq => self.badgehq = users,
+            BadgeSource::HomiesCustom => self.homies_custom = users,
+            BadgeSource::HomiesSupporter => self.homies_supporter = users,
+            _ => {}
+        }
+    }
+
+    /// Empties one source's list (its badge was turned off).
+    pub fn clear(&mut self, source: BadgeSource) {
+        match source {
+            BadgeSource::FfzAp => {
+                self.ffzap = HashMap::new();
+                self.ffzap_made = Mutex::default();
+            }
+            BadgeSource::Bluzyrino => self.bluzyrino = UserBadges::new(),
+            BadgeSource::JilChat => self.jilchat = UserBadges::new(),
+            BadgeSource::BadgeHq => self.badgehq = UserBadges::new(),
+            BadgeSource::HomiesCustom => self.homies_custom = UserBadges::new(),
+            BadgeSource::HomiesSupporter => self.homies_supporter = UserBadges::new(),
+            _ => {}
+        }
+    }
 }
 
 /// [`GlobalBadges`] behind a lock, as the C++ singletons are: live
@@ -186,6 +256,10 @@ impl GlobalBadges {
         if user_id.is_empty() {
             return out;
         }
+        let x = &self.extra;
+        let list = |out: &mut Vec<Arc<ExternalBadge>>, map: &UserBadges| {
+            out.extend(map.get(user_id).into_iter().flatten().cloned());
+        };
         if let Some(b) = self.chatterino.get(user_id) {
             out.push(b.clone());
         }
@@ -199,12 +273,19 @@ impl GlobalBadges {
                 .chain(channel_ids)
                 .filter_map(|id| self.ffz.get(id).cloned()),
         );
+        out.extend(x.ffzap_badge(user_id));
         if let Some(b) = self.bttv.get(user_id) {
             out.push(b.clone());
         }
+        list(&mut out, &x.bluzyrino);
+        list(&mut out, &x.jilchat);
+        out.extend(x.wydios.get(user_id));
+        list(&mut out, &x.badgehq);
         if let Some(b) = self.seventv.get(user_id) {
             out.push(b.clone());
         }
+        list(&mut out, &x.homies_custom);
+        list(&mut out, &x.homies_supporter);
         out
     }
 

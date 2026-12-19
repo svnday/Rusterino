@@ -669,6 +669,10 @@ pub struct HighlightSettings {
     pub highlights: Vec<Highlight>,
     /// `/highlighting/blacklist`
     pub blacklist: Vec<BlacklistUser>,
+    /// "Block domain highlights": your own domain, whose name doesn't
+    /// trigger the "Your username" highlight. Not stored with the
+    /// highlights (`/client/yourDomain`).
+    pub block_domain: Option<String>,
 }
 
 impl HighlightSettings {
@@ -689,6 +693,7 @@ impl Default for HighlightSettings {
                 .map(Highlight::builtin)
                 .collect(),
             blacklist: Vec::new(),
+            block_domain: None,
         }
     }
 }
@@ -1023,6 +1028,7 @@ impl<'de> Deserialize<'de> for HighlightSettings {
                         .collect()
                 })
                 .unwrap_or_default(),
+            block_domain: None,
         };
         settings.cleanup();
         Ok(settings)
@@ -1112,10 +1118,17 @@ pub struct CheckParams<'a> {
 
 enum Matcher {
     Regex(Regex),
+    /// "Your username" with your own domain blocked.
+    OutsideDomain {
+        name: Regex,
+        domain: Regex,
+    },
     Filter(crate::filters::Filter),
     Whisper,
     Subscription,
-    Announcement { override_colors: bool },
+    Announcement {
+        override_colors: bool,
+    },
     ChannelPoints,
     FirstMessage,
     SubscribedThread,
@@ -1158,6 +1171,52 @@ fn word_regex(text: &str, case_sensitive: bool) -> Option<Regex> {
     build_regex(&pattern, case_sensitive)
 }
 
+/// `isMatchInsideDomain`'s regex: your domain and its subdomains. `None`
+/// for text that holds no host.
+fn domain_regex(domain: &str) -> Option<Regex> {
+    let host = domain.trim().to_lowercase();
+    let host = host
+        .strip_prefix("https://")
+        .or_else(|| host.strip_prefix("http://"))
+        .unwrap_or(&host);
+    let host = host.split(['/', '?', '#', ':']).next().unwrap_or_default();
+    if host.is_empty() {
+        return None;
+    }
+    build_regex(
+        &format!(
+            r"(?<![A-Z0-9.-])(?:[A-Z0-9-]+\.)*{}(?![A-Z0-9.-])",
+            fancy_regex::escape(host)
+        ),
+        false,
+    )
+}
+
+/// A highlight that counts only if some match of `name` is outside every
+/// match of `domain` (Moltorino's "Block domain highlights").
+fn matches_outside(name: &Regex, domain: &Regex, text: &str) -> bool {
+    let domains: Vec<_> = domain
+        .find_iter(text)
+        .filter_map(Result::ok)
+        .map(|m| m.range())
+        .collect();
+    let mut from = 0;
+    while let Ok(Some(caps)) = name.captures_from_pos(text, from) {
+        let (Some(whole), Some(found)) = (caps.get(0), caps.get(1)) else {
+            break;
+        };
+        if !domains
+            .iter()
+            .any(|d| found.start() >= d.start && found.end() <= d.end)
+        {
+            return true;
+        }
+        // Matches can share the space between two names.
+        from = found.end().max(whole.start() + 1);
+    }
+    false
+}
+
 fn build_regex(pattern: &str, case_sensitive: bool) -> Option<Regex> {
     let pattern = if case_sensitive {
         pattern.to_owned()
@@ -1179,7 +1238,21 @@ impl HighlightController {
                 let (matcher, skip_self) = match &h.kind {
                     Kind::YourUsername => {
                         let user = current_user.filter(|u| !u.is_empty())?;
-                        (Matcher::Regex(word_regex(user, false)?), true)
+                        match settings.block_domain.as_deref().and_then(domain_regex) {
+                            Some(domain) => {
+                                // The name alone is group 1: the match around
+                                // it holds the space before.
+                                let name = build_regex(
+                                    &format!(
+                                        r"(?:\b|\s|^)({})(?:\b|\s|$)",
+                                        fancy_regex::escape(user)
+                                    ),
+                                    false,
+                                )?;
+                                (Matcher::OutsideDomain { name, domain }, true)
+                            }
+                            None => (Matcher::Regex(word_regex(user, false)?), true),
+                        }
                     }
                     Kind::Message {
                         pattern,
@@ -1306,6 +1379,7 @@ impl HighlightController {
         let h = &check.highlight;
         let matched = match &check.matcher {
             Matcher::Regex(re) => re.is_match(p.text).unwrap_or(false),
+            Matcher::OutsideDomain { name, domain } => matches_outside(name, domain, p.text),
             Matcher::Filter(filter) => p
                 .filter_context
                 .is_some_and(|ctx| filter.execute(ctx).as_bool()),
@@ -1514,6 +1588,7 @@ mod tests {
         let mut s = HighlightSettings {
             highlights: vec![first],
             blacklist: vec![],
+            block_domain: None,
         };
         s.highlights.push(Highlight::user_defined(Kind::Message {
             pattern: "hi".into(),
@@ -1667,5 +1742,26 @@ mod tests {
         assert_eq!(Rgba::parse("#7f3f49"), Some(Rgba::new(127, 63, 73, 255)));
         assert_eq!(Rgba::parse("none"), None);
         assert_eq!(MENTION_RED.to_hex_argb(), "#7f7f3f49");
+    }
+
+    #[test]
+    fn your_domain_does_not_highlight_your_name() {
+        let settings = HighlightSettings {
+            block_domain: Some("https://Wydios.de/about".into()),
+            ..HighlightSettings::default()
+        };
+        let controller = HighlightController::new(&settings, Some("wydios"));
+        let plain = HighlightController::new(&HighlightSettings::default(), Some("wydios"));
+        let check =
+            |c: &HighlightController, text: &str| c.check(&params("someone", text)).is_some();
+        assert!(check(&plain, "see wydios.de now"));
+        assert!(!check(&controller, "see wydios.de now"));
+        assert!(!check(&controller, "see blog.wydios.de/x now"));
+        assert!(
+            check(&controller, "wydios see wydios.de"),
+            "a mention outside it still counts"
+        );
+        assert!(check(&controller, "hi wydios"));
+        assert!(check(&controller, "see notwydios.de wydios"));
     }
 }

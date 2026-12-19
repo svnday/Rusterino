@@ -247,6 +247,7 @@ impl ChatterinoApp {
             .get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
         let me = self.session.account.as_ref().map(|a| a.login.clone());
         let hide_similar = self.session.settings.get(&keys::HIDE_SIMILAR);
+        let connection = self.session.connection_hiding();
         let generation = self.applied_settings_generation;
         let window_hotkeys = &self.window_hotkeys;
         let images = &mut self.images;
@@ -308,6 +309,7 @@ impl ChatterinoApp {
                 .show(ui, |_| {
                     let include = |m: &chatterino_core::Message| {
                         !(hide_similar && m.similar)
+                            && !connection.hides(m)
                             && passes_split_filters(
                                 records,
                                 &overlay.filters,
@@ -324,10 +326,11 @@ impl ChatterinoApp {
                         generation.hash(&mut h);
                         me.hash(&mut h);
                         hide_similar.hash(&mut h);
+                        connection.generation_key().hash(&mut h);
                         h.finish()
                     };
                     let filter: Option<crate::chat_view::MessageFilter<'_>> =
-                        (!overlay.filters.is_empty() || hide_similar)
+                        (!overlay.filters.is_empty() || hide_similar || connection.active())
                             .then_some((&include, filter_generation));
                     // The messages sit on a layer of their own that the
                     // mouse doesn't reach (the whole window moves it) and
