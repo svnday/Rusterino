@@ -4443,13 +4443,11 @@ mod paint {
     use std::sync::Arc;
 
     use chatterino_providers::paints::{Paint, PaintKind, overlay};
-    use eframe::egui::{Color32, Galley, Painter, Pos2, epaint::Vertex, vec2};
+    use eframe::egui::{Color32, Galley, Painter, Pos2, Rect, epaint::Vertex, vec2};
 
     use super::BadgeOptions;
     use crate::images::{Animation, ImageStore};
 
-    /// How many copies around the offset stand in for a shadow's blur.
-    const BLUR_STEPS: usize = 8;
     /// The most cells per glyph side, for very large text.
     const MAX_CELLS: usize = 48;
 
@@ -4589,27 +4587,25 @@ mod paint {
         painted.num_indices = indices;
         let painted = Arc::new(painted);
         if options.paint_shadows {
+            // `Paint::getPixmap` draws shadows inside the name's own box,
+            // and before the colon.
+            let clip = Rect::from_min_size(at, vec2(w, h)).intersect(painter.clip_rect());
+            let shadows = painter.with_clip_rect(clip);
             // Each shadow is drawn under the text and the shadows before it.
             for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
-                let radius = if options.large_paint_shadows {
-                    shadow.radius * 3.0
-                } else {
-                    shadow.radius
-                };
                 let [r, g, b, a] = shadow.color;
-                let base = at + vec2(shadow.x_offset, shadow.y_offset);
-                // A soft blur: a dim copy at the offset and fainter ones
-                // around it.
-                let spread = (radius / 2.0).min(4.0);
-                let step_alpha = (u32::from(a) / (BLUR_STEPS as u32 / 2)) as u8;
-                let ring = Color32::from_rgba_unmultiplied(r, g, b, step_alpha);
-                for i in 0..BLUR_STEPS {
-                    let angle = i as f32 / BLUR_STEPS as f32 * std::f32::consts::TAU;
-                    let p = base + vec2(angle.cos(), angle.sin()) * spread;
-                    painter.galley_with_override_text_color(p, galley.clone(), ring);
+                for ([dx, dy], share) in shadow.blur_copies(options.large_paint_shadows) {
+                    let alpha = (f32::from(a) * share).round() as u8;
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
+                    shadows.galley_with_override_text_color(
+                        at + vec2(dx, dy),
+                        galley.clone(),
+                        color,
+                    );
                 }
-                let center = Color32::from_rgba_unmultiplied(r, g, b, a / 2);
-                painter.galley_with_override_text_color(base, galley.clone(), center);
             }
         }
         painter.galley(at, painted, text_color);

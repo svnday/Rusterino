@@ -519,40 +519,28 @@ fn painted_name(
         .flex_none()
         .max_w_full()
         .relative()
+        .overflow_hidden()
         .text_color(color)
         .font_weight(style.bold_weight);
     if style.badges.paint_shadows {
-        // How many copies around the offset stand in for the blur.
-        const BLUR_STEPS: usize = 8;
-        let copy = |x: f32, y: f32, [r, g, b, a]: chatterino_core::theme::Rgba| {
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .text_color(theme_color([r, g, b, a]))
-                .child(name.clone())
-        };
-        // Each shadow lies under the name and the shadows before it.
+        // Each shadow lies under the name and the shadows before it,
+        // inside the name's box (the word clips them).
         for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
-            let radius = if style.badges.large_paint_shadows {
-                shadow.radius * 3.0
-            } else {
-                shadow.radius
-            };
-            // A soft blur: a dim copy at the offset and fainter ones
-            // around it.
-            let spread = (radius / 2.0).min(4.0);
             let [r, g, b, a] = shadow.color;
-            let ring = (u32::from(a) / (BLUR_STEPS as u32 / 2)) as u8;
-            for i in 0..BLUR_STEPS {
-                let angle = i as f32 / BLUR_STEPS as f32 * std::f32::consts::TAU;
-                word = word.child(copy(
-                    shadow.x_offset + angle.cos() * spread,
-                    shadow.y_offset + angle.sin() * spread,
-                    [r, g, b, ring],
-                ));
+            for ([x, y], share) in shadow.blur_copies(style.badges.large_paint_shadows) {
+                let alpha = (f32::from(a) * share).round() as u8;
+                if alpha == 0 {
+                    continue;
+                }
+                word = word.child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .text_color(theme_color([r, g, b, alpha]))
+                        .child(name.clone()),
+                );
             }
-            word = word.child(copy(shadow.x_offset, shadow.y_offset, [r, g, b, a / 2]));
         }
     }
     word.child(
