@@ -466,6 +466,11 @@ fn window_options(
             gpui::WindowKind::Normal
         },
         app_id: Some("chatterino".to_owned()),
+        // GPUI draws a window that is not the active one at 30 fps by
+        // default, which also made the mouse wheel glide at 30 fps while
+        // reading chat from another app. Frames are only drawn when
+        // something changed, so this costs nothing at rest.
+        inactive_frame_interval: None,
         ..Default::default()
     }
 }
@@ -490,6 +495,11 @@ fn docked_options(title: &str, cx: &App) -> WindowOptions {
         kind: gpui::WindowKind::PopUp,
         is_movable: false,
         app_id: Some("chatterino".to_owned()),
+        // GPUI draws a window that is not the active one at 30 fps by
+        // default, which also made the mouse wheel glide at 30 fps while
+        // reading chat from another app. Frames are only drawn when
+        // something changed, so this costs nothing at rest.
+        inactive_frame_interval: None,
         ..Default::default()
     }
 }
