@@ -23,6 +23,19 @@ pub(super) struct PaintOptions {
 }
 
 impl PaintOptions {
+    /// Liquid Glass: alternate rows only lighten the see-through glass a
+    /// little instead of covering it.
+    pub(super) fn frost(&mut self) {
+        if let Some(c) = &mut self.alternate {
+            *c = Rgba {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.04,
+            };
+        }
+    }
+
     /// The last read line's color, for the scrollbar's marker.
     pub(super) fn last_read_color(&self) -> Option<Rgba> {
         self.last_read_line.map(|(color, _)| color)

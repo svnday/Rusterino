@@ -59,9 +59,9 @@ impl ChatWindow {
 
     /// A chrome color: see-through enough for Mica to show.
     pub(super) fn chrome(&self, color: Rgba) -> Rgba {
-        if let Some(alpha) = self.look.chrome_alpha() {
+        if let Some(alpha) = self.glass_opacity() {
             Rgba {
-                a: color.a * alpha,
+                a: color.a * alpha * 0.8,
                 ..color
             }
         } else if self.mica() {
@@ -71,6 +71,41 @@ impl ChatWindow {
             }
         } else {
             color
+        }
+    }
+
+    /// Liquid Glass on Windows: how opaque its panels are (the
+    /// "Glass opacity" setting). `None` for other looks, and where there's
+    /// no blurred backdrop to show through.
+    pub(super) fn glass_opacity(&self) -> Option<f32> {
+        (self.look == super::looks::Look::Glass && cfg!(windows)).then(|| {
+            (self.session.settings.get(&keys::GLASS_OPACITY) as f32 / 100.0).clamp(0.15, 1.0)
+        })
+    }
+
+    /// A panel's fill, see-through under Liquid Glass so the frosted
+    /// desktop shows.
+    pub(super) fn glass_fill(&self, color: Rgba) -> Rgba {
+        match self.glass_opacity() {
+            Some(alpha) => Rgba {
+                a: color.a * alpha,
+                ..color
+            },
+            None => color,
+        }
+    }
+
+    /// The bright rim of a glass panel, or `fallback` for other looks.
+    pub(super) fn glass_rim(&self, fallback: Rgba) -> Rgba {
+        if self.look == super::looks::Look::Glass {
+            Rgba {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.22,
+            }
+        } else {
+            fallback
         }
     }
 

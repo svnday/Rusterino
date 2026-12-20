@@ -568,9 +568,12 @@ impl ChatWindow {
         let mut tab = place(rect)
             .id(("notebook-tab", info.uid))
             .group(group_name.clone())
-            .child(bg.bg(theme_color(background)).when(!info.selected, |bg| {
-                bg.group_hover(group_name.clone(), move |s| s.bg(hover_background))
-            }))
+            .child(
+                bg.bg(self.glass_fill(theme_color(background)))
+                    .when(!info.selected, |bg| {
+                        bg.group_hover(group_name.clone(), move |s| s.bg(hover_background))
+                    }),
+            )
             .child(
                 line.bg(theme_color(line_color))
                     .group_hover(group_name.clone(), move |s| s.bg(line_hover)),

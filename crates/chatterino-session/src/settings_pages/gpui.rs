@@ -41,6 +41,10 @@ pub fn layout() -> Vec<Item> {
              Each look brings its own colors; Classic keeps the theme from Appearance.",
         ),
     );
+    l.add(
+        Widget::int_input("Liquid Glass opacity", &keys::GLASS_OPACITY, 15, 100, 5, "%")
+            .tooltip("How solid Liquid Glass panels are. Lower shows more of the frosted desktop behind the window."),
+    );
     #[cfg(windows)]
     l.add(
         Widget::checkbox("Mica backdrop (requires restart)", &keys::WINDOW_MICA).tooltip(
