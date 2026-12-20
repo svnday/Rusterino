@@ -22,10 +22,23 @@ pub const LOOKS: [(&str, &str); 11] = [
 
 /// Whether the Prism look is picked: its own options show only then.
 fn prism_selected(settings: &chatterino_settings::Settings) -> bool {
-    settings.get(&keys::GPUI_LOOK) == "glass"
+    crate::theme_colors::base_look(settings) == "glass"
 }
 
+/// The page with only the built-in looks.
 pub fn layout() -> Vec<Item> {
+    layout_with(&[])
+}
+
+/// The page, with the user's saved themes after the built-in looks.
+pub fn layout_for(settings: &chatterino_settings::Settings) -> Vec<Item> {
+    let saved: Vec<String> = crate::theme_colors::saved_looks(settings)
+        .into_keys()
+        .collect();
+    layout_with(&saved)
+}
+
+fn layout_with(saved: &[String]) -> Vec<Item> {
     let mut l = Layout::default();
 
     l.title("GPUI");
@@ -39,12 +52,18 @@ pub fn layout() -> Vec<Item> {
             LOOKS
                 .into_iter()
                 .map(|(value, label)| (label.to_owned(), value.to_owned()))
-            .collect(),
+                .chain(saved.iter().map(|name| {
+                    (
+                        format!("★ {name}"),
+                        format!("{}{name}", crate::theme_colors::SAVED_PREFIX),
+                    )
+                }))
+                .collect(),
         )
         .tooltip(
             "Ember: warm dark with rounded tabs. Obsidian Cards: near-black with each split as a floating card. \
-             Studio Rail: channels in a sidebar on the left. Prism: see-through chrome over a blurred desktop (Windows). PowerShell: the classic blue console. \
-             Each look brings its own colors; Classic keeps the theme from Appearance.",
+             Studio Rail: channels in a sidebar on the left. Prism: see-through chrome over a blurred desktop (Windows). PowerShell: a Windows Terminal style console (3024 Night colors). \
+             Each look brings its own colors; Classic keeps the theme from Appearance. ★ marks themes you saved on the GPUI Customization page.",
         ),
     );
     l.add(

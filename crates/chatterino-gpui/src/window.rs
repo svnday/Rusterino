@@ -505,7 +505,7 @@ impl ChatWindow {
             Some(os_light),
         )
         .to_owned();
-        self.look = looks::Look::from_setting(&s.get(&keys::GPUI_LOOK));
+        self.look = looks::Look::from_setting(&chatterino_session::theme_colors::base_look(s));
         self.theme = self
             .look
             .palette()
@@ -521,7 +521,7 @@ impl ChatWindow {
         let family = self
             .look
             .font()
-            .map_or_else(|| s.get(&keys::CHAT_FONT_FAMILY), str::to_owned);
+            .map_or_else(|| chatterino_session::theme_colors::font(s), str::to_owned);
         let zoom = self.zoom_factor();
         let s = &self.session.settings;
         self.style = Style::new(&self.theme, &family, size as f32 * zoom);
