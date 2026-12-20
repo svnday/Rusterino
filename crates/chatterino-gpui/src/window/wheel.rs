@@ -7,7 +7,7 @@
 //!
 //! With smooth scrolling off or "Reduce motion" on, the wheel jumps.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -27,6 +27,43 @@ const MAX_DT: f32 = 0.05;
 /// A line of the wheel, as GPUI's own handling counts it.
 const LINE: f32 = 20.0;
 
+/// What the performance log reports about wheel animation, so a slow
+/// feel can be told apart: frames not arriving at the monitor's rate
+/// (`dt` far above the refresh interval) from frames being cheap but the
+/// motion looking uneven.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stats {
+    frames: u32,
+    sum_dt: f32,
+    max_dt: f32,
+    over_10ms: u32,
+    over_20ms: u32,
+    sum_step: f32,
+}
+
+thread_local! {
+    static STATS: Cell<Stats> = const { Cell::new(Stats { frames: 0, sum_dt: 0.0, max_dt: 0.0, over_10ms: 0, over_20ms: 0, sum_step: 0.0 }) };
+}
+
+/// Takes the numbers gathered since the last call, as log text (empty
+/// when nothing scrolled).
+pub(super) fn take_stats() -> String {
+    let s = STATS.with(Cell::take);
+    if s.frames == 0 {
+        return String::new();
+    }
+    let n = s.frames as f32;
+    format!(
+        " wheel frames={} dt_ms avg={:.2} max={:.1} over10={} over20={} step_us avg={:.0}",
+        s.frames,
+        s.sum_dt * 1000.0 / n,
+        s.max_dt * 1000.0,
+        s.over_10ms,
+        s.over_20ms,
+        s.sum_step * 1_000_000.0 / n
+    )
+}
+
 /// A split's wheel state.
 #[derive(Default)]
 pub(super) struct Wheel {
@@ -42,6 +79,13 @@ struct WheelState {
     last: Option<Instant>,
     /// A frame is already scheduled.
     running: bool,
+    /// Steps taken since the run started.
+    frames_in_run: u32,
+}
+
+/// The first step of a run has no previous frame to measure against.
+fn began_gap_valid(s: &WheelState, _dt: f32) -> bool {
+    s.frames_in_run > 0
 }
 
 fn top(list: &ListState) -> f32 {
@@ -65,6 +109,7 @@ fn step(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let began = Instant::now();
     let finished = {
         let mut s = state.borrow_mut();
         let Some(target) = s.target else {
@@ -77,6 +122,19 @@ fn step(
             .map_or(1.0 / 60.0, |t| (now - t).as_secs_f32())
             .min(MAX_DT);
         s.last = Some(now);
+        let valid = began_gap_valid(&s, dt);
+        s.frames_in_run += 1;
+        if valid {
+            STATS.with(|c| {
+                let mut st = c.get();
+                st.frames += 1;
+                st.sum_dt += dt;
+                st.max_dt = st.max_dt.max(dt);
+                st.over_10ms += u32::from(dt > 0.010);
+                st.over_20ms += u32::from(dt > 0.020);
+                c.set(st);
+            });
+        }
         let current = top(&list);
         // Moved by something else (scrollbar drag, hotkey, new
         // messages while following): let go.
@@ -93,6 +151,13 @@ fn step(
         } else {
             s.pos + (target - s.pos) * (1.0 - (-dt / TAU).exp())
         };
+        // Whole pixels: the crawl at the end of the easing would
+        // otherwise move by fractions that draw as uneven steps.
+        let next = if (target - next).abs() < 1.0 {
+            target
+        } else {
+            next.round()
+        };
         s.pos = next;
         set_top(&list, next);
         let done = (target - next).abs() < 0.05;
@@ -103,6 +168,11 @@ fn step(
         }
         done
     };
+    STATS.with(|c| {
+        let mut st = c.get();
+        st.sum_step += began.elapsed().as_secs_f32();
+        c.set(st);
+    });
     cx.notify(view);
     if !finished {
         window.on_next_frame(move |window, cx| step(state, list, view, window, cx));
@@ -176,6 +246,7 @@ fn wheel(
                 if s.target.is_none() {
                     s.pos = top(&list);
                     s.last = None;
+                    s.frames_in_run = 0;
                 }
                 // Several notches in a row add up.
                 let base = s.target.unwrap_or(s.pos);

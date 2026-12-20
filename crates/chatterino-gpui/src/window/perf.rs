@@ -125,7 +125,7 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
     format!(
         "renderer=gpui fps={:.1} ticks/s={:.1} \
          draw_ms avg={avg_ms:.2} max={:.2} events/s={:.1} focused={} windows={} channels={} messages={} \
-         images ready={ready} loading={loading} failed={failed} image_mb={:.1}",
+         images ready={ready} loading={loading} failed={failed} image_mb={:.1}{}",
         f64::from(counts.frames) / secs,
         f64::from(counts.ticks) / secs,
         counts.slowest.as_secs_f64() * 1000.0,
@@ -135,6 +135,7 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
         snap.channels,
         snap.messages,
         mb(image_bytes),
+        super::wheel::take_stats(),
     )
 }
 
