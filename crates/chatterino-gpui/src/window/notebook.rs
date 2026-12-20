@@ -413,7 +413,7 @@ impl ChatWindow {
             .relative()
             // The window's color, like egui's panel: it shows in the
             // pixel between tabs, which tells them apart.
-            .bg(self.chrome(theme_color(self.theme.window.background)));
+            .bg(self.backdrop_fill(theme_color(self.theme.window.background)));
         // `Notebook::wheelEvent`: the wheel over the tab rows switches
         // tabs. Behind the tabs, so they still get their clicks.
         root = root.child(

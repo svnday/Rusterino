@@ -1172,7 +1172,7 @@ impl ChatWindow {
             .size_full()
             // Tooltips that show their image only with Shift follow the key.
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
-            .bg(self.chrome(theme_color(self.theme.splits.background)))
+            .bg(self.backdrop_fill(theme_color(self.theme.splits.background)))
             .relative()
             .capture_key_down(cx.listener(Self::hotkey_down))
             .capture_action(cx.listener(Self::modal_send))
