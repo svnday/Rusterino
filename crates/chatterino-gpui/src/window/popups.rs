@@ -117,6 +117,13 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.open_popups(cx);
+        // Slides and pulses are timed by the clock; this only asks for a
+        // frame per display refresh (120/144 Hz) while one runs.
+        let sliding = self.slide_frames();
+        let pulsing = self.pulse_frames();
+        if sliding || pulsing {
+            window.request_animation_frame();
+        }
         self.windows.current = Some(uid.0);
         let started = self.perf.draw_start();
         let contents = self.window_contents(window, cx);
