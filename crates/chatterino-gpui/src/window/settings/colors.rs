@@ -12,9 +12,12 @@ use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_session::theme_colors::{self as model, PARTS};
 use gpui::{
     AnyElement, Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, Subscription, canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*,
-    px, rgba, size,
+    Point, Subscription, Window, canvas, div, fill, linear_color_stop, linear_gradient, point,
+    prelude::*, px, rgba, size,
 };
+
+use chatterino_session::settings_pages::tabs::Tab;
+use chatterino_session::settings_pages::view::PageContext;
 
 use super::SettingsWindow;
 use super::preview::Sample;
@@ -199,7 +202,14 @@ impl SettingsWindow {
         field
     }
 
-    pub(super) fn colors_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn colors_page(
+        &mut self,
+        page_ctx: &PageContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme_items = self.theme_items.clone();
+        let theme_row = self.rows(Tab::GpuiColors, &theme_items, false, page_ctx, window, cx);
         let Some(current) = self.colors_current(cx) else {
             return div().into_any_element();
         };
@@ -512,11 +522,14 @@ impl SettingsWindow {
                     .text_size(px(16.0))
                     .child("GPUI Customization"),
             )
+            .child(div().flex_none().h(px(28.0)).child(theme_row))
             .child(self.saved_looks_section(cx))
+            .child(self.transparency_section(cx))
+            .child(self.shape_section(cx))
             .child(self.font_section(cx))
             .child(div().text_color(color(TITLE)).child("Colors"))
             .child(div().text_color(color(DESCRIPTION)).child(
-                "Recolor any part of the window. Your colors go over the look picked on the GPUI page. The sample shows your changes (hover a part to see where it is); the main window changes when you press Save. GPUI renderer only.",
+                "Recolor any part of the window. Your colors go over the theme picked above. The sample shows your changes (hover a part to see where it is); the main window changes when you press Save. GPUI renderer only.",
             ))
             .child(
                 div()

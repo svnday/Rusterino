@@ -57,15 +57,28 @@ impl Prism {
         look: super::looks::Look,
         settings: &chatterino_settings::Settings,
     ) -> Self {
-        if !look.blurred_backdrop() || !cfg!(windows) {
+        if !see_through(look, settings) {
             return Prism::Off;
         }
-        match settings.get(&keys::GLASS_BACKDROP).as_str() {
+        match chatterino_session::theme_colors::transparency(settings)
+            .backdrop
+            .as_str()
+        {
             "frosted" => Prism::Frosted,
             "clear" => Prism::Clear,
             _ => Prism::Blur,
         }
     }
+}
+
+/// Whether the window is see-through: always with Prism, with the
+/// Transparency option in any look. Windows only.
+pub(super) fn see_through(
+    look: super::looks::Look,
+    settings: &chatterino_settings::Settings,
+) -> bool {
+    cfg!(windows)
+        && (look.blurred_backdrop() || chatterino_session::theme_colors::transparency(settings).on)
 }
 
 /// The appearance a window asks GPUI for. Every Prism kind makes GPUI
@@ -171,9 +184,11 @@ impl ChatWindow {
     /// "Prism transparency" setting). `None` for other looks, and where there's
     /// no blurred backdrop to show through.
     pub(super) fn glass_opacity(&self) -> Option<f32> {
-        (self.look == super::looks::Look::Glass && cfg!(windows)).then(|| {
-            1.0 - (self.session.settings.get(&keys::GLASS_TRANSPARENCY) as f32 / 100.0)
-                .clamp(0.0, 0.85)
+        // Live, unlike the held look: the settings' sample can't show it.
+        let settings = &self.session.settings;
+        see_through(self.look, settings).then(|| {
+            let amount = chatterino_session::theme_colors::transparency(settings).amount;
+            1.0 - (amount as f32 / 100.0).clamp(0.0, 0.85)
         })
     }
 

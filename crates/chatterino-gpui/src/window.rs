@@ -968,7 +968,9 @@ impl ChatWindow {
 
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
         let splits = &self.theme.splits;
-        let input_radius = self.look.input_radius();
+        let input_radius = self
+            .look
+            .input_radius(self.session.settings.get(&keys::GPUI_ROUNDED_INPUT));
         let mut header = self.split_header(split, cx);
         if input_radius.is_some() {
             // Modern looks: one line under the header, not a box.

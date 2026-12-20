@@ -1,7 +1,7 @@
 //! A sample chat window on the "GPUI Customization" page, drawn with the
 //! look, colors and font being edited. The main window keeps its look
 //! until Save, so this is where edits show. Hovering a part in the color
-//! list makes a pulsing outline show where that part is.
+//! list pulses that part: an outline around areas, the color of text.
 
 use std::time::Duration;
 
@@ -20,7 +20,17 @@ const MARK: Rgba = Rgba {
     a: 1.0,
 };
 
-/// What [`sample`] draws.
+/// `base` moved `t` of the way to the highlight color.
+fn mix(base: Rgba, t: f32) -> Rgba {
+    Rgba {
+        r: base.r + (MARK.r - base.r) * t,
+        g: base.g + (MARK.g - base.g) * t,
+        b: base.b + (MARK.b - base.b) * t,
+        a: 1.0,
+    }
+}
+
+/// What [`Sample::render`] draws.
 pub(super) struct Sample<'a> {
     pub theme: &'a Theme,
     pub family: &'a str,
@@ -63,7 +73,64 @@ impl Sample<'_> {
         el.relative().child(outline)
     }
 
-    fn tab(&self, name: &'static str, selected: bool) -> Div {
+    /// Text in `color`, pulsing toward the highlight color when `parts`
+    /// holds the hovered part (a box would hide the text's own color).
+    fn text(
+        &self,
+        s: &'static str,
+        color: chatterino_core::theme::Rgba,
+        parts: &[&str],
+        key: &'static str,
+    ) -> Div {
+        let base = theme_color(color);
+        let label = div().text_color(base).child(s);
+        if !self.hovered.is_some_and(|h| parts.contains(&h)) {
+            return label;
+        }
+        if self.still {
+            return label.text_color(MARK);
+        }
+        div().child(
+            label.with_animation(
+                gpui::ElementId::Name(format!("preview-text-{key}").into()),
+                Animation::new(Duration::from_millis(1400))
+                    .repeat()
+                    .with_easing(pulsating_between(0.0, 1.0)),
+                move |label, t| label.text_color(mix(base, t)),
+            ),
+        )
+    }
+
+    /// A small colored shape (a line, a dot) whose fill pulses toward the
+    /// highlight color when `parts` holds the hovered part: an outline
+    /// would be bigger than the shape.
+    fn fill(
+        &self,
+        el: Div,
+        color: chatterino_core::theme::Rgba,
+        parts: &[&str],
+        key: &'static str,
+    ) -> Div {
+        let base = theme_color(color);
+        let el = el.bg(base);
+        if !self.hovered.is_some_and(|h| parts.contains(&h)) {
+            return el;
+        }
+        if self.still {
+            return el.bg(MARK);
+        }
+        div().child(
+            el.with_animation(
+                gpui::ElementId::Name(format!("preview-fill-{key}").into()),
+                Animation::new(Duration::from_millis(1400))
+                    .repeat()
+                    .with_easing(pulsating_between(0.0, 1.0)),
+                move |el, t| el.bg(mix(base, t)),
+            ),
+        )
+    }
+
+    fn tab(&self, name: &'static str, selected: bool, live: bool) -> Div {
         let t = &self.theme.tabs;
         let colors = if selected { &t.selected } else { &t.regular };
         let tab = div()
@@ -72,14 +139,38 @@ impl Sample<'_> {
             .flex()
             .flex_col()
             .bg(theme_color(colors.backgrounds.regular))
-            .text_color(theme_color(colors.text))
-            .child(div().pb(px(3.0)).child(name))
-            .child(div().h(px(2.0)).bg(theme_color(colors.line.regular)));
+            .child(
+                div()
+                    .pb(px(3.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(self.text(
+                        name,
+                        colors.text,
+                        if selected { &[] } else { &["tab_text"] },
+                        name,
+                    ))
+                    // The live dot.
+                    .when(live, |row| {
+                        row.child(self.fill(
+                            div().size(px(6.0)).rounded_full(),
+                            t.live_indicator,
+                            &["accent"],
+                            "live-dot",
+                        ))
+                    }),
+            )
+            .child(self.fill(
+                div().h(px(2.0)),
+                colors.line.regular,
+                if selected { &["accent"] } else { &[] },
+                name,
+            ));
         if selected {
-            let tab = self.mark(tab, &["selected_tab"], "selected-tab");
-            self.mark(div().child(tab), &["accent"], "tab-accent")
+            self.mark(tab, &["selected_tab"], "selected-tab")
         } else {
-            self.mark(tab, &["tab_text"], name)
+            tab
         }
     }
 
@@ -106,20 +197,8 @@ impl Sample<'_> {
         let text = &theme.messages.text_colors;
         let header = &theme.splits.header;
         let input = &theme.splits.input;
-        let system = |s: &'static str| {
-            self.mark(
-                div().text_color(theme_color(text.system)).child(s),
-                &["system"],
-                s,
-            )
-        };
-        let said = |s: &'static str, key: &'static str| {
-            self.mark(
-                div().text_color(theme_color(text.regular)).child(s),
-                &["text"],
-                key,
-            )
-        };
+        let system = |s: &'static str| self.text(s, text.system, &["system"], s);
+        let said = |s: &'static str, key: &'static str| self.text(s, text.regular, &["text"], key);
 
         let tabs = self.mark(
             div()
@@ -129,9 +208,9 @@ impl Sample<'_> {
                 .px(px(6.0))
                 .pt(px(6.0))
                 .bg(theme_color(theme.window.background))
-                .child(self.tab("xqc", true))
-                .child(self.tab("forsen", false))
-                .child(self.tab("lirik", false)),
+                .child(self.tab("xqc", true, false))
+                .child(self.tab("forsen", false, true))
+                .child(self.tab("lirik", false, false)),
             &["window"],
             "tab-bar",
         );
@@ -144,15 +223,7 @@ impl Sample<'_> {
                 .bg(theme_color(header.background))
                 .border_b_1()
                 .border_color(theme_color(header.border))
-                .child(
-                    self.mark(
-                        div()
-                            .text_color(theme_color(header.focused_text))
-                            .child("xQc"),
-                        &["header_text"],
-                        "header-text",
-                    ),
-                ),
+                .child(self.text("xQc", header.focused_text, &["header_text"], "header-text")),
             &["header", "border"],
             "header",
         );
@@ -173,14 +244,8 @@ impl Sample<'_> {
                         .child(Self::user("PogChamp99", 0x1e90ff))
                         .child(said("look at this", "text-2"))
                         .child(
-                            self.mark(
-                                div()
-                                    .text_color(theme_color(text.link))
-                                    .underline()
-                                    .child("https://example.com/clip"),
-                                &["link"],
-                                "link",
-                            ),
+                            self.text("https://example.com/clip", text.link, &["link"], "link")
+                                .underline(),
                         ),
                     &["alternate"],
                     "alternate",
@@ -188,8 +253,9 @@ impl Sample<'_> {
             )
             .child(
                 self.row(false)
-                    .child(self.mark(
-                        div().w(px(3.0)).h(px(16.0)).bg(theme_color(theme.accent)),
+                    .child(self.fill(
+                        div().w(px(3.0)).h(px(16.0)),
+                        theme.accent,
                         &["accent"],
                         "mention-mark",
                     ))
@@ -215,16 +281,12 @@ impl Sample<'_> {
                         .flex_col()
                         .px(px(2.0))
                         .py(px(4.0))
-                        .child(
-                            self.mark(
-                                div()
-                                    .h(px(40.0))
-                                    .rounded(px(2.0))
-                                    .bg(theme_color(theme.scrollbars.thumb)),
-                                &["scrollbar"],
-                                "scrollbar",
-                            ),
-                        ),
+                        .child(self.fill(
+                            div().h(px(40.0)).rounded(px(2.0)),
+                            theme.scrollbars.thumb,
+                            &["scrollbar"],
+                            "scrollbar",
+                        )),
                 ),
             &["chat"],
             "chat",
@@ -239,15 +301,7 @@ impl Sample<'_> {
                 .border_1()
                 .border_color(theme_color(header.border))
                 .bg(theme_color(input.background))
-                .child(
-                    self.mark(
-                        div()
-                            .text_color(theme_color(input.text))
-                            .child("Hello chat|"),
-                        &["input_text"],
-                        "input-text",
-                    ),
-                ),
+                .child(self.text("Hello chat|", input.text, &["input_text"], "input-text")),
             &["input", "border"],
             "input",
         );

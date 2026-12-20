@@ -93,6 +93,13 @@ settings! {
     /// "blur" (the desktop blurred), "frosted" (Windows acrylic) or
     /// "clear" (the desktop as it is).
     GLASS_BACKDROP: String = "/appearance/glassBackdrop", "blur".to_owned();
+    /// GPUI, Windows: the window is see-through in any look (Prism always
+    /// is). How much: `GLASS_TRANSPARENCY`; what shows: `GLASS_BACKDROP`.
+    GPUI_TRANSPARENT: bool = "/appearance/gpuiTransparent", false;
+    /// GPUI: a rounded message box instead of the full-width bar.
+    GPUI_ROUNDED_INPUT: bool = "/appearance/gpuiRoundedInput", false;
+    /// GPUI: tabs drawn as separate rounded pills.
+    GPUI_SEPARATED_TABS: bool = "/appearance/gpuiSeparatedTabs", false;
     /// C++ `showTimestamps`.
     SHOW_TIMESTAMPS: bool = "/appearance/messages/showTimestamps", true;
     /// C++ `showHeaderTimestamps`.

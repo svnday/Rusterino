@@ -15,6 +15,7 @@ mod colors;
 mod fonts;
 mod preview;
 mod saved_looks;
+mod transparency;
 pub(crate) use fonts::load_imported as load_imported_fonts;
 mod commands;
 mod font;
@@ -69,6 +70,8 @@ pub(super) struct SettingsWindow {
     general: Rc<Vec<Item>>,
     external: Rc<Vec<Item>>,
     gpui_items: Rc<Vec<Item>>,
+    /// The Theme dropdown atop the GPUI Customization page.
+    theme_items: Rc<Vec<Item>>,
     dev: Rc<Vec<Item>>,
     /// The Ignores page's "Users" tab and the Live Notifications
     /// "Options" tab, as setting rows.
@@ -86,6 +89,7 @@ pub(super) struct SettingsWindow {
     hotkeys: hotkeys::HotkeysState,
     /// The GPUI Customization page's color and font pickers.
     colors: colors::ColorsPage,
+    transparency: transparency::TransparencyRow,
     /// The GPUI Customization page's font list.
     fonts: fonts::FontPicker,
     /// The GPUI Customization page's "save as theme" field.
@@ -273,7 +277,8 @@ impl SettingsWindow {
             focus_search: true,
             general: Rc::new(general::layout()),
             external: Rc::new(external_tools::layout()),
-            gpui_items: Rc::new(gpui_page::layout_for(
+            gpui_items: Rc::new(gpui_page::layout()),
+            theme_items: Rc::new(gpui_page::theme_layout_for(
                 &chat_entity.read(cx).session.settings,
             )),
             dev: Rc::new(dev::layout()),
@@ -288,6 +293,7 @@ impl SettingsWindow {
             highlights: highlights::HighlightsState::default(),
             hotkeys: hotkeys::HotkeysState::default(),
             colors: colors::ColorsPage::default(),
+            transparency: transparency::TransparencyRow::default(),
             fonts: fonts::FontPicker::default(),
             saved_looks: saved_looks::SavedLooksRow::default(),
             moderation: moderation::ModerationState::default(),
@@ -518,7 +524,7 @@ impl SettingsWindow {
             Tab::Commands => self.commands_page(cx),
             Tab::Filters => self.filters_page(cx),
             Tab::Highlights => self.highlights_page(cx),
-            Tab::GpuiColors => self.colors_page(cx),
+            Tab::GpuiColors => self.colors_page(page_ctx, window, cx),
             Tab::Hotkeys => self.hotkeys_page(cx),
             Tab::Moderation => self.moderation_page(window, cx),
             Tab::Plugins => self.plugins_page(cx),
