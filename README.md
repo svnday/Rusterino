@@ -114,21 +114,32 @@ And some things it doesn't have:
   (`/importchatty`), hiding connection messages, and user cards that stay open
   when you click away.
 - **Built-in updater** with a stable and a beta channel.
+- **Looks and themes** (GPUI): eleven looks, a color and font customizer,
+  Windows 11 Mica or frosted see-through windows, and smooth scrolling.
 
 ### Renderers
 
-Rusterino can draw its windows with two renderers, and you pick one under
-**Settings > General > Advanced > Renderer**:
+Rusterino draws its windows with one of two renderers. Pick one under
+**Settings > GPUI > Renderer** (changing it restarts the app):
 
-- **egui** (default): the one to use. Every feature works here.
-- **GPUI (experimental)**: a second renderer, built on the toolkit of the Zed
-  editor. It is close to egui in features and is being brought level, but it
-  is newer and less tested, so some things may be missing or rough.
+- **GPUI** (default): built on the toolkit of the Zed editor. Text is drawn
+  by Windows (DirectWrite), idle chats cost almost no CPU, and it can do
+  things egui can't: a see-through frosted window, soft shadows, rounded
+  floating panels and smooth scrolling. It has the same features as egui.
+- **egui (legacy)**: the older renderer. Everything works here too, but
+  nothing new is built just for it. If you chose egui before 0.2.0, you stay
+  on it.
 
-Choosing GPUI asks you to confirm and restarts the app. To go back, use
-**Switch to egui** in the GPUI window. Both renderers share the same chat,
-settings and accounts, so nothing is lost when you switch. Bug fixes and new
-features are meant to land in both.
+Both renderers share the same chat, settings and accounts, so nothing is lost
+when you switch (**Switch to egui** is also in the GPUI tab bar). Bug fixes and
+features land in both. If GPUI can't start, or the app crashed, Rusterino
+falls back to egui for that run.
+
+**GPUI looks.** Settings > GPUI > Look: Classic, Ember, Obsidian Cards,
+Studio Rail, Prism (see-through and frosted), Porcelain (light), OLED Black,
+Neon, Terminal, PowerShell and High Contrast. **GPUI Customization** changes
+any color with a wheel or hex code, lets you pick or import fonts, and saves
+themes by name or as a share code.
 
 ## Support
 

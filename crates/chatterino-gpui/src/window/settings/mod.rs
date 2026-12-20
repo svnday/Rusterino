@@ -355,7 +355,7 @@ impl SettingsWindow {
     fn ask_switch_to_egui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             gpui::PromptLevel::Info,
-            "Switch to the egui renderer?",
+            "Switch to the legacy egui renderer?",
             Some("Rusterino will save your settings and restart automatically."),
             &["Switch and restart", "Cancel"],
             cx,

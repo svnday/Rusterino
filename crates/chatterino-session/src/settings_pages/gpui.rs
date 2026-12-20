@@ -26,21 +26,21 @@ pub fn layout() -> Vec<Item> {
     let mut l = Layout::default();
 
     l.title("GPUI");
-    l.description("Renderer picks which UI draws Rusterino. Keep it on egui: GPUI is unfinished and misses some features.");
+    l.description("Renderer picks which UI draws Rusterino. GPUI is the default; egui is the older renderer, kept as a legacy option.");
     l.add(
         Widget::enum_dropdown(
             "Renderer",
             &keys::RENDERER,
             Renderer::ALL,
             |r| match r {
-                Renderer::Egui => "egui",
-                Renderer::Gpui => "GPUI (experimental, incomplete)",
+                Renderer::Egui => "egui (legacy)",
+                Renderer::Gpui => "GPUI",
             },
         )
-        .tooltip("GPUI is an experimental second renderer. Not everything is ported to it yet; egui has the rest. Changing it restarts Rusterino."),
+        .tooltip("GPUI is the default renderer. egui (legacy) is the older one, kept as a fallback. Changing it restarts Rusterino."),
     );
     l.description(
-        "The options below only change the GPUI renderer. They have no effect while egui is selected.",
+        "The options below only change the GPUI renderer. They have no effect while egui (legacy) is selected.",
     );
     #[cfg(windows)]
     l.add(

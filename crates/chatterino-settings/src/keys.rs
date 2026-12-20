@@ -630,7 +630,7 @@ settings! {
     /// app's `perf` module).
     PERFORMANCE_LOG: bool = "/dev/performanceLog", false;
     /// The UI toolkit that draws the app (a Rust addition).
-    RENDERER: Renderer = "/appearance/renderer", Renderer::Egui;
+    RENDERER: Renderer = "/appearance/renderer", Renderer::Gpui;
     /// C++ `soundBackend`.
     SOUND_BACKEND: SoundBackend = "/sound/backend", SoundBackend::Miniaudio;
     /// C++ `soundMiniaudioKeepEngineAlive`.
