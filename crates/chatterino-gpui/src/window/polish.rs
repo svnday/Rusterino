@@ -44,8 +44,6 @@ pub(super) fn popup_shadow() -> Vec<BoxShadow> {
 pub(super) enum Prism {
     /// Not Prism: Mica or opaque, as the Mica setting says.
     Off,
-    /// Windows 11's acrylic: blurred and tinted gray.
-    Frosted,
     /// The desktop blurred, with almost no tint.
     Blur,
     /// The desktop as it is.
@@ -60,13 +58,10 @@ impl Prism {
         if !see_through(look, settings) {
             return Prism::Off;
         }
-        match chatterino_session::theme_colors::transparency(settings)
-            .backdrop
-            .as_str()
-        {
-            "frosted" => Prism::Frosted,
-            "clear" => Prism::Clear,
-            _ => Prism::Blur,
+        if chatterino_session::theme_colors::transparency(settings).blur() {
+            Prism::Blur
+        } else {
+            Prism::Clear
         }
     }
 }
@@ -85,7 +80,6 @@ pub(super) fn see_through(
 /// clear to see-through pixels; [`set_prism`] then fills the window.
 pub(super) fn backdrop(mica: bool, prism: Prism) -> WindowBackgroundAppearance {
     match prism {
-        Prism::Frosted => WindowBackgroundAppearance::MicaBackdrop,
         Prism::Blur => WindowBackgroundAppearance::Blurred,
         Prism::Clear => WindowBackgroundAppearance::Transparent,
         Prism::Off if mica && cfg!(windows) => WindowBackgroundAppearance::MicaBackdrop,
@@ -108,13 +102,13 @@ pub(super) fn set_prism(window: &gpui::Window, prism: Prism, mica: bool) {
     let RawWindowHandle::Win32(win) = handle.as_raw() else {
         return;
     };
-    // Only acrylic needs the frame over the whole window. For Blur and
-    // Clear an extended frame without a system backdrop makes DWM paint
-    // its solid caption color behind the app (the dark gray / accent blue
-    // seen on Windows 11), so those keep the plain frame and rely on
-    // GPUI's see-through swapchain alone.
+    // An extended frame without a system backdrop makes DWM paint its
+    // solid caption color behind the app (the dark gray / accent blue
+    // seen on Windows 11), so see-through windows keep the plain frame
+    // and rely on GPUI's see-through swapchain alone. (Windows acrylic,
+    // backdrop type 3, tinted the whole window blue while focused, so
+    // it's gone.)
     let (extend, kind) = match prism {
-        Prism::Frosted => (true, 3),
         Prism::Blur | Prism::Clear => (false, 1),
         Prism::Off => (false, if mica { 2 } else { 1 }),
     };

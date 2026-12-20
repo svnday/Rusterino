@@ -94,8 +94,8 @@ settings! {
     /// are, in percent (0 = solid).
     GLASS_TRANSPARENCY: i32 = "/appearance/glassTransparency", 50;
     /// Rusterino (GPUI only, Windows): what shows behind Prism:
-    /// "blur" (the desktop blurred), "frosted" (Windows acrylic) or
-    /// "clear" (the desktop as it is).
+    /// "blur" (the desktop blurred) or "clear" (the desktop as it is).
+    /// Older versions' "frosted" (Windows acrylic) now reads as blur.
     GLASS_BACKDROP: String = "/appearance/glassBackdrop", "blur".to_owned();
     /// GPUI, Windows: the window is see-through in any look (Prism always
     /// is). How much: `GLASS_TRANSPARENCY`; what shows: `GLASS_BACKDROP`.
