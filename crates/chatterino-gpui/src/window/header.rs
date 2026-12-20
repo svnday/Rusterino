@@ -87,7 +87,7 @@ impl ChatWindow {
             .flex_none()
             .items_center()
             .text_size(px(12.0))
-            .bg(theme_color(background))
+            .bg(self.chrome(theme_color(background)))
             .border_1()
             .border_color(theme_color(border))
             .text_color(theme_color(text))

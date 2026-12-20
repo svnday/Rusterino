@@ -931,7 +931,7 @@ impl ChatWindow {
             .font_family(self.style.font.clone())
             .text_size(self.style.font_size)
             .line_height(self.style.font_size * 1.3)
-            .bg(self.input_background(split.id))
+            .bg(self.chrome(self.input_background(split.id)))
             .border_t_1()
             .border_color(theme_color(splits.header.border))
             .child(
@@ -1088,7 +1088,7 @@ impl ChatWindow {
             .size_full()
             // Tooltips that show their image only with Shift follow the key.
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
-            .bg(theme_color(self.theme.splits.background))
+            .bg(self.chrome(theme_color(self.theme.splits.background)))
             .relative()
             .capture_key_down(cx.listener(Self::hotkey_down))
             .capture_action(cx.listener(Self::modal_send))

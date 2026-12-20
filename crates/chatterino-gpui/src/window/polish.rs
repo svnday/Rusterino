@@ -17,7 +17,7 @@ pub(super) const POPUP_RADIUS: f32 = 8.0;
 /// How long a popup fades in.
 const FADE: Duration = Duration::from_millis(110);
 /// How opaque the chrome stays over the Mica backdrop.
-const CHROME_ALPHA: f32 = 0.82;
+const CHROME_ALPHA: f32 = 0.6;
 
 /// A soft, blurred drop shadow for floating panels.
 pub(super) fn popup_shadow() -> Vec<BoxShadow> {
