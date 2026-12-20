@@ -206,7 +206,12 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
     ));
     for i in 0usize.. {
         let churn = std::env::var_os("FAKE_CHURN").is_some();
-        tokio::time::sleep(Duration::from_millis(if churn { 50 } else { 700 })).await;
+        // FAKE_MS=1 floods a channel (100K lines in under 2 minutes).
+        let ms = std::env::var("FAKE_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or(if churn { 50 } else { 700 });
+        tokio::time::sleep(Duration::from_millis(ms)).await;
         let (name, color, badges) = USERS[i % USERS.len()];
         let login = name.to_lowercase();
         let user_id = user_id(name);
