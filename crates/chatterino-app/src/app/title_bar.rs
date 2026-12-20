@@ -50,6 +50,7 @@ fn system_button_width(window_width: f32) -> f32 {
 struct Clicks {
     settings: bool,
     streamer: bool,
+    gpui: bool,
 }
 
 impl ChatterinoApp {
@@ -190,6 +191,27 @@ impl ChatterinoApp {
             }
         }
 
+        if main {
+            // GPUI is the default renderer: someone still on egui gets a
+            // way back (the way to egui is in the settings).
+            let label = "Switch to GPUI";
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let width = ui
+                .painter()
+                .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER)
+                .size()
+                .x
+                + 2.0 * ui.spacing().button_padding.x
+                + 8.0;
+            if fits(right, width) {
+                let rect = next(&mut right, width.ceil());
+                let response = ui
+                    .put(rect.shrink2(vec2(0.0, 3.0)), egui::Button::new(label))
+                    .on_hover_text("Restart Rusterino with the GPUI renderer");
+                clicks.gpui = response.clicked();
+            }
+        }
+
         // The rest is the title and where the window is dragged from.
         let drag_rect = bar.with_max_x(right);
         let drag = ui.interact(
@@ -223,6 +245,18 @@ impl ChatterinoApp {
 
         if clicks.settings {
             self.open_settings(Preference::None);
+        }
+        if clicks.gpui {
+            self.session
+                .settings
+                .set(&keys::RENDERER, chatterino_settings::enums::Renderer::Gpui);
+            if self.session.settings.save() == chatterino_settings::SaveResult::Success {
+                self.restart_into_gpui();
+            } else {
+                self.session
+                    .settings
+                    .set(&keys::RENDERER, chatterino_settings::enums::Renderer::Egui);
+            }
         }
         if clicks.streamer {
             self.open_settings(Preference::StreamerMode);

@@ -4,7 +4,7 @@
 //! the main window's tabs, their splits and the chat from the same
 //! [`chatterino_session::Session`] the egui app uses. What isn't ported
 //! yet (settings, most popups) needs the egui renderer;
-//! "Switch to egui" in the tab bar restarts into it.
+//! "Switch to egui" in the GPUI settings restarts into it.
 
 mod animation;
 mod edit;
