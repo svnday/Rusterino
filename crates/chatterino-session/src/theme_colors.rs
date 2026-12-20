@@ -394,6 +394,25 @@ pub fn delete_saved(settings: &mut Settings, name: &str) {
     }
 }
 
+/// Renames the saved theme `old` to `new`, keeping it picked if it was.
+/// `false` when `new` is empty or another theme already has that name.
+pub fn rename_saved(settings: &mut Settings, old: &str, new: &str) -> bool {
+    let new = new.trim();
+    let mut looks = saved_looks(settings);
+    if new.is_empty() || looks.contains_key(new) {
+        return false;
+    }
+    let Some(saved) = looks.remove(old) else {
+        return false;
+    };
+    looks.insert(new.to_owned(), saved);
+    store_saved(settings, &looks);
+    if settings.get(&keys::GPUI_LOOK) == format!("{SAVED_PREFIX}{old}") {
+        settings.set(&keys::GPUI_LOOK, format!("{SAVED_PREFIX}{new}"));
+    }
+    true
+}
+
 /// What starts a theme share code.
 pub const SHARE_PREFIX: &str = "RUSTERINO-THEME-1:";
 
@@ -591,6 +610,19 @@ mod tests {
         assert_eq!(s.get(&keys::GPUI_LOOK), "ember");
         assert_eq!(load(&s)["accent"], [1, 2, 3, 255]);
         assert!(saved_looks(&s).is_empty());
+    }
+
+    #[test]
+    fn rename_keeps_the_theme_picked() {
+        let mut s = Settings::in_memory();
+        assert!(save_as(&mut s, "Mine"));
+        assert!(save_as(&mut s, "Other"));
+        s.set(&keys::GPUI_LOOK, format!("{SAVED_PREFIX}Mine"));
+        assert!(!rename_saved(&mut s, "Mine", "Other"));
+        assert!(!rename_saved(&mut s, "Mine", "  "));
+        assert!(rename_saved(&mut s, "Mine", "Renamed"));
+        assert_eq!(active_saved(&s).map(|(n, _)| n).as_deref(), Some("Renamed"));
+        assert!(!saved_looks(&s).contains_key("Mine"));
     }
 
     #[test]

@@ -99,6 +99,7 @@ impl SettingsWindow {
         match tab {
             Tab::ExternalTools => self.external.clone(),
             Tab::Gpui => self.gpui_items.clone(),
+            Tab::GpuiColors => self.theme_items.clone(),
             Tab::Dev => self.dev.clone(),
             Tab::Ignores => self.ignores_users.clone(),
             Tab::LiveNotifications => self.notify_options.clone(),
