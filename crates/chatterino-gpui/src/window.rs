@@ -1084,12 +1084,15 @@ impl ChatWindow {
         // go back to Mica or opaque. Applied when the look changes.
         let blurred = self.look.blurred_backdrop();
         let uid = self.window().uid.0;
-        if self
-            .backdrops
-            .insert(uid, blurred)
-            .is_some_and(|was| was != blurred)
-        {
-            window.set_background_appearance(polish::backdrop(self.mica(), blurred));
+        match self.backdrops.insert(uid, blurred) {
+            // A new window: it was opened with the right appearance, but
+            // the frosted backdrop needs the DWM calls too.
+            None => polish::set_frosted(window, blurred, self.mica()),
+            Some(was) if was != blurred => {
+                window.set_background_appearance(polish::backdrop(self.mica(), blurred));
+                polish::set_frosted(window, blurred, self.mica());
+            }
+            Some(_) => {}
         }
         // Alerts flash the main window.
         if self.window().main {

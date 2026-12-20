@@ -39,16 +39,35 @@ pub(super) fn popup_shadow() -> Vec<BoxShadow> {
     ]
 }
 
-/// The backdrop a new main window asks for.
+/// The backdrop a new main window asks for. Prism asks for Mica too:
+/// that makes GPUI clear to see-through pixels, and [`set_frosted`] then
+/// swaps Mica for acrylic and lets it fill the window.
 pub(super) fn backdrop(enabled: bool, blurred: bool) -> WindowBackgroundAppearance {
-    if blurred && cfg!(windows) {
-        WindowBackgroundAppearance::Blurred
-    } else if enabled && cfg!(windows) {
+    if (blurred || enabled) && cfg!(windows) {
         WindowBackgroundAppearance::MicaBackdrop
     } else {
         WindowBackgroundAppearance::Opaque
     }
 }
+
+/// Prism's frosted backdrop over the whole window (Windows 11), or back
+/// to Mica (`mica`) or none. GPUI's own `Blurred` only tints the title
+/// bar area: the DWM frame has to cover the window for it to show.
+#[cfg(windows)]
+pub(super) fn set_frosted(window: &gpui::Window, on: bool, mica: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // `Window` has its own `window_handle` (the GPUI handle); this is the
+    // OS one.
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    if let RawWindowHandle::Win32(win) = handle.as_raw() {
+        chatterino_browser::set_frosted_backdrop(win.hwnd.get(), on, if mica { 2 } else { 1 });
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn set_frosted(_window: &gpui::Window, _on: bool, _mica: bool) {}
 
 impl ChatWindow {
     /// Whether the main window has the Mica backdrop (takes effect on
@@ -89,11 +108,12 @@ impl ChatWindow {
     }
 
     /// Prism on Windows: how opaque its panels are (the
-    /// "Glass opacity" setting). `None` for other looks, and where there's
+    /// "Prism transparency" setting). `None` for other looks, and where there's
     /// no blurred backdrop to show through.
     pub(super) fn glass_opacity(&self) -> Option<f32> {
         (self.look == super::looks::Look::Glass && cfg!(windows)).then(|| {
-            (self.session.settings.get(&keys::GLASS_OPACITY) as f32 / 100.0).clamp(0.15, 1.0)
+            1.0 - (self.session.settings.get(&keys::GLASS_TRANSPARENCY) as f32 / 100.0)
+                .clamp(0.0, 0.85)
         })
     }
 

@@ -1148,6 +1148,7 @@ dependencies = [
 name = "chatterino-gpui"
 version = "0.1.3"
 dependencies = [
+ "chatterino-browser",
  "chatterino-core",
  "chatterino-providers",
  "chatterino-session",
@@ -1158,6 +1159,7 @@ dependencies = [
  "gpui_platform_linux",
  "gpui_platform_windows",
  "image",
+ "raw-window-handle",
  "reqwest",
  "tokio",
  "tracing",

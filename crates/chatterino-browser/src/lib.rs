@@ -17,3 +17,8 @@ pub mod manifest;
 pub mod protocol;
 #[cfg(windows)]
 mod win32;
+
+/// The frosted window backdrop of the GPUI Prism look; it lives here
+/// because this crate holds the app's only unsafe (Win32) code.
+#[cfg(windows)]
+pub use win32::set_frosted_backdrop;
