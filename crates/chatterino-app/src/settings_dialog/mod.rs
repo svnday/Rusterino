@@ -371,29 +371,38 @@ impl SettingsDialog {
             .show_separator_line(false)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                ui.add_space(20.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut show_space = false;
-                for (entry, shown) in self.tabs.iter().zip(&visible) {
-                    if entry.gap == Gap::Bottom {
-                        let rest = ui.available_height() - 30.0 - 20.0;
-                        if rest > 0.0 {
-                            ui.add_space(rest);
+                // Scrolls on its own when the window is too short for every page.
+                egui::ScrollArea::vertical()
+                    .id_salt("settings-tab-list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(20.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let mut show_space = false;
+                        for (n, (entry, shown)) in self.tabs.iter().zip(&visible).enumerate() {
+                            if entry.gap == Gap::Bottom {
+                                // Push the bottom group down, leaving room for all of it.
+                                let below = visible[n..].iter().filter(|v| **v).count() as f32;
+                                let rest = ui.available_height() - below * 30.0 - 20.0;
+                                if rest > 0.0 {
+                                    ui.add_space(rest);
+                                }
+                            } else if entry.gap == Gap::Section && show_space {
+                                // Gaps between sections only where both sides show.
+                                ui.add_space(16.0);
+                                show_space = false;
+                            }
+                            if !*shown {
+                                continue;
+                            }
+                            show_space = true;
+                            if tab_button(ui, entry, self.selected == entry.tab) {
+                                self.selected = entry.tab;
+                                self.last_selected_by_user = Some(entry.tab);
+                            }
                         }
-                    } else if entry.gap == Gap::Section && show_space {
-                        // Gaps between sections only where both sides show.
-                        ui.add_space(16.0);
-                        show_space = false;
-                    }
-                    if !*shown {
-                        continue;
-                    }
-                    show_space = true;
-                    if tab_button(ui, entry, self.selected == entry.tab) {
-                        self.selected = entry.tab;
-                        self.last_selected_by_user = Some(entry.tab);
-                    }
-                }
+                        ui.add_space(20.0);
+                    });
             });
 
         // RIGHT: the page.

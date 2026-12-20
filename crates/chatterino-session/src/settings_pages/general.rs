@@ -1062,19 +1062,6 @@ pub fn layout() -> Vec<Item> {
     );
 
     l.title("Advanced");
-    l.description("Keep the renderer on egui. GPUI is unfinished and misses many features.");
-    l.add(
-        Widget::enum_dropdown(
-            "Renderer",
-            &keys::RENDERER,
-            Renderer::ALL,
-            |r| match r {
-                Renderer::Egui => "egui",
-                Renderer::Gpui => "GPUI (experimental, incomplete)",
-            },
-        )
-        .tooltip("GPUI is an experimental second renderer. Not everything is ported to it yet; egui has the rest. Choosing it restarts Rusterino. Use \"Switch to egui\" in the GPUI window to come back."),
-    );
     l.subtitle("Chat title");
     l.description("In live channels show:");
     l.add(
