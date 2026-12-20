@@ -10,6 +10,9 @@ in the next stable release.
 
 ## Unreleased
 
+## 0.1.3
+
+
 - **User cards stay open** when you click outside them; close them with X.
   The old behavior is still available as "Automatically close user popup
   when it loses focus" in Settings > General.
@@ -38,6 +41,13 @@ in the next stable release.
   Settings > General.
 - **Block domain highlights**: set "Your domain" so a username that is part
   of your own domain no longer highlights you.
+- **Poll and prediction banners** (read-only) show a channel's running poll
+  or prediction above its chat, in both renderers.
+- **GPUI emote animation** is timed by the window's frames, and GPUI now has
+  the same image memory budget as egui (2x images load only for tooltips).
+  Both renderers hold about 200 MB flat on busy setups.
+- **GPUI tabs** show the gap between tabs and highlight the one under the mouse.
+- **Browser dock**: no more gap at the window's right edge.
 
 ## 0.1.2
 
