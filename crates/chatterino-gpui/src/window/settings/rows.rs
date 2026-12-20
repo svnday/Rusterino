@@ -241,10 +241,10 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let filtered = view::filter(items, &self.query);
         let Some(settings) = self.settings(cx) else {
             return div();
         };
+        let filtered = view::filter_with(items, &self.query, settings);
         let mut values: Vec<Option<(Value, bool)>> = items
             .iter()
             .enumerate()

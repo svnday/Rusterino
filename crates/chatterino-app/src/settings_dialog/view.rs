@@ -43,7 +43,8 @@ impl PageView {
         ctx: &PageContext,
         navigation: bool,
     ) -> Vec<Action> {
-        let filtered = filter(items, query);
+        let filtered =
+            chatterino_session::settings_pages::view::filter_with(items, query, settings);
         let mut actions = Vec::new();
 
         let titles: Vec<(usize, &str)> = items

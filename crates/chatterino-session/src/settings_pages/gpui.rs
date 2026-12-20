@@ -20,6 +20,11 @@ pub const LOOKS: [(&str, &str); 11] = [
     ("contrast", "High Contrast"),
 ];
 
+/// Whether the Prism look is picked: its own options show only then.
+fn prism_selected(settings: &chatterino_settings::Settings) -> bool {
+    settings.get(&keys::GPUI_LOOK) == "glass"
+}
+
 pub fn layout() -> Vec<Item> {
     let mut l = Layout::default();
 
@@ -44,7 +49,22 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::int_input("Prism transparency", &keys::GLASS_TRANSPARENCY, 0, 85, 5, "%")
-            .tooltip("How see-through Prism panels are. Higher shows more of the frosted desktop behind the window; 0% is solid."),
+            .tooltip("How see-through Prism panels are. Higher shows more of the frosted desktop behind the window; 0% is solid.")
+            .visible_if(prism_selected),
+    );
+    #[cfg(windows)]
+    l.add(
+        Widget::string_dropdown(
+            "Prism backdrop",
+            &keys::GLASS_BACKDROP,
+            vec![
+                ("Blurred desktop".to_owned(), "blur".to_owned()),
+                ("Frosted (Windows acrylic)".to_owned(), "frosted".to_owned()),
+                ("Clear desktop".to_owned(), "clear".to_owned()),
+            ],
+        )
+        .tooltip("What shows behind Prism's see-through panels. Windows 11 only.")
+        .visible_if(prism_selected),
     );
     #[cfg(windows)]
     l.add(
