@@ -29,6 +29,7 @@ pub(super) enum Look {
     Neon,
     /// Monospace text, square corners, terminal green.
     Terminal,
+    PowerShell,
     /// Black and white with bold yellow accents.
     HighContrast,
 }
@@ -57,6 +58,7 @@ impl Look {
             "oled" => Look::Oled,
             "neon" => Look::Neon,
             "terminal" => Look::Terminal,
+            "powershell" => Look::PowerShell,
             "contrast" => Look::HighContrast,
             _ => Look::Classic,
         }
@@ -86,6 +88,7 @@ impl Look {
             Look::Oled => palette!("Oled"),
             Look::Neon => palette!("Neon"),
             Look::Terminal => palette!("Terminal"),
+            Look::PowerShell => palette!("PowerShell"),
             Look::HighContrast => palette!("HighContrast"),
         };
         Theme::from_json_str(key, json)
@@ -93,7 +96,7 @@ impl Look {
 
     pub(super) fn tab_shape(self) -> TabShape {
         match self {
-            Look::Classic | Look::Terminal => TabShape::Classic,
+            Look::Classic | Look::Terminal | Look::PowerShell => TabShape::Classic,
             Look::Ember | Look::Glass | Look::Neon => TabShape::Pill,
             Look::Obsidian | Look::Porcelain | Look::Oled | Look::HighContrast => {
                 TabShape::Underline
@@ -131,7 +134,7 @@ impl Look {
     pub(super) fn input_radius(self) -> Option<f32> {
         match self {
             Look::Classic => None,
-            Look::Terminal => Some(0.0),
+            Look::Terminal | Look::PowerShell => Some(0.0),
             Look::HighContrast => Some(4.0),
             Look::Oled => Some(8.0),
             Look::Ember | Look::Studio | Look::Porcelain | Look::Neon => Some(10.0),
@@ -180,11 +183,13 @@ impl Look {
 
     /// A chat font family the look uses instead of the chat font setting.
     pub(super) fn font(self) -> Option<&'static str> {
-        (self == Look::Terminal).then_some(if cfg!(windows) {
-            "Cascadia Mono"
-        } else {
-            "DejaVu Sans Mono"
-        })
+        match self {
+            Look::Terminal if cfg!(windows) => Some("Cascadia Mono"),
+            // The font Windows PowerShell's console window uses.
+            Look::PowerShell if cfg!(windows) => Some("Consolas"),
+            Look::Terminal | Look::PowerShell => Some("DejaVu Sans Mono"),
+            _ => None,
+        }
     }
 }
 

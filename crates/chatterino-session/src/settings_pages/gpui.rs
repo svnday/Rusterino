@@ -6,7 +6,7 @@ use chatterino_settings::keys;
 use super::view::{Item, Layout, Widget};
 
 /// The values Settings > GPUI > Look stores, with their labels.
-pub const LOOKS: [(&str, &str); 10] = [
+pub const LOOKS: [(&str, &str); 11] = [
     ("classic", "Classic (uses your theme)"),
     ("ember", "Ember"),
     ("obsidian", "Obsidian Cards"),
@@ -16,6 +16,7 @@ pub const LOOKS: [(&str, &str); 10] = [
     ("oled", "OLED Black"),
     ("neon", "Neon"),
     ("terminal", "Mono Terminal"),
+    ("powershell", "PowerShell"),
     ("contrast", "High Contrast"),
 ];
 
@@ -37,7 +38,7 @@ pub fn layout() -> Vec<Item> {
         )
         .tooltip(
             "Ember: warm dark with rounded tabs. Obsidian Cards: near-black with each split as a floating card. \
-             Studio Rail: channels in a sidebar on the left. Prism: see-through chrome over a blurred desktop (Windows). \
+             Studio Rail: channels in a sidebar on the left. Prism: see-through chrome over a blurred desktop (Windows). PowerShell: the classic blue console. \
              Each look brings its own colors; Classic keeps the theme from Appearance.",
         ),
     );

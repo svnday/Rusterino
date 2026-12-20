@@ -24,6 +24,9 @@ webbrowser.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 gpui_platform_windows.workspace = true
+# The Prism look's frosted backdrop (DWM calls) and the window's HWND.
+chatterino-browser.workspace = true
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform_linux.workspace = true
