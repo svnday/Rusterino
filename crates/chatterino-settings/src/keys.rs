@@ -286,7 +286,9 @@ settings! {
     /// C++ `mouseScrollMultiplier`.
     MOUSE_SCROLL_MULTIPLIER: f32 = "/behaviour/mouseScrollMultiplier", 1.0;
     /// C++ `autoCloseUserPopup`.
-    AUTO_CLOSE_USER_POPUP: bool = "/behaviour/autoCloseUserPopup", true;
+    /// Off by default here (C++ defaults to on), so user cards stay open
+    /// until closed with X.
+    AUTO_CLOSE_USER_POPUP: bool = "/behaviour/autoCloseUserPopup", false;
     /// C++ `autoCloseThreadPopup`.
     AUTO_CLOSE_THREAD_POPUP: bool = "/behaviour/autoCloseThreadPopup", false;
     /// C++ `searchEnabled`.
