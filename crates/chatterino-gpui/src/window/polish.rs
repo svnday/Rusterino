@@ -169,6 +169,30 @@ impl ChatWindow {
         }
     }
 
+    /// A split card's fill: [`Self::glass_fill`], with a soft light
+    /// sheen fading down from the top edge on looks that have one
+    /// (GPUI draws the gradient on the GPU, so it costs nothing at idle).
+    pub(super) fn card_fill(&self, color: Rgba) -> gpui::Background {
+        let base = self.glass_fill(color);
+        let sheen = self.look.card_sheen();
+        if sheen <= 0.0 {
+            return base.into();
+        }
+        let lift = |c: f32| c + (1.0 - c) * sheen;
+        let top = Rgba {
+            r: lift(base.r),
+            g: lift(base.g),
+            b: lift(base.b),
+            // Glass gets a little more body at the top too.
+            a: (base.a + sheen).min(1.0),
+        };
+        gpui::linear_gradient(
+            180.0,
+            gpui::linear_color_stop(top, 0.0),
+            gpui::linear_color_stop(base, 0.45),
+        )
+    }
+
     /// The bright rim of a glass panel, or `fallback` for other looks.
     pub(super) fn glass_rim(&self, fallback: Rgba) -> Rgba {
         if self.look == super::looks::Look::Glass {
@@ -176,7 +200,7 @@ impl ChatWindow {
                 r: 1.0,
                 g: 1.0,
                 b: 1.0,
-                a: 0.22,
+                a: 0.32,
             }
         } else {
             fallback

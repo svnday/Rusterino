@@ -95,6 +95,9 @@ pub struct Widget {
     pub kind: Kind,
     /// `conditionallyEnabledBy`.
     pub enabled_if: Option<Condition>,
+    /// Shown only while this holds (Rusterino's own: hides options that
+    /// belong to a choice not made, e.g. Prism's while another look is on).
+    pub visible_if: Option<Condition>,
 }
 
 impl Widget {
@@ -107,6 +110,7 @@ impl Widget {
             description: None,
             kind,
             enabled_if: None,
+            visible_if: None,
         }
     }
 
@@ -319,6 +323,12 @@ impl Widget {
         self.enabled_if = Some(Box::new(condition));
         self
     }
+
+    /// Hides the widget unless `condition` holds.
+    pub fn visible_if(mut self, condition: impl Fn(&Settings) -> bool + 'static) -> Self {
+        self.visible_if = Some(Box::new(condition));
+        self
+    }
 }
 
 pub enum Item {
@@ -421,6 +431,20 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
 pub struct Filtered {
     pub visible: Vec<bool>,
     pub any: bool,
+}
+
+/// Like [`filter`], and also hides the widgets whose
+/// [`Widget::visible_if`] fails.
+pub fn filter_with(items: &[Item], query: &str, settings: &Settings) -> Filtered {
+    let mut filtered = filter(items, query);
+    for (n, item) in items.iter().enumerate() {
+        if let Item::Widget(w) = item
+            && w.visible_if.as_ref().is_some_and(|c| !c(settings))
+        {
+            filtered.visible[n] = false;
+        }
+    }
+    filtered
 }
 
 /// `GeneralPageView::filterElements`.

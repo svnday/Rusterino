@@ -1048,7 +1048,7 @@ impl ChatWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(self.glass_fill(theme_color(self.theme.messages.backgrounds.regular)))
+            .bg(self.card_fill(theme_color(self.theme.messages.backgrounds.regular)))
             .when(radius > 0.0, |card| {
                 card.rounded(px(radius))
                     .border_1()

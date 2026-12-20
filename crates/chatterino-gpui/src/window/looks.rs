@@ -176,6 +176,17 @@ impl Look {
         }
     }
 
+    /// How much a split card lightens toward its top edge (0 = flat):
+    /// the light sheen on a glass panel, a hint of depth elsewhere.
+    pub(super) fn card_sheen(self) -> f32 {
+        match self {
+            Look::Glass => 0.10,
+            Look::Neon => 0.05,
+            Look::Ember | Look::Obsidian | Look::Studio => 0.035,
+            _ => 0.0,
+        }
+    }
+
     /// Whether the window asks for the blurred (Acrylic) backdrop.
     pub(super) fn blurred_backdrop(self) -> bool {
         self == Look::Glass
