@@ -11,8 +11,8 @@ use chatterino_core::layout::SplitId;
 use chatterino_providers::Emote;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, ListAlignment, ListState, MouseButton,
-    SharedString, Subscription, Window, div, list, prelude::*, px,
+    AnyElement, Context, Entity, Focusable, ListAlignment, ListState, MouseButton, SharedString,
+    Subscription, Window, div, list, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -366,7 +366,7 @@ impl ChatWindow {
         split: SplitId,
         [width, height]: [f32; 2],
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<AnyElement> {
         let picker = self.picker.as_ref().filter(|p| p.split == split)?;
         let splits = &self.theme.splits;
         let border = theme_color(splits.header.border);
@@ -433,37 +433,35 @@ impl ChatWindow {
             )
         })
         .size_full();
-        Some(
-            div()
-                .absolute()
-                .right(px(4.0))
-                .bottom(px(4.0))
-                .w(px(width))
-                .h(px(height))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .p(px(8.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(border)
-                .bg(theme_color(splits.header.background))
-                .text_size(px(12.0))
-                .text_color(theme_color(splits.header.text))
-                .occlude()
-                .child(header)
-                .child(search)
-                // The search goes through every tab.
-                .when(!searching, |panel| panel.child(tabs))
-                .child(
-                    div()
-                        .id(("emote-list", split))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(rows),
-                ),
-        )
+        let panel = div()
+            .absolute()
+            .right(px(4.0))
+            .bottom(px(4.0))
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(8.0))
+            .border_1()
+            .border_color(border)
+            .bg(theme_color(splits.header.background))
+            .text_size(px(12.0))
+            .text_color(theme_color(splits.header.text))
+            .occlude()
+            .child(header)
+            .child(search)
+            // The search goes through every tab.
+            .when(!searching, |panel| panel.child(tabs))
+            .child(
+                div()
+                    .id(("emote-list", split))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(rows),
+            );
+        Some(self.floating(panel, ("emote-picker-panel", split)))
     }
 }
 
