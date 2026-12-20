@@ -207,27 +207,27 @@ pub struct Transparency {
     pub on: bool,
     /// How see-through the panels are, 0 (solid) to [`MAX_TRANSPARENCY`] %.
     pub amount: i32,
-    /// What shows behind: one of [`BACKDROPS`].
+    /// What shows behind: "blur" (the desktop blurred) or "clear" (as
+    /// it is). Older settings' "frosted" (Windows acrylic) reads as blur.
     pub backdrop: String,
 }
 
 /// The highest transparency, in percent: past it text gets hard to read.
 pub const MAX_TRANSPARENCY: i32 = 85;
-/// The backdrop values and their labels.
-pub const BACKDROPS: [(&str, &str); 3] = [
-    ("blur", "Blurred desktop"),
-    ("frosted", "Frosted (acrylic)"),
-    ("clear", "Clear desktop"),
-];
 
 impl Transparency {
     /// In range, with a known backdrop.
     fn checked(mut self) -> Self {
         self.amount = self.amount.clamp(0, MAX_TRANSPARENCY);
-        if !BACKDROPS.iter().any(|(id, _)| *id == self.backdrop) {
+        if self.backdrop != "clear" {
             self.backdrop = "blur".to_owned();
         }
         self
+    }
+
+    /// Whether the desktop behind is blurred.
+    pub fn blur(&self) -> bool {
+        self.backdrop != "clear"
     }
 }
 
