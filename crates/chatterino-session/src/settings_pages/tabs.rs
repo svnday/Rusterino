@@ -148,6 +148,8 @@ mod tests {
                 "Live Notifications",
                 "External tools",
                 "Plugins",
+                "GPUI",
+                "Dev",
                 "About"
             ]
         );
