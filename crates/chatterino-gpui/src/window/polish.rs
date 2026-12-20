@@ -55,8 +55,10 @@ pub(super) fn backdrop(enabled: bool, blurred: bool) -> WindowBackgroundAppearan
 /// bar area: the DWM frame has to cover the window for it to show.
 #[cfg(windows)]
 pub(super) fn set_frosted(window: &gpui::Window, on: bool, mica: bool) {
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
-    let Ok(handle) = window.window_handle() else {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // `Window` has its own `window_handle` (the GPUI handle); this is the
+    // OS one.
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
     if let RawWindowHandle::Win32(win) = handle.as_raw() {
