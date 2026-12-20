@@ -73,8 +73,8 @@ fn paths_are_unique() {
     // badge toggles, three small options (hideConnectionMessagesAfter,
     // blockDomainHighlights, yourDomain), nine activity feed settings and
     // four usercard settings (name history button, banners, logs view,
-    // streamer-mode banner hiding) and eight GPUI-only ones (Mica, reduce motion, smooth wheel, look, custom colors, saved looks, Prism transparency, Prism backdrop).
-    assert_eq!(keys::ALL_PATHS.len(), 292);
+    // streamer-mode banner hiding) and nine GPUI-only ones (Mica, reduce motion, smooth wheel, look, custom colors, saved looks, transparency on, amount and backdrop).
+    assert_eq!(keys::ALL_PATHS.len(), 293);
 }
 
 #[test]

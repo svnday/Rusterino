@@ -145,7 +145,7 @@ impl SettingsWindow {
                 "Editing your saved theme \"{name}\" (based on {base_label}). Changes below are saved into it."
             ),
             None => format!(
-                "Look: {base_label}. Save your colors and font as a theme to pick it again from Settings > GPUI > Look."
+                "Look: {base_label}. Save your colors, font and transparency as a theme to pick it again from Settings > GPUI > Look."
             ),
         };
         let save_label = if active.as_deref() == Some(typed.as_str()) {

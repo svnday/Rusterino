@@ -513,6 +513,7 @@ impl SettingsWindow {
                     .child("GPUI Customization"),
             )
             .child(self.saved_looks_section(cx))
+            .child(self.transparency_section(cx))
             .child(self.font_section(cx))
             .child(div().text_color(color(TITLE)).child("Colors"))
             .child(div().text_color(color(DESCRIPTION)).child(

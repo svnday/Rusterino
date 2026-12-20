@@ -15,6 +15,7 @@ mod colors;
 mod fonts;
 mod preview;
 mod saved_looks;
+mod transparency;
 pub(crate) use fonts::load_imported as load_imported_fonts;
 mod commands;
 mod font;
@@ -86,6 +87,7 @@ pub(super) struct SettingsWindow {
     hotkeys: hotkeys::HotkeysState,
     /// The GPUI Customization page's color and font pickers.
     colors: colors::ColorsPage,
+    transparency: transparency::TransparencyRow,
     /// The GPUI Customization page's font list.
     fonts: fonts::FontPicker,
     /// The GPUI Customization page's "save as theme" field.
@@ -288,6 +290,7 @@ impl SettingsWindow {
             highlights: highlights::HighlightsState::default(),
             hotkeys: hotkeys::HotkeysState::default(),
             colors: colors::ColorsPage::default(),
+            transparency: transparency::TransparencyRow::default(),
             fonts: fonts::FontPicker::default(),
             saved_looks: saved_looks::SavedLooksRow::default(),
             moderation: moderation::ModerationState::default(),

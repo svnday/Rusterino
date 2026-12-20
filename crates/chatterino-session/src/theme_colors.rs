@@ -195,6 +195,67 @@ pub struct SavedLook {
     /// The chat font; `None` keeps the font setting.
     #[serde(default)]
     pub font: Option<String>,
+    /// See-through window; `None` keeps the transparency settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparency: Option<Transparency>,
+}
+
+/// The see-through window options (GPUI on Windows).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Transparency {
+    /// On for any look (Prism is see-through either way).
+    pub on: bool,
+    /// How see-through the panels are, 0 (solid) to [`MAX_TRANSPARENCY`] %.
+    pub amount: i32,
+    /// What shows behind: one of [`BACKDROPS`].
+    pub backdrop: String,
+}
+
+/// The highest transparency, in percent: past it text gets hard to read.
+pub const MAX_TRANSPARENCY: i32 = 85;
+/// The backdrop values and their labels.
+pub const BACKDROPS: [(&str, &str); 3] = [
+    ("blur", "Blurred desktop"),
+    ("frosted", "Frosted (acrylic)"),
+    ("clear", "Clear desktop"),
+];
+
+impl Transparency {
+    /// In range, with a known backdrop.
+    fn checked(mut self) -> Self {
+        self.amount = self.amount.clamp(0, MAX_TRANSPARENCY);
+        if !BACKDROPS.iter().any(|(id, _)| *id == self.backdrop) {
+            self.backdrop = "blur".to_owned();
+        }
+        self
+    }
+}
+
+/// The transparency in use: the picked saved theme's, else the settings.
+pub fn transparency(settings: &Settings) -> Transparency {
+    active_saved(settings)
+        .and_then(|(_, saved)| saved.transparency)
+        .unwrap_or_else(|| Transparency {
+            on: settings.get(&keys::GPUI_TRANSPARENT),
+            amount: settings.get(&keys::GLASS_TRANSPARENCY),
+            backdrop: settings.get(&keys::GLASS_BACKDROP),
+        })
+        .checked()
+}
+
+/// Changes the transparency, in the picked saved theme if there is one.
+pub fn set_transparency(settings: &mut Settings, t: Transparency) {
+    let t = t.checked();
+    if let Some((name, mut saved)) = active_saved(settings) {
+        saved.transparency = Some(t);
+        let mut looks = saved_looks(settings);
+        looks.insert(name, saved);
+        store_saved(settings, &looks);
+    } else {
+        settings.set(&keys::GPUI_TRANSPARENT, t.on);
+        settings.set(&keys::GLASS_TRANSPARENCY, t.amount);
+        settings.set(&keys::GLASS_BACKDROP, t.backdrop);
+    }
 }
 
 /// Every saved theme, by name.
@@ -311,6 +372,7 @@ pub fn save_as(settings: &mut Settings, name: &str) -> bool {
             .map(|(id, c)| (id, to_hex(c)))
             .collect(),
         font: Some(font(settings)),
+        transparency: Some(transparency(settings)),
     };
     let mut looks = saved_looks(settings);
     looks.insert(name.to_owned(), saved);
@@ -356,6 +418,7 @@ pub fn share_code(settings: &Settings) -> String {
                 .map(|(id, c)| (id, to_hex(c)))
                 .collect(),
             font: Some(font(settings)),
+            transparency: Some(transparency(settings)),
         },
     };
     let json = serde_json::to_string(&shared).unwrap_or_default();
@@ -379,6 +442,7 @@ pub fn import_code(settings: &mut Settings, code: &str) -> Result<String, &'stat
     {
         look.look = "classic".to_owned();
     }
+    look.transparency = look.transparency.map(Transparency::checked);
     look.colors
         .retain(|id, hex| PARTS.iter().any(|p| p.id == id) && parse_color(hex).is_some());
     let base: String = shared.name.trim().chars().take(40).collect();
@@ -534,6 +598,15 @@ mod tests {
         let mut a = Settings::in_memory();
         a.set(&keys::GPUI_LOOK, "neon".to_owned());
         set(&mut a, "accent", Some([1, 2, 3, 255]));
+        set_transparency(
+            &mut a,
+            Transparency {
+                on: true,
+                amount: 99,
+                backdrop: "clear".to_owned(),
+            },
+        );
+        assert_eq!(transparency(&a).amount, MAX_TRANSPARENCY);
         assert!(save_as(&mut a, "Mine"));
         let code = share_code(&a);
         assert!(code.starts_with(SHARE_PREFIX));
@@ -542,6 +615,7 @@ mod tests {
         assert_eq!(import_code(&mut b, &code), Ok("Mine".to_owned()));
         assert_eq!(base_look(&b), "neon");
         assert_eq!(load(&b)["accent"], [1, 2, 3, 255]);
+        assert_eq!(transparency(&b), transparency(&a));
         // The same theme again is not duplicated; a different one is renamed.
         assert_eq!(import_code(&mut b, &code), Ok("Mine".to_owned()));
         set(&mut b, "accent", Some([7, 7, 7, 255]));

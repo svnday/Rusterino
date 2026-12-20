@@ -93,6 +93,9 @@ settings! {
     /// "blur" (the desktop blurred), "frosted" (Windows acrylic) or
     /// "clear" (the desktop as it is).
     GLASS_BACKDROP: String = "/appearance/glassBackdrop", "blur".to_owned();
+    /// GPUI, Windows: the window is see-through in any look (Prism always
+    /// is). How much: `GLASS_TRANSPARENCY`; what shows: `GLASS_BACKDROP`.
+    GPUI_TRANSPARENT: bool = "/appearance/gpuiTransparent", false;
     /// C++ `showTimestamps`.
     SHOW_TIMESTAMPS: bool = "/appearance/messages/showTimestamps", true;
     /// C++ `showHeaderTimestamps`.
