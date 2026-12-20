@@ -324,7 +324,22 @@ impl SettingsWindow {
                     let Some((value, enabled)) = values[n].take() else {
                         continue;
                     };
-                    self.widget(tab, n, w, value, enabled, menu == Some(n), cx)
+                    let row = self.widget(tab, n, w, value, enabled, menu == Some(n), cx);
+                    match &w.description {
+                        // `setDescription`: a note above the setting.
+                        Some(text) => div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().pl(px(10.0)).child(rich_text(
+                                ("widget-description", n),
+                                text,
+                                DESCRIPTION,
+                            )))
+                            .child(row)
+                            .into_any_element(),
+                        None => row,
+                    }
                 }
             };
             list = list.child(element);
