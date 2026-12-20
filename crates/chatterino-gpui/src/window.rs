@@ -570,6 +570,9 @@ impl ChatWindow {
         ) as f32);
         self.style.bold_usernames = s.get(&keys::BOLD_USERNAMES);
         self.paint = message_look::PaintOptions::from_settings(s, &self.theme);
+        if self.glass_opacity().is_some() {
+            self.paint.frost();
+        }
         crate::animation::set_playing(
             s.get(&keys::ANIMATE_EMOTES),
             s.get(&keys::ANIMATIONS_WHEN_FOCUSED),
@@ -1013,7 +1016,7 @@ impl ChatWindow {
                         .border_t_0()
                         .rounded(px(r))
                         .border_1()
-                        .border_color(theme_color(splits.header.border))
+                        .border_color(self.glass_rim(theme_color(splits.header.border)))
                         .px(px(12.0)),
                 ),
             _ => input,
@@ -1044,11 +1047,11 @@ impl ChatWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(theme_color(self.theme.messages.backgrounds.regular))
+            .bg(self.glass_fill(theme_color(self.theme.messages.backgrounds.regular)))
             .when(radius > 0.0, |card| {
                 card.rounded(px(radius))
                     .border_1()
-                    .border_color(theme_color(splits.header.border))
+                    .border_color(self.glass_rim(theme_color(splits.header.border)))
                     .shadow(self.look.card_shadow(theme_color(self.theme.accent)))
             })
             .on_drop(cx.listener({
@@ -1076,7 +1079,7 @@ impl ChatWindow {
     /// open prompt. [`Self::render_in`] says which window.
     fn window_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.style.pixels_per_point = window.scale_factor();
-        // Liquid Glass blurs the desktop behind the window; other looks
+        // Prism blurs the desktop behind the window; other looks
         // go back to Mica or opaque. Applied when the look changes.
         let blurred = self.look.blurred_backdrop();
         let uid = self.window().uid.0;

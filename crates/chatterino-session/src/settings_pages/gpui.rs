@@ -11,7 +11,7 @@ pub const LOOKS: [(&str, &str); 10] = [
     ("ember", "Ember"),
     ("obsidian", "Obsidian Cards"),
     ("studio", "Studio Rail"),
-    ("glass", "Liquid Glass"),
+    ("glass", "Prism"),
     ("porcelain", "Porcelain (light)"),
     ("oled", "OLED Black"),
     ("neon", "Neon"),
@@ -37,9 +37,13 @@ pub fn layout() -> Vec<Item> {
         )
         .tooltip(
             "Ember: warm dark with rounded tabs. Obsidian Cards: near-black with each split as a floating card. \
-             Studio Rail: channels in a sidebar on the left. Liquid Glass: see-through chrome over a blurred desktop (Windows). \
+             Studio Rail: channels in a sidebar on the left. Prism: see-through chrome over a blurred desktop (Windows). \
              Each look brings its own colors; Classic keeps the theme from Appearance.",
         ),
+    );
+    l.add(
+        Widget::int_input("Prism opacity", &keys::GLASS_OPACITY, 15, 100, 5, "%")
+            .tooltip("How solid Prism panels are. Lower shows more of the frosted desktop behind the window."),
     );
     #[cfg(windows)]
     l.add(

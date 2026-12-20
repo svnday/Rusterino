@@ -174,12 +174,6 @@ impl Look {
         }
     }
 
-    /// How opaque the chrome (tabs, headers) stays: Liquid Glass lets the
-    /// blurred desktop show through on Windows. `None`: no change.
-    pub(super) fn chrome_alpha(self) -> Option<f32> {
-        (self == Look::Glass && cfg!(windows)).then_some(0.4)
-    }
-
     /// Whether the window asks for the blurred (Acrylic) backdrop.
     pub(super) fn blurred_backdrop(self) -> bool {
         self == Look::Glass
