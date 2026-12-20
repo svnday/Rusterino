@@ -17,6 +17,11 @@ in the next stable release.
     month, with a filter, "Search all history" and links to lurkology.
   - **Profile banners** atop the card (off by default; Settings > General;
     hidden in streamer mode).
+- **Hidden users**: `/hide <user>` hides a user's messages, and messages
+  that tag them, on this device only. `/unhide <user>` brings them back.
+- **Chatty highlight import**: `/importchatty <file>` converts a Chatty
+  highlight list into regex message highlights and reports what it skipped.
+
 - **Activity feed split** (from Moltorino): pick "Activity" when choosing a
   split's channel to see subs, gifted subs, cheers, raids, channel point
   redemptions and watch streaks from all your open channels in one place.

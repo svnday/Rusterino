@@ -651,6 +651,8 @@ settings! {
 pub const BLACKLISTED_USERS: &str = "/highlighting/blacklist";
 /// C++ `ChatterinoSetting<std::vector<IgnorePhrase>>`.
 pub const IGNORED_MESSAGES: &str = "/ignore/phrases";
+/// Moltorino's hidden users: lowercase Twitch logins, local only.
+pub const HIDDEN_USERS: &str = "/moltorino/hiddenUsers";
 /// C++ `ChatterinoSetting<std::vector<FilterRecordPtr>>`.
 pub const FILTER_RECORDS: &str = "/filtering/filters";
 /// C++ `ChatterinoSetting<std::vector<Nickname>>`.

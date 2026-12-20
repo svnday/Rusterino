@@ -161,6 +161,9 @@ pub struct IgnoreSettings {
     pub blocked_user_ids: HashSet<String>,
     /// `TwitchAccount::blockedUserLogins`.
     pub blocked_user_logins: HashSet<String>,
+    /// Moltorino's local "hidden users" (lowercase logins): their messages
+    /// and messages that tag them are never shown.
+    pub hidden_users: HashSet<String>,
 }
 
 impl Default for IgnoreSettings {
@@ -171,6 +174,7 @@ impl Default for IgnoreSettings {
             show_blocked_users_messages: ShowBlockedUsersMessages::Never,
             blocked_user_ids: HashSet::new(),
             blocked_user_logins: HashSet::new(),
+            hidden_users: HashSet::new(),
         }
     }
 }
@@ -186,6 +190,22 @@ pub struct IgnoreParams<'a> {
 }
 
 impl IgnoreSettings {
+    /// Whether `login` is hidden, or `text` tags a hidden user (`@name`).
+    pub fn hides_user(&self, login: &str, text: &str) -> bool {
+        if self.hidden_users.is_empty() {
+            return false;
+        }
+        if self.hidden_users.contains(&login.to_lowercase()) {
+            return true;
+        }
+        text.split_whitespace().any(|word| {
+            word.strip_prefix('@').is_some_and(|name| {
+                let name = name.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+                self.hidden_users.contains(&name.to_lowercase())
+            })
+        })
+    }
+
     /// `isIgnoredMessage`: a blocking phrase matches, or the sender is
     /// blocked on Twitch (unless the setting shows them to mods or the
     /// broadcaster).
@@ -519,5 +539,20 @@ mod tests {
             serde_json::to_value(&p).unwrap(),
             serde_json::json!({"pattern":"x","regex":true,"isBlock":false,"replaceWith":"y","caseSensitive":true})
         );
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_users_hide_messages_and_tags() {
+        let mut s = IgnoreSettings::default();
+        assert!(!s.hides_user("Bob", "hi"));
+        s.hidden_users.insert("bob".into());
+        assert!(s.hides_user("Bob", "hi"));
+        assert!(s.hides_user("alice", "hey @Bob, look"));
+        assert!(!s.hides_user("alice", "hey bobby"));
     }
 }

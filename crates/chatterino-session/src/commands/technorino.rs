@@ -193,6 +193,120 @@ pub fn open_logs(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     String::new()
 }
 
+/// Moltorino's `/hide <user>`: hide a user's messages, and messages tagging
+/// them, on this device only.
+pub fn hide_user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
+    set_hidden(app, ctx, true)
+}
+
+/// Moltorino's `/unhide <user>`.
+pub fn unhide_user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
+    set_hidden(app, ctx, false)
+}
+
+fn set_hidden(app: &mut dyn CommandHost, ctx: &CommandContext, hide: bool) -> String {
+    let name = if hide { "/hide" } else { "/unhide" };
+    if ctx.words.len() < 2 {
+        app.add_system_message(&ctx.channel, &format!("Usage: {name} <user>"));
+        return String::new();
+    }
+    let login = strip_user_name(strip_channel_name(&ctx.words[1])).to_lowercase();
+    let settings = &mut app.session_mut().settings;
+    let mut users: Vec<String> = settings.get_serde(keys::HIDDEN_USERS);
+    let present = users.iter().any(|u| u.eq_ignore_ascii_case(&login));
+    let text = match (hide, present) {
+        (true, true) => format!("{login} is already hidden."),
+        (true, false) => {
+            users.push(login.clone());
+            settings.set_serde(keys::HIDDEN_USERS, &users);
+            format!("Hid {login}. Their messages, and messages tagging them, are hidden.")
+        }
+        (false, false) => format!("{login} is not hidden."),
+        (false, true) => {
+            users.retain(|u| !u.eq_ignore_ascii_case(&login));
+            settings.set_serde(keys::HIDDEN_USERS, &users);
+            format!("{login} is no longer hidden.")
+        }
+    };
+    app.add_system_message(&ctx.channel, &text);
+    String::new()
+}
+
+/// Moltorino's Chatty import as a command: `/importchatty <file>` reads a
+/// Chatty highlight list and adds each rule as a regex message highlight.
+pub fn import_chatty(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
+    use chatterino_core::chatty_import;
+    use chatterino_core::highlights::{Highlight, HighlightSettings, Kind};
+
+    if ctx.words.len() < 2 {
+        app.add_system_message(
+            &ctx.channel,
+            "Usage: /importchatty <path to a Chatty highlight file>",
+        );
+        return String::new();
+    }
+    let path = ctx.words[1..].join(" ");
+    let path = path.trim().trim_matches('"');
+    let text = match std::fs::metadata(path) {
+        Ok(m) if m.len() as usize > chatty_import::MAX_SOURCE_BYTES => {
+            app.add_system_message(
+                &ctx.channel,
+                "That file is too large to import (4 MiB max).",
+            );
+            return String::new();
+        }
+        Ok(_) => match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                app.add_system_message(&ctx.channel, &format!("Could not read {path}: {e}"));
+                return String::new();
+            }
+        },
+        Err(e) => {
+            app.add_system_message(&ctx.channel, &format!("Could not open {path}: {e}"));
+            return String::new();
+        }
+    };
+    let result = chatty_import::import(&text);
+    if !result.regexes.is_empty() {
+        let settings = &mut app.session_mut().settings;
+        let mut current = HighlightSettings::from_values(
+            settings.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
+            settings.get_raw(HighlightSettings::BLACKLIST_PATH),
+        );
+        for regex in &result.regexes {
+            current
+                .highlights
+                .push(Highlight::user_defined(Kind::Message {
+                    pattern: regex.clone(),
+                    regex: Some(true),
+                    case_sensitive: Some(true),
+                }));
+        }
+        settings.set_raw(
+            HighlightSettings::HIGHLIGHTS_PATH,
+            current.highlights_value(),
+        );
+    }
+    let mut summary = format!(
+        "Imported {} Chatty highlight(s) ({} exact, {} adjusted); skipped {} duplicate(s), {} unsupported, {} invalid.",
+        result.regexes.len(),
+        result.exact,
+        result.adjusted,
+        result.duplicates,
+        result.unsupported,
+        result.invalid
+    );
+    for issue in result.issues.iter().take(5) {
+        summary.push_str(&format!("\nLine {}: {}", issue.line, issue.reason));
+    }
+    if result.issues.len() > 5 {
+        summary.push_str(&format!("\n...and {} more.", result.issues.len() - 5));
+    }
+    app.add_system_message(&ctx.channel, &summary);
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

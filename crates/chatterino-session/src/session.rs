@@ -398,6 +398,11 @@ impl Session {
             )),
             blocked_user_ids: old.blocked_user_ids.clone(),
             blocked_user_logins: old.blocked_user_logins.clone(),
+            hidden_users: s
+                .get_serde::<Vec<String>>(keys::HIDDEN_USERS)
+                .into_iter()
+                .map(|u| u.to_lowercase())
+                .collect(),
         });
         // IrcMessageHandler: `streamerModeSuppressInlineWhispers`.
         self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS)
