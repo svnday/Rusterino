@@ -282,6 +282,13 @@ impl Theme {
         Some(Theme::parse(key, &root, None))
     }
 
+    /// A theme from JSON text, such as one compiled in. `None` when it
+    /// doesn't parse.
+    pub fn from_json_str(key: &str, json: &str) -> Option<Theme> {
+        let root: Value = serde_json::from_str(json).ok()?;
+        Some(Theme::parse(key, &root, None))
+    }
+
     /// `Theme::update`: the theme `key` from `available`; an unknown or
     /// unreadable theme falls back to Dark.
     pub fn load(key: &str, available: &[ThemeDescriptor]) -> Theme {

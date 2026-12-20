@@ -18,6 +18,7 @@ mod hotkeys;
 mod input_extras;
 mod input_live;
 mod login;
+mod looks;
 mod manage;
 mod menu;
 mod message_look;
@@ -207,6 +208,8 @@ impl SplitView {
 pub struct ChatWindow {
     session: Session,
     theme: Theme,
+    /// The GPUI look (Settings > GPUI > Look).
+    look: looks::Look,
     style: Style,
     /// `style` with the moderation buttons, for splits in moderation
     /// mode; `None` without any moderation action.
@@ -372,6 +375,7 @@ impl ChatWindow {
         let mut window = Self {
             session,
             theme,
+            look: looks::Look::default(),
             style,
             moderation_style: None,
             splits: HashMap::new(),
@@ -494,7 +498,11 @@ impl ChatWindow {
             Some(os_light),
         )
         .to_owned();
-        self.theme = Theme::load(&key, &themes);
+        self.look = looks::Look::from_setting(&s.get(&keys::GPUI_LOOK));
+        self.theme = self
+            .look
+            .palette()
+            .unwrap_or_else(|| Theme::load(&key, &themes));
         chatterino_core::color::set_light_theme(self.theme.is_light);
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
@@ -906,7 +914,16 @@ impl ChatWindow {
 
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
         let splits = &self.theme.splits;
-        let header = self.split_header(split, cx);
+        let radius = self.look.split_radius();
+        let input_radius = self.look.input_radius();
+        let mut header = self.split_header(split, cx);
+        if input_radius.is_some() {
+            // Modern looks: one line under the header, not a box.
+            header = header.border_0().border_b_1();
+        }
+        if radius > 0.0 {
+            header = header.rounded_t(px(radius));
+        }
         let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
             (Some(_), Some(_)) => match self.chats.get(&split.id) {
                 // Drawn again only when something changed in the chat.
@@ -963,10 +980,29 @@ impl ChatWindow {
                     }))
             });
         // Kept in the tree, so it keeps the keyboard focus.
-        let input = if self.input_hidden(split, cx) {
+        let hidden = self.input_hidden(split, cx);
+        let input = if hidden {
             input.min_h_0().h_0().py_0().border_t_0()
         } else {
             input
+        };
+        // Modern looks: a rounded field floating over the chat's color.
+        let input = match input_radius {
+            Some(r) if !hidden => div()
+                .w_full()
+                .flex_none()
+                .px(px(8.0))
+                .pt(px(2.0))
+                .pb(px(8.0))
+                .child(
+                    input
+                        .border_t_0()
+                        .rounded(px(r))
+                        .border_1()
+                        .border_color(theme_color(splits.header.border))
+                        .px(px(12.0)),
+                ),
+            _ => input,
         };
         let reply_bar = self.reply_bar(split.id, cx);
         // The emote picker lies over the bottom of the chat, above the
@@ -995,6 +1031,12 @@ impl ChatWindow {
             .flex_col()
             .overflow_hidden()
             .bg(theme_color(self.theme.messages.backgrounds.regular))
+            .when(radius > 0.0, |card| {
+                card.rounded(px(radius))
+                    .border_1()
+                    .border_color(theme_color(splits.header.border))
+                    .shadow(polish::card_shadow())
+            })
             .on_drop(cx.listener({
                 let id = split.id;
                 move |this, paths: &gpui::ExternalPaths, _, cx| this.files_dropped(id, paths, cx)
@@ -1052,14 +1094,23 @@ impl ChatWindow {
         let size = window.viewport_size();
         let notebook = self.notebook_layout(size.width.as_f32(), size.height.as_f32(), window, cx);
         let page = notebook.page();
-        let area = Rect::new(0.0, 0.0, page.w, page.h);
+        // Card looks leave a margin around the splits as well as between
+        // them.
+        let gap = self.look.split_gap();
+        let margin = if gap > 1.0 { gap } else { 0.0 };
+        let area = Rect::new(
+            margin,
+            0.0,
+            (page.w - 2.0 * margin).max(0.0),
+            (page.h - margin).max(0.0),
+        );
         let selected = self.selected_tab();
         let dragging = self.dragging_split();
         let placement = self
             .window_mut()
             .tabs
             .get_mut(selected)
-            .map(|tab| tab.splits.layout_with_spacing(area, 1.0, dragging))
+            .map(|tab| tab.splits.layout_with_spacing(area, gap, dragging))
             .unwrap_or_default();
         let mut body = div().relative().size_full();
         if let Some(tab) = self.window().tabs.get(selected) {
