@@ -399,7 +399,7 @@ impl ChatWindow {
     pub(crate) fn main_window_options(&self, cx: &App) -> WindowOptions {
         let layout = &self.session.layout;
         let top_most = self.session.settings.get(&keys::WINDOW_TOP_MOST);
-        match layout.main_index() {
+        let mut options = match layout.main_index() {
             Some(main) => window_options(
                 &layout.windows[main],
                 MAIN_SIZE,
@@ -414,7 +414,9 @@ impl ChatWindow {
                 top_most,
                 cx,
             ),
-        }
+        };
+        options.window_background = super::polish::backdrop(self.mica());
+        options
     }
 }
 

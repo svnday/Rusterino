@@ -265,7 +265,7 @@ impl ChatWindow {
         at: Point<Pixels>,
         width: f32,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> gpui::AnyElement {
         let splits = &self.theme.splits;
         let hover = theme_color(splits.input.background);
         let text = theme_color(splits.header.text);
@@ -389,7 +389,7 @@ impl ChatWindow {
             };
             panel = panel.child(line);
         }
-        panel
+        self.floating(panel, ("menu-panel", parent.map_or(0, |p| p + 1)))
     }
 }
 

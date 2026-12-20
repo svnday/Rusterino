@@ -1,0 +1,86 @@
+//! The GPUI-only polish: a Windows Mica backdrop behind the chrome,
+//! soft shadows under popups and menus, and a short fade when they
+//! open. `Reduce motion` turns the fades off.
+
+use std::time::Duration;
+
+use chatterino_settings::keys;
+use gpui::{
+    Animation, AnimationExt, BoxShadow, Div, IntoElement as _, Rgba, Styled,
+    WindowBackgroundAppearance, hsla, point, px,
+};
+
+use super::ChatWindow;
+
+/// Corner radius of popups, menus and dialogs.
+pub(super) const POPUP_RADIUS: f32 = 8.0;
+/// How long a popup fades in.
+const FADE: Duration = Duration::from_millis(110);
+/// How opaque the chrome stays over the Mica backdrop.
+const CHROME_ALPHA: f32 = 0.82;
+
+/// A soft, blurred drop shadow for floating panels.
+pub(super) fn popup_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.18),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(4.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.32),
+            offset: point(px(0.0), px(10.0)),
+            blur_radius: px(28.0),
+            spread_radius: px(-2.0),
+            inset: false,
+        },
+    ]
+}
+
+/// The backdrop a new main window asks for.
+pub(super) fn backdrop(enabled: bool) -> WindowBackgroundAppearance {
+    if enabled && cfg!(windows) {
+        WindowBackgroundAppearance::MicaBackdrop
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
+}
+
+impl ChatWindow {
+    /// Whether the main window has the Mica backdrop (takes effect on
+    /// the next start; the chrome follows at once).
+    pub(super) fn mica(&self) -> bool {
+        cfg!(windows) && self.session.settings.get(&keys::WINDOW_MICA)
+    }
+
+    /// A chrome color: see-through enough for Mica to show.
+    pub(super) fn chrome(&self, color: Rgba) -> Rgba {
+        if self.mica() {
+            Rgba {
+                a: color.a * CHROME_ALPHA,
+                ..color
+            }
+        } else {
+            color
+        }
+    }
+
+    /// Rounded corners, a soft shadow and a short fade-in: what a
+    /// floating panel gets. `id` must differ per kind of panel so each
+    /// one fades when it opens.
+    pub(super) fn floating(&self, panel: Div, id: impl Into<gpui::ElementId>) -> gpui::AnyElement {
+        let panel = panel.rounded(px(POPUP_RADIUS)).shadow(popup_shadow());
+        if self.session.settings.get(&keys::REDUCE_MOTION) {
+            return panel.into_any_element();
+        }
+        panel
+            .with_animation(
+                id,
+                Animation::new(FADE).with_easing(gpui::ease_out_quint()),
+                |panel, t| panel.opacity(t),
+            )
+            .into_any_element()
+    }
+}

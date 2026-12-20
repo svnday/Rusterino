@@ -101,7 +101,7 @@ impl ChatWindow {
                 .h(px(HEIGHT))
                 .w_full()
                 .flex()
-                .bg(background)
+                .bg(self.chrome(background))
                 .child(
                     div()
                         .id("title-bar-drag")

@@ -1075,6 +1075,15 @@ pub fn layout() -> Vec<Item> {
         )
         .tooltip("GPUI is an experimental second renderer. Not everything is ported to it yet; egui has the rest. Choosing it restarts Rusterino. Use \"Switch to egui\" in the GPUI window to come back."),
     );
+    #[cfg(windows)]
+    l.add(
+        Widget::checkbox("GPUI: Mica backdrop (requires restart)", &keys::WINDOW_MICA)
+            .tooltip("Windows 11 only. The tab bar and title bar show a blurred copy of your wallpaper. Only the GPUI renderer uses this."),
+    );
+    l.add(
+        Widget::checkbox("GPUI: Reduce motion", &keys::REDUCE_MOTION)
+            .tooltip("Menus and dialogs appear at once instead of fading in. Only the GPUI renderer uses this."),
+    );
     l.subtitle("Chat title");
     l.description("In live channels show:");
     l.add(
