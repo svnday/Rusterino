@@ -163,7 +163,7 @@ impl ChatWindow {
                 .bg(rgba(0x0000_0080))
                 .occlude()
                 .on_any_mouse_down(cx.listener(|this, _, _, cx| this.answer(None, cx)))
-                .child(panel),
+                .child(self.floating(panel, "confirm-panel")),
         )
     }
 }

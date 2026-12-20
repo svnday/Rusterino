@@ -25,6 +25,7 @@ mod overlay;
 mod pause;
 mod perf;
 mod pinned;
+mod polish;
 mod polls;
 mod popups;
 mod quick_switcher;

@@ -68,6 +68,11 @@ settings! {
     UI_SCALE: f32 = "/appearance/uiScale2", 1.0;
     /// C++ `windowTopMost`.
     WINDOW_TOP_MOST: bool = "/appearance/windowAlwaysOnTop", false;
+    /// Rusterino (GPUI only): the Windows 11 Mica backdrop behind the
+    /// window chrome. Read when the window opens.
+    WINDOW_MICA: bool = "/appearance/windowMica", true;
+    /// Rusterino (GPUI only): no fade-ins or other motion.
+    REDUCE_MOTION: bool = "/appearance/reduceMotion", false;
     /// C++ `showTimestamps`.
     SHOW_TIMESTAMPS: bool = "/appearance/messages/showTimestamps", true;
     /// C++ `showHeaderTimestamps`.
