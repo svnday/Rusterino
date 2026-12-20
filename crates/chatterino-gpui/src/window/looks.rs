@@ -158,6 +158,23 @@ impl Look {
     }
 }
 
+/// Prism's colors over its palette, per customization part.
+const PRISM_COLORS: [(&str, &str); 13] = [
+    ("accent", "#ff0303"),
+    ("alternate", "#212121"),
+    ("border", "#fcfaff"),
+    ("chat", "#232323"),
+    ("header", "#343434"),
+    ("header_text", "#747474"),
+    ("input", "#353737"),
+    ("link", "#0b0c75"),
+    ("scrollbar", "#3e4658"),
+    ("selected_tab", "#393939"),
+    ("system", "#ffe500"),
+    ("text", "#f0f3f9"),
+    ("window", "#292a2c"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,20 +193,3 @@ mod tests {
         assert_eq!(Look::from_setting("nonsense"), Look::Classic);
     }
 }
-
-/// Prism's colors over its palette, per customization part.
-const PRISM_COLORS: [(&str, &str); 13] = [
-    ("accent", "#ff0303"),
-    ("alternate", "#212121"),
-    ("border", "#fcfaff"),
-    ("chat", "#232323"),
-    ("header", "#343434"),
-    ("header_text", "#747474"),
-    ("input", "#353737"),
-    ("link", "#0b0c75"),
-    ("scrollbar", "#3e4658"),
-    ("selected_tab", "#393939"),
-    ("system", "#ffe500"),
-    ("text", "#f0f3f9"),
-    ("window", "#292a2c"),
-];
