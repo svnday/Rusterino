@@ -430,9 +430,8 @@ impl SettingsWindow {
 
     fn tab_list(&self, visible: &[bool], cx: &mut Context<Self>) -> impl IntoElement {
         let mut list = div()
-            .w(px(170.0))
-            .flex_none()
-            .h_full()
+            .w_full()
+            .min_h_full()
             .flex()
             .flex_col()
             .pt(px(20.0))
@@ -472,7 +471,14 @@ impl SettingsWindow {
                     .child(entry.name),
             );
         }
-        list.child(div().h(px(20.0)).flex_none())
+        // Scrolls on its own when the window is too short for every page.
+        div()
+            .id("settings-tab-list")
+            .w(px(170.0))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .child(list.child(div().h(px(20.0)).flex_none()))
     }
 
     fn page(

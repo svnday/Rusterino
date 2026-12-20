@@ -1,6 +1,7 @@
 //! The GPUI page: settings only the GPUI renderer uses. (Rusterino's own;
 //! the C++ has no such page.)
 
+use chatterino_settings::enums::Renderer;
 use chatterino_settings::keys;
 
 use super::view::{Item, Layout, Widget};
@@ -42,8 +43,21 @@ fn layout_with(saved: &[String]) -> Vec<Item> {
     let mut l = Layout::default();
 
     l.title("GPUI");
+    l.description("Renderer picks which UI draws Rusterino. Keep it on egui: GPUI is unfinished and misses some features.");
+    l.add(
+        Widget::enum_dropdown(
+            "Renderer",
+            &keys::RENDERER,
+            Renderer::ALL,
+            |r| match r {
+                Renderer::Egui => "egui",
+                Renderer::Gpui => "GPUI (experimental, incomplete)",
+            },
+        )
+        .tooltip("GPUI is an experimental second renderer. Not everything is ported to it yet; egui has the rest. Changing it restarts Rusterino."),
+    );
     l.description(
-        "These only change the GPUI renderer. They have no effect while egui is selected.",
+        "The options below only change the GPUI renderer. They have no effect while egui is selected.",
     );
     l.add(
         Widget::string_dropdown(
