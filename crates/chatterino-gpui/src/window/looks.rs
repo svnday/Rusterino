@@ -6,7 +6,6 @@
 
 use chatterino_core::notebook_layout::TabLocation;
 use chatterino_core::theme::Theme;
-use gpui::{BoxShadow, Rgba, hsla, point, px};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Look {
@@ -110,23 +109,11 @@ impl Look {
         (self == Look::Studio).then_some(TabLocation::Left)
     }
 
-    /// Space around and between splits, in pixels.
+    /// Space around and between splits, in pixels: every look fills the
+    /// window edge to edge like Classic (Julian: no "window inside a
+    /// window" cards).
     pub(super) fn split_gap(self) -> f32 {
-        match self {
-            Look::Obsidian | Look::Porcelain | Look::Neon => 8.0,
-            Look::Glass => 10.0,
-            _ => 1.0,
-        }
-    }
-
-    /// Corner radius of each split; 0 for square splits.
-    pub(super) fn split_radius(self) -> f32 {
-        match self {
-            Look::Obsidian | Look::Porcelain => 12.0,
-            Look::Neon => 10.0,
-            Look::Glass => 18.0,
-            _ => 0.0,
-        }
+        1.0
     }
 
     /// Corner radius of the message input's field; `None` keeps the
@@ -140,39 +127,6 @@ impl Look {
             Look::Ember | Look::Studio | Look::Porcelain | Look::Neon => Some(10.0),
             Look::Obsidian => Some(20.0),
             Look::Glass => Some(22.0),
-        }
-    }
-
-    /// The shadow under a split card.
-    pub(super) fn card_shadow(self, accent: Rgba) -> Vec<BoxShadow> {
-        let soft = |alpha: f32| BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, alpha),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(18.0),
-            spread_radius: px(-4.0),
-            inset: false,
-        };
-        match self {
-            // A colored glow all around.
-            Look::Neon => vec![BoxShadow {
-                color: Rgba { a: 0.35, ..accent }.into(),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(16.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }],
-            // A bright inner top edge, like light on glass. No drop
-            // shadow: it would show through the see-through card and
-            // darken it.
-            Look::Glass => vec![BoxShadow {
-                color: hsla(0.0, 0.0, 1.0, 0.12),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(0.0),
-                inset: true,
-            }],
-            Look::Porcelain => vec![soft(0.10)],
-            _ => vec![soft(0.35)],
         }
     }
 
