@@ -332,6 +332,111 @@ pub fn delete_saved(settings: &mut Settings, name: &str) {
     }
 }
 
+/// What starts a theme share code.
+pub const SHARE_PREFIX: &str = "RUSTERINO-THEME-1:";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Shared {
+    name: String,
+    #[serde(flatten)]
+    look: SavedLook,
+}
+
+/// A text code for the theme in use (look, colors, font), for others to
+/// import: [`SHARE_PREFIX`] then base64url JSON. Named after the picked
+/// saved theme, else "Shared theme".
+pub fn share_code(settings: &Settings) -> String {
+    let name = active_saved(settings).map_or_else(|| "Shared theme".to_owned(), |(n, _)| n);
+    let shared = Shared {
+        name,
+        look: SavedLook {
+            look: base_look(settings),
+            colors: load(settings)
+                .into_iter()
+                .map(|(id, c)| (id, to_hex(c)))
+                .collect(),
+            font: Some(font(settings)),
+        },
+    };
+    let json = serde_json::to_string(&shared).unwrap_or_default();
+    format!("{SHARE_PREFIX}{}", base64url::encode(json.as_bytes()))
+}
+
+/// Adds the theme in a share code as a saved theme and picks it. Returns
+/// its name (a number is added when a different theme has the name).
+pub fn import_code(settings: &mut Settings, code: &str) -> Result<String, &'static str> {
+    let body = code
+        .trim()
+        .strip_prefix(SHARE_PREFIX)
+        .ok_or("That isn't a Rusterino theme code.")?;
+    let bytes = base64url::decode(body.trim()).ok_or("The theme code is damaged.")?;
+    let shared: Shared =
+        serde_json::from_slice(&bytes).map_err(|_| "The theme code is damaged.")?;
+    let mut look = shared.look;
+    if !crate::settings_pages::gpui::LOOKS
+        .iter()
+        .any(|(id, _)| *id == look.look)
+    {
+        look.look = "classic".to_owned();
+    }
+    look.colors
+        .retain(|id, hex| PARTS.iter().any(|p| p.id == id) && parse_color(hex).is_some());
+    let base: String = shared.name.trim().chars().take(40).collect();
+    let base = if base.is_empty() {
+        "Shared theme".to_owned()
+    } else {
+        base
+    };
+    let mut looks = saved_looks(settings);
+    let mut name = base.clone();
+    let mut n = 2;
+    while looks.get(&name).is_some_and(|existing| *existing != look) {
+        name = format!("{base} ({n})");
+        n += 1;
+    }
+    looks.insert(name.clone(), look);
+    store_saved(settings, &looks);
+    settings.set(&keys::GPUI_LOOK, format!("{SAVED_PREFIX}{name}"));
+    Ok(name)
+}
+
+/// Unpadded URL-safe base64, for share codes.
+mod base64url {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    pub fn encode(data: &[u8]) -> String {
+        let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+        for chunk in data.chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..=chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            }
+        }
+        out
+    }
+
+    pub fn decode(text: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(text.len() * 3 / 4);
+        let (mut acc, mut bits) = (0u32, 0u32);
+        for c in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
+            let v = ALPHABET.iter().position(|&a| a == c)? as u32;
+            acc = (acc << 6) | v;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+                acc &= (1 << bits) - 1;
+            }
+        }
+        Some(out)
+    }
+}
+
 /// Lays the custom colors over `theme`.
 pub fn apply(theme: &mut Theme, custom: &BTreeMap<String, Rgba>) {
     for part in PARTS {
@@ -420,6 +525,31 @@ mod tests {
         assert_eq!(s.get(&keys::GPUI_LOOK), "ember");
         assert_eq!(load(&s)["accent"], [1, 2, 3, 255]);
         assert!(saved_looks(&s).is_empty());
+    }
+
+    #[test]
+    fn share_codes_round_trip() {
+        let mut a = Settings::in_memory();
+        a.set(&keys::GPUI_LOOK, "neon".to_owned());
+        set(&mut a, "accent", Some([1, 2, 3, 255]));
+        assert!(save_as(&mut a, "Mine"));
+        let code = share_code(&a);
+        assert!(code.starts_with(SHARE_PREFIX));
+
+        let mut b = Settings::in_memory();
+        assert_eq!(import_code(&mut b, &code), Ok("Mine".to_owned()));
+        assert_eq!(base_look(&b), "neon");
+        assert_eq!(load(&b)["accent"], [1, 2, 3, 255]);
+        // The same theme again is not duplicated; a different one is renamed.
+        assert_eq!(import_code(&mut b, &code), Ok("Mine".to_owned()));
+        set(&mut b, "accent", Some([7, 7, 7, 255]));
+        assert_eq!(import_code(&mut b, &code), Ok("Mine (2)".to_owned()));
+        assert!(import_code(&mut b, "hello").is_err());
+        assert!(import_code(&mut b, &format!("{SHARE_PREFIX}!!")).is_err());
+        for len in 0..8 {
+            let data: Vec<u8> = (0..len).map(|i| i * 37 + 5).collect();
+            assert_eq!(base64url::decode(&base64url::encode(&data)), Some(data));
+        }
     }
 
     #[test]
