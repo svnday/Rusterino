@@ -19,7 +19,7 @@ use gpui::{
 use super::SettingsWindow;
 use super::preview::Sample;
 use super::widgets::{color, *};
-use crate::input::{ChatInput, InputColors, Submit};
+use crate::input::{ChatInput, InputColors, InputEvent, Submit};
 use crate::message::theme_color;
 use crate::window::ChatWindow;
 use crate::window::looks::Look;
@@ -150,6 +150,23 @@ impl SettingsWindow {
         }
     }
 
+    /// Sets the picked part to a typed hex code, if it is one.
+    fn apply_hex(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(c) = model::parse_hex(text) else {
+            return;
+        };
+        let part = self.colors.selected;
+        // Also what the field shows when another part is picked.
+        let unchanged = self
+            .colors_current(cx)
+            .is_some_and(|current| current.shown[part] == c);
+        if unchanged {
+            return;
+        }
+        self.colors.hsv = None;
+        self.set_part_color(part, Some(c), cx);
+    }
+
     fn ensure_hex_field(&mut self, cx: &mut Context<Self>) -> Entity<ChatInput> {
         if let Some(field) = &self.colors.hex {
             return field.clone();
@@ -160,14 +177,23 @@ impl SettingsWindow {
             cursor: color(TEXT),
         };
         let field = cx.new(|cx| ChatInput::new(colors, cx));
-        let events = vec![cx.subscribe(&field, |this, field, Submit(text), cx| {
-            field.update(cx, |f, cx| f.set_text_and_cursor(text, usize::MAX, cx));
-            if let Some(c) = model::parse_hex(text) {
-                let part = this.colors.selected;
-                this.colors.hsv = None;
-                this.set_part_color(part, Some(c), cx);
-            }
-        })];
+        let events = vec![
+            cx.subscribe(&field, |this, field, Submit(text), cx| {
+                field.update(cx, |f, cx| f.set_text_and_cursor(text, usize::MAX, cx));
+                this.apply_hex(text, cx);
+            }),
+            // A full code applies as it is typed or pasted, no Enter needed.
+            cx.subscribe(&field, |this, field, event: &InputEvent, cx| {
+                if *event != InputEvent::Edited {
+                    return;
+                }
+                let text = field.read(cx).text().to_owned();
+                let digits = text.trim().trim_start_matches('#').len();
+                if digits == 6 || digits == 8 {
+                    this.apply_hex(&text, cx);
+                }
+            }),
+        ];
         self.colors.hex = Some(field.clone());
         self.colors._events = events;
         field
@@ -434,7 +460,9 @@ impl SettingsWindow {
                                         .child(field),
                                 )
                                 .child(
-                                    div().text_color(color(DESCRIPTION)).child("Enter to apply"),
+                                    div()
+                                        .text_color(color(DESCRIPTION))
+                                        .child("#RRGGBB, applies as you type"),
                                 ),
                         )
                         .child(
