@@ -989,8 +989,8 @@ pub(super) fn split_channels(split: &Split) -> Vec<String> {
 fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
     let selected = members.iter().find(|&&i| tabs[i].selected);
     let title = match selected {
-        Some(&i) => format!("{name}: {}", tabs[i].title),
-        None => name.to_owned(),
+        Some(&i) => format!("{name}: {} ▾", tabs[i].title),
+        None => format!("{name} ({}) ▾", members.len()),
     };
     TabInfo {
         uid: group_uid_of(name),
@@ -1013,11 +1013,11 @@ fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
     }
 }
 
-/// The header of a group shown open in the strip: a click closes it.
+/// The header of a group shown open in the strip: a click collapses it again.
 fn header_info(name: &str) -> TabInfo {
     TabInfo {
         uid: group_uid_of(name),
-        title: format!("{name} ▾"),
+        title: format!("{name} ◂"),
         selected: false,
         highlight: HighlightState::None,
         live: LiveStatus::default(),
