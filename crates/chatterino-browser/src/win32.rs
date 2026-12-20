@@ -16,9 +16,9 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_HWNDNEXT, GW_HWNDPREV, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, InternalGetWindowText, IsIconic,
-    IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
+    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, InternalGetWindowText,
+    IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
 };
 
 use crate::attach::Rect;
@@ -144,6 +144,28 @@ pub fn make_not_topmost(window: isize) {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        );
+    }
+}
+
+/// Puts `window` in (or takes it out of) the always-on-top band. GPUI
+/// ignores `WindowKind::Floating` on Windows, so the "Always on top"
+/// setting is applied with this.
+pub fn set_topmost(window: isize, topmost: bool) {
+    // SAFETY: plain values; fails harmlessly for a closed window.
+    unsafe {
+        SetWindowPos(
+            hwnd(window),
+            if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
 }

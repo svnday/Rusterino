@@ -219,6 +219,8 @@ pub struct ChatWindow {
     held_look: Option<chatterino_settings::Settings>,
     /// Each OS window's Prism backdrop as last set.
     backdrops: HashMap<u64, polish::Prism>,
+    /// The "Always on top" state last applied to each window.
+    top_most: HashMap<u64, bool>,
     style: Style,
     /// `style` with the moderation buttons, for splits in moderation
     /// mode; `None` without any moderation action.
@@ -388,6 +390,7 @@ impl ChatWindow {
             base_theme: Theme::default(),
             held_look: None,
             backdrops: HashMap::new(),
+            top_most: HashMap::new(),
             style,
             moderation_style: None,
             splits: HashMap::new(),
@@ -1116,6 +1119,11 @@ impl ChatWindow {
                 polish::set_prism(window, prism, self.mica());
             }
             _ => {}
+        }
+        // "Always on top" follows the setting for open windows too.
+        let top_most = self.session.settings.get(&keys::WINDOW_TOP_MOST);
+        if self.top_most.insert(uid, top_most).unwrap_or(false) != top_most {
+            polish::set_top_most(window, top_most);
         }
         // Alerts flash the main window.
         if self.window().main {
