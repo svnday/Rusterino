@@ -1084,6 +1084,10 @@ pub fn layout() -> Vec<Item> {
         Widget::checkbox("GPUI: Reduce motion", &keys::REDUCE_MOTION)
             .tooltip("Menus and dialogs appear at once instead of fading in. Only the GPUI renderer uses this."),
     );
+    l.add(
+        Widget::checkbox("GPUI: Smooth wheel scrolling", &keys::SMOOTH_WHEEL)
+            .tooltip("The mouse wheel glides to where it points, at your monitor's refresh rate. New messages are not animated by this. Only the GPUI renderer uses this."),
+    );
     l.subtitle("Chat title");
     l.description("In live channels show:");
     l.add(

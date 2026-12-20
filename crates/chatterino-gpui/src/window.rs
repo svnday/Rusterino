@@ -48,6 +48,7 @@ mod typing;
 mod updates;
 mod uploads;
 mod user_card;
+mod wheel;
 mod zoom;
 
 use std::collections::HashMap;
@@ -98,6 +99,8 @@ struct SplitView {
     /// slide last looked.
     appended: usize,
     slide: smooth::Slide,
+    /// Wheel scrolling that eases toward where the wheel pointed.
+    wheel: wheel::Wheel,
 }
 
 struct Seen {
@@ -126,6 +129,7 @@ impl SplitView {
             collapse: Default::default(),
             appended: 0,
             slide: Default::default(),
+            wheel: Default::default(),
         }
     }
 
@@ -977,7 +981,7 @@ impl ChatWindow {
             .child(chat)
             .children(self.slide_watch(split.id))
             .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
-            .children(self.wheel_multiplier(split.id))
+            .children(self.wheel_scroll(split.id))
             .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
             .children(self.completion_popup(split.id, rect.w - 8.0, cx));
