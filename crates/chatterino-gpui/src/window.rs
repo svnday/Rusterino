@@ -932,15 +932,11 @@ impl ChatWindow {
 
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
         let splits = &self.theme.splits;
-        let radius = self.look.split_radius();
         let input_radius = self.look.input_radius();
         let mut header = self.split_header(split, cx);
         if input_radius.is_some() {
             // Modern looks: one line under the header, not a box.
             header = header.border_0().border_b_1();
-        }
-        if radius > 0.0 {
-            header = header.rounded_t(px(radius));
         }
         let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
             (Some(_), Some(_)) => match self.chats.get(&split.id) {
@@ -1049,12 +1045,6 @@ impl ChatWindow {
             .flex_col()
             .overflow_hidden()
             .bg(self.card_fill(theme_color(self.theme.messages.backgrounds.regular)))
-            .when(radius > 0.0, |card| {
-                card.rounded(px(radius))
-                    .border_1()
-                    .border_color(self.glass_rim(theme_color(splits.header.border)))
-                    .shadow(self.look.card_shadow(theme_color(self.theme.accent)))
-            })
             .on_drop(cx.listener({
                 let id = split.id;
                 move |this, paths: &gpui::ExternalPaths, _, cx| this.files_dropped(id, paths, cx)

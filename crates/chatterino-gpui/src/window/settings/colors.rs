@@ -274,6 +274,31 @@ impl SettingsWindow {
                 }
             }));
 
+        // One click for black, white and the grays between: hard to hit
+        // exactly on the wheel, whose center is the only gray.
+        let mut grays = div().flex().gap(px(4.0));
+        for (n, level) in GRAYS.iter().enumerate() {
+            let c = [*level, *level, *level, 255];
+            grays = grays.child(
+                div()
+                    .id(("color-gray", n))
+                    .size(px(22.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(if shown == c {
+                        gpui::white().into()
+                    } else {
+                        color(BORDER)
+                    })
+                    .bg(gpui::rgb(u32::from(*level) * 0x010101))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.colors.hsv = None;
+                        this.set_part_color(selected, Some(c), cx);
+                    })),
+            );
+        }
+
         let part = &PARTS[selected];
         let editor = div()
             .flex_1()
@@ -298,6 +323,8 @@ impl SettingsWindow {
             .child(wheel)
             .child(div().text_color(color(DESCRIPTION)).child("Brightness"))
             .child(slider)
+            .child(div().text_color(color(DESCRIPTION)).child("Grays"))
+            .child(grays)
             .child(
                 div()
                     .flex()
@@ -367,7 +394,7 @@ impl SettingsWindow {
             .child(
                 div()
                     .flex_none()
-                    .h(px(440.0))
+                    .h(px(490.0))
                     .flex()
                     .gap(px(20.0))
                     .child(list)
@@ -376,6 +403,11 @@ impl SettingsWindow {
             .into_any_element()
     }
 }
+
+/// The gray swatches under the brightness bar, black to white.
+const GRAYS: [u8; 12] = [
+    0x00, 0x0d, 0x1a, 0x26, 0x33, 0x4d, 0x66, 0x80, 0x99, 0xb3, 0xd9, 0xff,
+];
 
 /// Paints the hue (angle) and saturation (distance) disc at brightness `v`.
 fn paint_wheel(bounds: Bounds<Pixels>, v: f32, window: &mut gpui::Window) {
@@ -386,7 +418,8 @@ fn paint_wheel(bounds: Bounds<Pixels>, v: f32, window: &mut gpui::Window) {
             let cx = (ix as f32 + 0.5) * CELL - r;
             let cy = (iy as f32 + 0.5) * CELL - r;
             let d = (cx * cx + cy * cy).sqrt();
-            if d > r {
+            // Cells reaching past the edge too: the mask below trims them.
+            if d > r + CELL {
                 continue;
             }
             let h = cy.atan2(cx).to_degrees();
@@ -398,4 +431,16 @@ fn paint_wheel(bounds: Bounds<Pixels>, v: f32, window: &mut gpui::Window) {
             ));
         }
     }
+    // A smooth edge: an anti-aliased ring in the page color over the
+    // stair-stepped cells, its inner edge exactly on the circle.
+    let pad = CELL * 2.0;
+    let ring = Bounds::new(
+        bounds.origin - point(px(pad), px(pad)),
+        size(px(2.0 * (r + pad)), px(2.0 * (r + pad))),
+    );
+    window.paint_quad(
+        gpui::outline(ring, color(PAGE_BG), gpui::BorderStyle::Solid)
+            .border_widths(px(pad))
+            .corner_radii(px(r + pad)),
+    );
 }
