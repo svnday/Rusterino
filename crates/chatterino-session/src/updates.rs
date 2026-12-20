@@ -546,11 +546,35 @@ try {
         Start-Process -FilePath $File -ArgumentList '/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NOCANCEL', '/NORESTART' -Wait -ErrorAction Stop
     }
     else {
-        Expand-Archive -LiteralPath $File -DestinationPath $AppDir -Force -ErrorAction Stop
+        # Unpack by hand: Expand-Archive chokes on the backslash entry
+        # names Compress-Archive writes and gives up on one locked file.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($File)
+        try {
+            $root = [System.IO.Path]::GetFullPath($AppDir).TrimEnd('\') + '\'
+            foreach ($entry in $zip.Entries) {
+                $rel = $entry.FullName.Replace('/', '\')
+                if ($rel.EndsWith('\') -or $rel -eq '') { continue }
+                $dest = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($root, $rel))
+                if (-not $dest.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                New-Item -ItemType Directory -Force -Path ([System.IO.Path]::GetDirectoryName($dest)) | Out-Null
+                for ($try = 0; $true; $try++) {
+                    try {
+                        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+                        break
+                    }
+                    catch {
+                        if ($try -ge 20) { throw "could not write ${dest}: $_" }
+                        Start-Sleep -Milliseconds 500
+                    }
+                }
+            }
+        }
+        finally { $zip.Dispose() }
     }
 }
 catch {
-    "$(Get-Date -Format o) $_" | Out-File -FilePath $Log -Append
+    "$(Get-Date -Format o) $Kind update failed: $_" | Out-File -FilePath $Log -Append
 }
 Start-Process -FilePath $Exe
 "#;
