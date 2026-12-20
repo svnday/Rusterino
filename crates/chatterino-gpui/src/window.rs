@@ -4,6 +4,7 @@ mod alerts;
 mod browser_dock;
 mod channel_picker;
 mod chat;
+mod chat_list;
 mod chatter_list;
 mod collapse;
 mod confirm;
@@ -207,6 +208,9 @@ pub struct ChatWindow {
     /// mode; `None` without any moderation action.
     moderation_style: Option<Style>,
     splits: HashMap<SplitId, SplitView>,
+    /// Each split's chat list as a view of its own, drawn again only
+    /// when it changes.
+    chats: HashMap<SplitId, gpui::Entity<chat_list::ChatList>>,
     /// The settings generation (and streamer mode) last applied.
     applied: Option<u64>,
     /// The login dialog was opened for a token that stopped working.
@@ -329,10 +333,15 @@ impl ChatWindow {
             })
         }));
         // Animated images ask for the redraw of their next frame.
-        let this = cx.weak_entity();
-        crate::animation::init(std::rc::Rc::new(move |cx: &mut gpui::App| {
-            let _ = this.update(cx, |_, cx| cx.notify());
-        }));
+        crate::animation::init(std::rc::Rc::new(
+            move |cx: &mut gpui::App, views: &[u64]| {
+                // Only the views that drew the frame; the others keep what
+                // they drew.
+                for view in views {
+                    cx.notify(gpui::EntityId::from(*view));
+                }
+            },
+        ));
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         let perf = perf::PerfLog::from_env(&session.settings);
         // Background work asks to draw through `repaint`; catch up here,
@@ -362,6 +371,7 @@ impl ChatWindow {
             style,
             moderation_style: None,
             splits: HashMap::new(),
+            chats: HashMap::new(),
             applied: None,
             login_warned: false,
             login: None,
@@ -630,6 +640,10 @@ impl ChatWindow {
                 .or_insert_with(SplitView::new)
                 .sync(channel, Some(&filter));
             let id = split.id;
+            self.chats.entry(id).or_insert_with(|| {
+                let window = cx.entity();
+                cx.new(|cx| chat_list::ChatList::new(&window, id, cx))
+            });
             let colors = self.input_colors();
             self.inputs.entry(id).or_insert_with(|| {
                 let input = cx.new(|cx| {
@@ -817,68 +831,89 @@ impl ChatWindow {
         }
     }
 
+    /// The list of a split's messages with the mouse handling around it.
+    fn chat_body(&self, id: SplitId, cx: &mut Context<Self>) -> AnyElement {
+        let channel = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .find(|s| s.id == id)
+            .and_then(split_channel_name);
+        let (Some(channel), Some(view)) = (channel, self.splits.get(&id)) else {
+            return div().id("no-chat").size_full().into_any_element();
+        };
+        let this = cx.weak_entity();
+        let on_action = Self::on_action(id, cx);
+        let on_layout = self.on_layout(id);
+        // Two splits can show one channel: the id keeps their
+        // rows' clicks and tooltips apart.
+        div()
+            .id(("chat", id))
+            .size_full()
+            .overflow_hidden()
+            // Dragging selects text.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.chat_pressed(id, cx);
+                    this.selection_start(id, event.position, cx);
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    this.chat_hovered(id, cx);
+                    let held = event.pressed_button == Some(gpui::MouseButton::Left);
+                    this.selection_drag(id, event.position, held, cx);
+                }),
+            )
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.chat_left(id, cx);
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.selection_end(cx)),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.selection_end(cx)),
+            )
+            .child(
+                list(view.list.clone(), move |index, _, cx| {
+                    this.upgrade().map_or_else(
+                        || div().into_any_element(),
+                        |this| {
+                            this.update(cx, |this, _| {
+                                this.message_element(id, &channel, index, &on_action, &on_layout)
+                            })
+                        },
+                    )
+                })
+                .size_full()
+                .relative()
+                .top(self.slide_offset(id)),
+            )
+            .into_any_element()
+    }
+
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
         let splits = &self.theme.splits;
         let header = self.split_header(split, cx);
         let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
-            (Some(channel), Some(view)) => {
-                let this = cx.weak_entity();
-                let id = split.id;
-                let on_action = Self::on_action(id, cx);
-                let on_layout = self.on_layout(id);
-                // Two splits can show one channel: the id keeps their
-                // rows' clicks and tooltips apart.
-                div()
-                    .id(("chat", id))
-                    .flex_1()
+            (Some(_), Some(_)) => match self.chats.get(&split.id) {
+                // Drawn again only when something changed in the chat.
+                Some(entity) => div()
+                    .size_full()
                     .overflow_hidden()
-                    // Dragging selects text.
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            this.chat_pressed(id, cx);
-                            this.selection_start(id, event.position, cx);
-                        }),
-                    )
-                    .on_mouse_move(
-                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                            this.chat_hovered(id, cx);
-                            let held = event.pressed_button == Some(gpui::MouseButton::Left);
-                            this.selection_drag(id, event.position, held, cx);
-                        }),
-                    )
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if !*hovered {
-                            this.chat_left(id, cx);
-                        }
-                    }))
-                    .on_mouse_up(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.selection_end(cx)),
-                    )
-                    .on_mouse_up_out(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.selection_end(cx)),
-                    )
-                    .child(
-                        list(view.list.clone(), move |index, _, cx| {
-                            this.upgrade().map_or_else(
-                                || div().into_any_element(),
-                                |this| {
-                                    this.update(cx, |this, _| {
-                                        this.message_element(
-                                            id, &channel, index, &on_action, &on_layout,
-                                        )
-                                    })
-                                },
-                            )
-                        })
-                        .size_full()
-                        .relative()
-                        .top(self.slide_offset(id)),
-                    )
-            }
-            _ => div().id("no-chat").flex_1(),
+                    .child(chat_list::cached(entity))
+                    .into_any_element(),
+                None => self.chat_body(split.id, cx),
+            },
+            _ => div().id("no-chat").size_full().into_any_element(),
         };
         let input = div()
             // One line at least; taller as the text wraps, up to
@@ -939,7 +974,7 @@ impl ChatWindow {
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(chat.size_full())
+            .child(chat)
             .children(self.slide_watch(split.id))
             .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
             .children(self.wheel_multiplier(split.id))

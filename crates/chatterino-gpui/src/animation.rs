@@ -12,14 +12,16 @@
 //! came late pushed the next one back, and Windows timers are coarse.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Corners, IntoElement, Styled, Window, canvas};
 
-/// Redraws the chat windows.
-pub type Redraw = Rc<dyn Fn(&mut App)>;
+/// Redraws the views (by `EntityId::as_u64`) that drew a frame that has
+/// a newer one now.
+pub type Redraw = Rc<dyn Fn(&mut App, &[u64])>;
 
 /// No more redraws than this for animations.
 const MIN_REDRAW: Duration = Duration::from_millis(30);
@@ -39,8 +41,10 @@ struct State {
     when_focused: bool,
     /// The shared clock.
     epoch: Instant,
-    /// When the first drawn animation shows its next frame.
-    next_change: Option<Instant>,
+    /// When the first animation each view drew shows its next frame.
+    /// A view that is drawn again from the last frame (cached) keeps
+    /// its entry until then.
+    changes: HashMap<u64, Instant>,
     last_redraw: Instant,
     /// A window's frames are being watched: when it last saw one.
     watching: Option<Instant>,
@@ -60,7 +64,7 @@ pub fn init(redraw: Redraw) {
             enabled: true,
             when_focused: false,
             epoch: Instant::now(),
-            next_change: None,
+            changes: HashMap::new(),
             last_redraw: Instant::now(),
             watching: None,
             idle: 0,
@@ -81,7 +85,7 @@ pub fn set_playing(enabled: bool, when_focused: bool) {
 /// What to do on a window frame.
 #[derive(Debug, PartialEq, Eq)]
 enum OnFrame {
-    Redraw,
+    Redraw(Vec<u64>),
     Watch,
     Stop,
 }
@@ -90,23 +94,30 @@ enum OnFrame {
 /// by now, keep watching while one will, stop after a while with none.
 fn on_frame(state: &mut State, now: Instant) -> OnFrame {
     state.watching = Some(now);
-    match state.next_change {
-        Some(at) if at <= now + AHEAD && now >= state.last_redraw + MIN_REDRAW => {
-            state.next_change = None;
-            state.last_redraw = now;
-            state.idle = 0;
-            OnFrame::Redraw
+    let due: Vec<u64> = state
+        .changes
+        .iter()
+        .filter(|(_, at)| **at <= now + AHEAD)
+        .map(|(view, _)| *view)
+        .collect();
+    if !due.is_empty() && now >= state.last_redraw + MIN_REDRAW {
+        // Drawing them again says when their next frames are.
+        for view in &due {
+            state.changes.remove(view);
         }
-        Some(_) => OnFrame::Watch,
-        None => {
-            state.idle += 1;
-            if state.idle >= IDLE_FRAMES {
-                state.watching = None;
-                state.idle = 0;
-                OnFrame::Stop
-            } else {
-                OnFrame::Watch
-            }
+        state.last_redraw = now;
+        state.idle = 0;
+        OnFrame::Redraw(due)
+    } else if !state.changes.is_empty() {
+        OnFrame::Watch
+    } else {
+        state.idle += 1;
+        if state.idle >= IDLE_FRAMES {
+            state.watching = None;
+            state.idle = 0;
+            OnFrame::Stop
+        } else {
+            OnFrame::Watch
         }
     }
 }
@@ -119,8 +130,8 @@ fn watch_frames(window: &Window) {
             Some((on_frame(state, Instant::now()), state.redraw.clone()))
         });
         match step {
-            Some((OnFrame::Redraw, redraw)) => {
-                redraw(cx);
+            Some((OnFrame::Redraw(views), redraw)) => {
+                redraw(cx, &views);
                 watch_frames(window);
             }
             Some((OnFrame::Watch, _)) => watch_frames(window),
@@ -182,7 +193,10 @@ pub fn frame_now(delays: &[Duration], window: &Window, _cx: &mut App) -> usize {
         let (frame, wait) = frame_at(delays, state.epoch.elapsed());
         let now = Instant::now();
         let change = now + wait;
-        state.next_change = Some(state.next_change.map_or(change, |at| at.min(change)));
+        // The view being drawn: a chat list, or the window itself.
+        let view = window.current_view().as_u64();
+        let entry = state.changes.entry(view).or_insert(change);
+        *entry = (*entry).min(change);
         state.idle = 0;
         // Watch this window's frames unless another window's are being
         // watched (and still come: a minimized window gets none).
@@ -245,11 +259,11 @@ mod tests {
         let t0 = Instant::now();
         let ms = Duration::from_millis;
         let mut state = State {
-            redraw: Rc::new(|_| {}),
+            redraw: Rc::new(|_, _| {}),
             enabled: true,
             when_focused: false,
             epoch: t0,
-            next_change: Some(t0 + ms(10)),
+            changes: HashMap::from([(1, t0 + ms(10))]),
             last_redraw: t0,
             watching: None,
             idle: 0,
@@ -258,7 +272,7 @@ mod tests {
         assert_eq!(on_frame(&mut state, t0 + ms(5)), OnFrame::Watch);
         // Due, but too soon after the last redraw.
         assert_eq!(on_frame(&mut state, t0 + ms(20)), OnFrame::Watch);
-        assert_eq!(on_frame(&mut state, t0 + ms(33)), OnFrame::Redraw);
+        assert_eq!(on_frame(&mut state, t0 + ms(33)), OnFrame::Redraw(vec![1]));
         // Nothing drawn since: stops after a while.
         let stops = (0..IDLE_FRAMES).map(|i| on_frame(&mut state, t0 + ms(40 + u64::from(i))));
         assert_eq!(stops.last(), Some(OnFrame::Stop));
