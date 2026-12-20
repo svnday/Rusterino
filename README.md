@@ -90,6 +90,15 @@ And some things it doesn't have:
 - **Replace Twitch chat in the browser**: with the Chatterino browser
   extension (Chrome, Edge, Firefox, Helium), a Rusterino split docks over
   Twitch's own chat on twitch.tv and follows the tab you watch.
+- **[Moltorino](https://github.com/Moltorino) extras**: an activity feed split
+  (subs, gifts, cheers, raids, redemptions from all your channels in one
+  place), read-only poll and prediction banners, and on the user card a
+  previous-names ("aka") list, a logs view and optional profile banners.
+- **Extra third-party badges** (FFZ:AP, Homies, Bluzyrino, JilChat, BadgeHQ,
+  Wydios), each with its own toggle.
+- **Hidden users** (`/hide`, `/unhide`), import of Chatty highlight lists
+  (`/importchatty`), hiding connection messages, and user cards that stay open
+  when you click away.
 - **Built-in updater** with a stable and a beta channel.
 
 ### Renderers
