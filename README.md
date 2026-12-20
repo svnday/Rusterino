@@ -131,7 +131,7 @@ Rusterino draws its windows with one of two renderers. Pick one under
   on it.
 
 Both renderers share the same chat, settings and accounts, so nothing is lost
-when you switch (**Switch to egui** is also in the GPUI tab bar). Bug fixes and
+when you switch (**Switch to egui** is in the GPUI settings, and egui has a **Switch to GPUI** button in its title bar). Bug fixes and
 features land in both. If GPUI can't start, or the app crashed, Rusterino
 falls back to egui for that run.
 

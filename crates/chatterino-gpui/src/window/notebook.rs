@@ -190,7 +190,7 @@ impl ChatWindow {
     }
 
     /// The main window's buttons (update, streamer mode, connection
-    /// status, account, settings, "Switch to egui"), each with its width,
+    /// status, account, settings), each with its width,
     /// and which is the account button.
     pub(super) fn window_buttons(
         &mut self,
@@ -214,7 +214,6 @@ impl ChatWindow {
                     .into_any_element(),
             ));
         }
-        let tabs = &self.theme.tabs;
         let state = &self.session.state;
         if !state.connected && !state.status.is_empty() {
             let status = state.status.clone();
@@ -263,31 +262,6 @@ impl ChatWindow {
                     .into_any_element(),
             ));
         }
-        let label = "Switch to egui";
-        let text = theme_color(tabs.regular.text);
-        let border = theme_color(tabs.divider_line);
-        buttons.push((
-            text_width(label, window) + 26.0,
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .id("switch-to-egui")
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(border)
-                        .text_color(text)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.switch_to_egui(cx)))
-                        .child(label),
-                )
-                .into_any_element(),
-        ));
         (buttons, account_button)
     }
 
