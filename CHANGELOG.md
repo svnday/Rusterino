@@ -10,6 +10,31 @@ in the next stable release.
 
 ## Unreleased
 
+## 0.2.0
+
+- **GPUI is now the default renderer.** New installs, and everyone who never
+  picked a renderer, start in GPUI. egui is still there as **egui (legacy)**
+  under Settings > GPUI > Renderer (it restarts the app); if you chose egui
+  before, you stay on it. Every feature works in both.
+- **GPUI looks**: Settings > GPUI > Look picks Classic, Ember, Obsidian
+  Cards, Studio Rail, Prism (see-through, frosted), Porcelain (light), OLED
+  Black, Neon, Terminal, PowerShell or High Contrast. Many have rounded tabs,
+  floating split cards and a pill-shaped input.
+- **GPUI Customization**: change any color of the look with a color wheel or
+  hex code, with a live chat preview. Pick a font or import your own, save
+  themes by name and share them as a code.
+- **Smoother and softer**: smooth wheel scrolling, a Mica backdrop on
+  Windows 11, rounded and fading menus, emote picker and user cards with soft
+  shadows, a short slide for new messages, and a **Reduce motion** switch.
+- **Less CPU**: each split's chat is drawn as its own cached view, so quiet
+  chats cost almost nothing, and GPUI keeps 100,000 lines of scrollback at a
+  small memory cost.
+- GPUI fixes: Always on top works and applies to open windows, right-click
+  @/reply, emote picker scrolling, a mentions tab highlight, contiguous text
+  selection, tab groups show their arrow and member count, reply curves draw
+  in front of "Replying to" lines.
+- **Updater**: portable updates unpack more reliably.
+
 ## 0.1.3
 
 - **User cards stay open** when you click outside them; close them with X.

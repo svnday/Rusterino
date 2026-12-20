@@ -209,7 +209,9 @@ string_enum! {
 
 string_enum! {
     /// Which UI toolkit draws the app (a Rust addition). Read once at
-    /// startup, so a change needs a restart.
+    /// startup, so a change needs a restart. GPUI is the default; egui is
+    /// kept as the "legacy" option. The names are what gets stored, so they
+    /// stay as earlier versions wrote them.
     Renderer { Egui = "egui", Gpui = "GPUI (experimental)" }
 }
 

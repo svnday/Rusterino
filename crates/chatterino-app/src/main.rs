@@ -182,7 +182,7 @@ fn renderer(crash_recovery: bool) -> Renderer {
     }
     let wanted = chatterino_session::settings_dir()
         .map(|dir| Settings::load(&dir).0.get(&keys::RENDERER))
-        .unwrap_or(Renderer::Egui);
+        .unwrap_or(Renderer::Gpui);
     // GPUI never got to open its window last time: egui, this once.
     if wanted == Renderer::Gpui
         && let Some(marker) = gpui_marker()

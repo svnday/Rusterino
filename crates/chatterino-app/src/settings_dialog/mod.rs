@@ -549,7 +549,7 @@ impl SettingsDialog {
             let modal = egui::Modal::new(egui::Id::unique("confirm-renderer")).show(ctx, |ui| {
                 ui.set_max_width(360.0);
                 ui.heading("Switch to the GPUI renderer?");
-                ui.label("GPUI is experimental. It shows tabs, splits and chat, and you can type in it; settings and everything else still need the egui renderer. \"Switch to egui\" in the GPUI window brings you back.");
+                ui.label("GPUI is the default renderer. \"Switch to egui\" in the GPUI settings brings you back to the legacy one.");
                 ui.label("Rusterino will save your settings and restart automatically.");
                 ui.horizontal(|ui| {
                     if ui.button("Switch and restart").clicked() {
