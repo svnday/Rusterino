@@ -267,6 +267,10 @@ pub fn set_thumbnails(source: Thumbnails) {
     THUMBNAILS.with(|slot| *slot.borrow_mut() = Some(source));
 }
 
+/// How long the pointer rests on an emote or badge before its tooltip
+/// shows. gpui waits 500 ms by default, which feels slow on emotes.
+const TIP_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The widest a link preview's text gets before it wraps.
 const LINK_TIP_WIDTH: f32 = 400.0;
 
@@ -971,7 +975,10 @@ impl Row<'_, '_> {
             return;
         }
         self.next_image += 1;
-        let holder = holder.id(self.next_image).tooltip(tooltip(tip));
+        let holder = holder
+            .id(self.next_image)
+            .tooltip(tooltip(tip))
+            .tooltip_show_delay(TIP_DELAY);
         self.push_any(holder.into_any_element());
     }
 
