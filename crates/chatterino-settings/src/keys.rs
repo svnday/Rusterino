@@ -259,23 +259,23 @@ settings! {
     /// C++ `showBadgesVanity`.
     SHOW_BADGES_VANITY: bool = "/appearance/badges/vanity", true;
     /// C++ `showBadgesChatterino`.
-    SHOW_BADGES_CHATTERINO: bool = "/appearance/badges/chatterino", true;
+    SHOW_BADGES_CHATTERINO: bool = "/appearance/badges/chatterino", false;
     /// C++ `showBadgesFfz`.
-    SHOW_BADGES_FFZ: bool = "/appearance/badges/ffz", true;
+    SHOW_BADGES_FFZ: bool = "/appearance/badges/ffz", false;
     /// Moltorino `showBadgesFfzAp`.
-    SHOW_BADGES_FFZ_AP: bool = "/appearance/badges/ffzap", true;
+    SHOW_BADGES_FFZ_AP: bool = "/appearance/badges/ffzap", false;
     /// Moltorino `showBadgesBluzyrino`.
-    SHOW_BADGES_BLUZYRINO: bool = "/appearance/badges/bluzyrino", true;
+    SHOW_BADGES_BLUZYRINO: bool = "/appearance/badges/bluzyrino", false;
     /// Moltorino `showBadgesJilChat`.
-    SHOW_BADGES_JIL_CHAT: bool = "/appearance/badges/jilchat", true;
+    SHOW_BADGES_JIL_CHAT: bool = "/appearance/badges/jilchat", false;
     /// Moltorino `showBadgesWydios` (off: few people use it).
     SHOW_BADGES_WYDIOS: bool = "/appearance/badges/wydios", false;
     /// Moltorino `showBadgesBadgeHQ`.
-    SHOW_BADGES_BADGE_HQ: bool = "/appearance/badges/badgehq", true;
+    SHOW_BADGES_BADGE_HQ: bool = "/appearance/badges/badgehq", false;
     /// Moltorino `showBadgesHomiesSupporter`.
-    SHOW_BADGES_HOMIES_SUPPORTER: bool = "/appearance/badges/homies/supporter", true;
+    SHOW_BADGES_HOMIES_SUPPORTER: bool = "/appearance/badges/homies/supporter", false;
     /// Moltorino `showBadgesHomiesCustom`.
-    SHOW_BADGES_HOMIES_CUSTOM: bool = "/appearance/badges/homies/custom", true;
+    SHOW_BADGES_HOMIES_CUSTOM: bool = "/appearance/badges/homies/custom", false;
     /// Moltorino `hideConnectionMessagesAfter`: seconds, -1 never, 0 right away.
     HIDE_CONNECTION_MESSAGES_AFTER: i32 = "/appearance/messages/hideConnectionMessagesAfter", -1;
     /// Moltorino `blockDomainHighlights`: your own domain doesn't trigger
@@ -284,13 +284,13 @@ settings! {
     /// Moltorino `yourDomain`.
     YOUR_DOMAIN: String = "/client/yourDomain", String::new();
     /// C++ `useCustomFfzModeratorBadges`.
-    USE_CUSTOM_FFZ_MODERATOR_BADGES: bool = "/appearance/badges/useCustomFfzModeratorBadges", true;
+    USE_CUSTOM_FFZ_MODERATOR_BADGES: bool = "/appearance/badges/useCustomFfzModeratorBadges", false;
     /// C++ `useCustomFfzVipBadges`.
-    USE_CUSTOM_FFZ_VIP_BADGES: bool = "/appearance/badges/useCustomFfzVipBadges", true;
+    USE_CUSTOM_FFZ_VIP_BADGES: bool = "/appearance/badges/useCustomFfzVipBadges", false;
     /// C++ `showBadgesBttv`.
-    SHOW_BADGES_BTTV: bool = "/appearance/badges/bttv", true;
+    SHOW_BADGES_BTTV: bool = "/appearance/badges/bttv", false;
     /// C++ `showBadgesSevenTV`.
-    SHOW_BADGES_SEVEN_TV: bool = "/appearance/badges/seventv", true;
+    SHOW_BADGES_SEVEN_TV: bool = "/appearance/badges/seventv", false;
     /// C++ `animateSevenTVBadges`.
     ANIMATE_SEVEN_TV_BADGES: bool = "/appearance/badges/animateSeventv", true;
     /// C++ `lastPopupSize`.
