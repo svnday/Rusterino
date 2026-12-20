@@ -44,9 +44,23 @@ button appears at the top right of the window; click it, then **Install**.
 To get beta builds instead of stable releases, tick **Settings > General >
 Beta > Receive beta updates**.
 
-The installed app keeps its settings in `%APPDATA%\Rusterino`,
-separate from C++ Chatterino (versions up to 0.1.0 used
-`%APPDATA%\Chatterino2-Rust`; newer versions move it over by themselves). For maintainers: [making a release](docs/releasing.md).
+**Your Chatterino settings are safe.** Rusterino never writes to Chatterino's
+folder (`%APPDATA%\Chatterino2`), and it installs to its own program folder, so
+Chatterino itself is untouched and can run beside it. Rusterino only _reads_
+two things from Chatterino's folder: its image cache (to avoid re-downloading
+emotes) and, on the very first start, your tab layout.
+
+Where Rusterino keeps its own data:
+
+- **Installed**: `%APPDATA%\Rusterino` (versions up to 0.1.0 used
+  `%APPDATA%\Chatterino2-Rust`; newer versions move it over by themselves).
+- **Portable**: the `Settings`, `Cache` and `Logs` folders next to
+  `rusterino.exe`. Nothing goes to `%APPDATA%`.
+
+Moving from portable to installed: install Rusterino, close it, then copy the
+portable `Settings` folder over `%APPDATA%\Rusterino\Settings` (Win + R, type
+`%APPDATA%\Rusterino`). Start Rusterino again. The portable copy keeps working
+on its own. For maintainers: [making a release](docs/releasing.md).
 
 ## Uninstall
 
