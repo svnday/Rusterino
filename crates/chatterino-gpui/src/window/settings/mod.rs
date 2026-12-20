@@ -2,8 +2,8 @@
 //! `SettingsDialog.cpp` and the egui `settings_dialog`.
 //!
 //! A search box on top, the page tabs on the left, the page on the right,
-//! Ok and Cancel at the bottom. Opening it snapshots the settings; Cancel
-//! restores the snapshot, Ok saves `settings.json`, and closing the window
+//! Save (C++'s Ok) and Cancel at the bottom. Opening it snapshots the
+//! settings; Cancel restores the snapshot, Save saves `settings.json`, and closing the window
 //! keeps the changes unsaved, as in C++. The pages are the shared
 //! [`chatterino_session::settings_pages`]; the settings themselves live in
 //! the main window's session, reached through [`SettingsWindow::chat`].
@@ -13,6 +13,7 @@ mod accounts;
 mod choice;
 mod colors;
 mod fonts;
+mod preview;
 mod saved_looks;
 pub(crate) use fonts::load_imported as load_imported_fonts;
 mod commands;
@@ -130,6 +131,9 @@ impl ChatWindow {
             }
         }
         self.session.settings.save_snapshot();
+        // GPUI look, color and font edits show in the Customization
+        // page's sample until Save.
+        self.hold_look(true);
         let chat = cx.entity().downgrade();
         let colors = self.input_colors();
         let bounds = Bounds::centered(None, size(px(915.0), px(600.0)), cx);
@@ -192,6 +196,7 @@ impl ChatWindow {
     /// The settings window closed.
     fn settings_closed(&mut self, how: Closed, cx: &mut Context<Self>) {
         self.settings_window = None;
+        self.hold_look(false);
         match how {
             Closed::Ok => {
                 self.session.settings.save();
@@ -619,7 +624,7 @@ impl Render for SettingsWindow {
                     .justify_end()
                     .gap(px(6.0))
                     .p(px(8.0))
-                    .child(button("settings-ok", "Ok", true).on_click(cx.listener(
+                    .child(button("settings-ok", "Save", true).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.close(Closed::Ok, window, cx);
                         },

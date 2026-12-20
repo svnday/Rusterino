@@ -213,6 +213,10 @@ pub struct ChatWindow {
     look: looks::Look,
     /// `theme` before the custom colors (Settings > GPUI Customization).
     base_theme: Theme,
+    /// While the settings window is open: the GPUI look, colors and font
+    /// the window keeps showing, so edits only show in the preview until
+    /// Save.
+    held_look: Option<chatterino_settings::Settings>,
     /// Each OS window's Prism backdrop as last set.
     backdrops: HashMap<u64, polish::Prism>,
     style: Style,
@@ -382,6 +386,7 @@ impl ChatWindow {
             theme,
             look: looks::Look::default(),
             base_theme: Theme::default(),
+            held_look: None,
             backdrops: HashMap::new(),
             style,
             moderation_style: None,
@@ -489,15 +494,16 @@ impl ChatWindow {
         cx.notify();
     }
 
-    /// `Theme::update` and the chat font, from the settings.
-    fn load_appearance(&mut self, cx: &mut Context<Self>) {
-        let s = &self.session.settings;
+    /// The look, theme before custom colors, theme and chat font family:
+    /// the theme setting from `s`, the GPUI look, colors and font from
+    /// `looks`.
+    pub(in crate::window) fn appearance_of(
+        s: &chatterino_settings::Settings,
+        looks: &chatterino_settings::Settings,
+        os_light: bool,
+    ) -> (looks::Look, Theme, Theme, String) {
         let paths = Paths::new(None).ok();
         let themes = available_themes(paths.as_ref().map(|p| p.themes.as_path()));
-        let os_light = matches!(
-            cx.window_appearance(),
-            WindowAppearance::Light | WindowAppearance::VibrantLight
-        );
         let key = theme::current_key(
             &s.get(&keys::THEME_NAME),
             &s.get(&keys::LIGHT_SYSTEM_THEME_NAME),
@@ -505,23 +511,50 @@ impl ChatWindow {
             Some(os_light),
         )
         .to_owned();
-        self.look = looks::Look::from_setting(&chatterino_session::theme_colors::base_look(s));
-        self.theme = self
-            .look
-            .palette()
-            .unwrap_or_else(|| Theme::load(&key, &themes));
-        self.base_theme = self.theme.clone();
+        let look = looks::Look::from_setting(&chatterino_session::theme_colors::base_look(looks));
+        let base = look.palette().unwrap_or_else(|| Theme::load(&key, &themes));
+        let mut theme = base.clone();
         chatterino_session::theme_colors::apply(
-            &mut self.theme,
-            &chatterino_session::theme_colors::load(s),
+            &mut theme,
+            &chatterino_session::theme_colors::load(looks),
         );
+        let family = look.font().map_or_else(
+            || chatterino_session::theme_colors::font(looks),
+            str::to_owned,
+        );
+        (look, base, theme, family)
+    }
+
+    /// Keeps showing the current GPUI look, colors and font (`true`), or
+    /// lets settings changes show again (`false`).
+    pub(super) fn hold_look(&mut self, hold: bool) {
+        self.held_look = hold.then(|| {
+            let s = &self.session.settings;
+            let mut held = chatterino_settings::Settings::in_memory();
+            held.set(&keys::GPUI_LOOK, s.get(&keys::GPUI_LOOK));
+            held.set(&keys::GPUI_CUSTOM_COLORS, s.get(&keys::GPUI_CUSTOM_COLORS));
+            held.set(&keys::GPUI_SAVED_LOOKS, s.get(&keys::GPUI_SAVED_LOOKS));
+            held.set(&keys::CHAT_FONT_FAMILY, s.get(&keys::CHAT_FONT_FAMILY));
+            held
+        });
+        self.applied = None;
+    }
+
+    /// `Theme::update` and the chat font, from the settings.
+    fn load_appearance(&mut self, cx: &mut Context<Self>) {
+        let s = &self.session.settings;
+        let os_light = matches!(
+            cx.window_appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let looks_from = self.held_look.as_ref().unwrap_or(s);
+        let (look, base, theme, family) = Self::appearance_of(s, looks_from, os_light);
+        self.look = look;
+        self.base_theme = base;
+        self.theme = theme;
         chatterino_core::color::set_light_theme(self.theme.is_light);
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
-        let family = self
-            .look
-            .font()
-            .map_or_else(|| chatterino_session::theme_colors::font(s), str::to_owned);
         let zoom = self.zoom_factor();
         let s = &self.session.settings;
         self.style = Style::new(&self.theme, &family, size as f32 * zoom);
