@@ -26,6 +26,7 @@ use gpui::{
 mod menus;
 
 use super::ChatWindow;
+use super::looks::TabShape;
 
 /// The widest the connection status in the tab bar gets.
 const STATUS_MAX_WIDTH: f32 = 140.0;
@@ -312,7 +313,10 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) -> NotebookView {
         let s = &self.session.settings;
-        let location = tab_location(s.get(&keys::TAB_DIRECTION));
+        let location = self
+            .look
+            .tab_location()
+            .unwrap_or_else(|| tab_location(s.get(&keys::TAB_DIRECTION)));
         let show_x = s.get(&keys::SHOW_TAB_CLOSE_BUTTON);
         let show_live = s.get(&keys::SHOW_TAB_LIVE);
         let compact = s.get(&keys::TAB_STYLE) == TabStyle::Compact;
@@ -532,12 +536,23 @@ impl ChatWindow {
                 .bottom_0()
                 .w(thickness),
         };
+        let shape = self.look.tab_shape();
+        let (bg, line) = match shape {
+            TabShape::Classic => (bg, line),
+            _ => modern_tab_parts(shape),
+        };
         let line_hover = theme_color(colors.line.hover);
         let hover_background = theme_color(colors.hover_background(self.theme.is_light));
         let (background, line_color) = if view.focused {
             (colors.backgrounds.regular, colors.line.regular)
         } else {
             (colors.backgrounds.unfocused, colors.line.unfocused)
+        };
+        // The pill itself marks the selected tab.
+        let line_color = if shape == TabShape::Pill && info.selected {
+            [0; 4]
+        } else {
+            line_color
         };
         // A group holding the selected tab still shows its other tabs'
         // unread state in its text.
@@ -891,6 +906,62 @@ fn text_width(text: &str, window: &mut Window) -> f32 {
         .layout_line(text, px(TAB_FONT_SIZE), &[run], None)
         .width
         .as_f32()
+}
+
+/// A modern look's tab background (rounded, inset in the tab's box) and
+/// its marker line, which the palettes color only for the selected or
+/// highlighted tab.
+fn modern_tab_parts(shape: TabShape) -> (Div, Div) {
+    match shape {
+        TabShape::Pill => (
+            div()
+                .absolute()
+                .top(px(3.0))
+                .bottom(px(3.0))
+                .left(px(2.0))
+                .right(px(2.0))
+                .rounded(px(7.0)),
+            div()
+                .absolute()
+                .bottom(px(4.0))
+                .left(px(12.0))
+                .right(px(12.0))
+                .h(px(2.0))
+                .rounded_full(),
+        ),
+        TabShape::Underline => (
+            div()
+                .absolute()
+                .top(px(3.0))
+                .bottom(px(3.0))
+                .left(px(2.0))
+                .right(px(2.0))
+                .rounded(px(6.0)),
+            div()
+                .absolute()
+                .bottom_0()
+                .left(px(8.0))
+                .right(px(8.0))
+                .h(px(2.0))
+                .rounded_full(),
+        ),
+        TabShape::Rail | TabShape::Classic => (
+            div()
+                .absolute()
+                .top(px(2.0))
+                .bottom(px(2.0))
+                .left(px(6.0))
+                .right(px(4.0))
+                .rounded(px(8.0)),
+            div()
+                .absolute()
+                .left(px(1.0))
+                .top(px(6.0))
+                .bottom(px(6.0))
+                .w(px(3.0))
+                .rounded_full(),
+        ),
+    }
 }
 
 fn tab_location(location: NotebookTabLocation) -> TabLocation {

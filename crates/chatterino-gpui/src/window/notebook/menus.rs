@@ -119,7 +119,11 @@ impl ChatWindow {
         let tab = &self.window().tabs[index];
         let uid = tab.uid.0;
         let visible = self.visible_tabs();
-        let vertical = tab_location(self.session.settings.get(&keys::TAB_DIRECTION)).is_vertical();
+        let vertical = self
+            .look
+            .tab_location()
+            .unwrap_or_else(|| tab_location(self.session.settings.get(&keys::TAB_DIRECTION)))
+            .is_vertical();
         let many = visible.iter().filter(|v| **v).count() > 1;
         let close_many: Vec<MenuEntry> = [
             CloseScope::AllVisible,
@@ -344,7 +348,11 @@ impl ChatWindow {
 
     /// "Close Multiple Tabs", after asking.
     fn ask_close_tabs(&mut self, uid: u64, scope: CloseScope, cx: &mut Context<Self>) {
-        let vertical = tab_location(self.session.settings.get(&keys::TAB_DIRECTION)).is_vertical();
+        let vertical = self
+            .look
+            .tab_location()
+            .unwrap_or_else(|| tab_location(self.session.settings.get(&keys::TAB_DIRECTION)))
+            .is_vertical();
         let (title, text) = scope.texts(vertical);
         self.confirm(
             title,

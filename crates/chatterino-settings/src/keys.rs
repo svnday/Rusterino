@@ -77,6 +77,9 @@ settings! {
     /// the monitor's refresh rate instead of jumping. New messages never
     /// animate because of this.
     SMOOTH_WHEEL: bool = "/appearance/smoothWheel", true;
+    /// Rusterino (GPUI only): the window's look: "classic" (the chosen
+    /// theme, Chatterino's shapes), "ember", "obsidian" or "studio".
+    GPUI_LOOK: String = "/appearance/gpuiLook", "classic".to_owned();
     /// C++ `showTimestamps`.
     SHOW_TIMESTAMPS: bool = "/appearance/messages/showTimestamps", true;
     /// C++ `showHeaderTimestamps`.

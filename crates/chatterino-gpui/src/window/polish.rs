@@ -39,6 +39,17 @@ pub(super) fn popup_shadow() -> Vec<BoxShadow> {
     ]
 }
 
+/// A faint shadow under a split drawn as a card.
+pub(super) fn card_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.35),
+        offset: point(px(0.0), px(6.0)),
+        blur_radius: px(18.0),
+        spread_radius: px(-4.0),
+        inset: false,
+    }]
+}
+
 /// The backdrop a new main window asks for.
 pub(super) fn backdrop(enabled: bool) -> WindowBackgroundAppearance {
     if enabled && cfg!(windows) {
