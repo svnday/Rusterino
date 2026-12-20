@@ -1308,6 +1308,10 @@ impl Row<'_, '_> {
                     .flex_none()
                     .max_w_full()
                     .bg(self.style.selection)
+                    // Cover the space to the next word, so a selected run
+                    // reads as one block instead of boxes with gaps.
+                    .pr(self.style.font_size * 0.28)
+                    .mr(-(self.style.font_size * 0.28))
                     .child(element),
             )
         } else {
@@ -1509,6 +1513,9 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     let mut row = std::mem::replace(&mut out.row, div());
     if style.shadow.is_some() {
         // A shadow copy is only the text.
+    } else if out.assets.channel.starts_with('/') {
+        // `Channel::shouldIgnoreHighlights`: special channels such as
+        // /mentions don't paint highlights (the message already is one).
     } else if msg.highlighted
         && let Some(color) = msg.rare.highlight_color
     {
