@@ -5,6 +5,20 @@ use chatterino_settings::keys;
 
 use super::view::{Item, Layout, Widget};
 
+/// The values Settings > GPUI > Look stores, with their labels.
+pub const LOOKS: [(&str, &str); 10] = [
+    ("classic", "Classic (uses your theme)"),
+    ("ember", "Ember"),
+    ("obsidian", "Obsidian Cards"),
+    ("studio", "Studio Rail"),
+    ("glass", "Liquid Glass"),
+    ("porcelain", "Porcelain (light)"),
+    ("oled", "OLED Black"),
+    ("neon", "Neon"),
+    ("terminal", "Mono Terminal"),
+    ("contrast", "High Contrast"),
+];
+
 pub fn layout() -> Vec<Item> {
     let mut l = Layout::default();
 
@@ -16,19 +30,15 @@ pub fn layout() -> Vec<Item> {
         Widget::string_dropdown(
             "Look",
             &keys::GPUI_LOOK,
-            [
-                ("Classic (uses your theme)", "classic"),
-                ("Ember", "ember"),
-                ("Obsidian Cards", "obsidian"),
-                ("Studio Rail", "studio"),
-            ]
-            .into_iter()
-            .map(|(label, value)| (label.to_owned(), value.to_owned()))
+            LOOKS
+                .into_iter()
+                .map(|(value, label)| (label.to_owned(), value.to_owned()))
             .collect(),
         )
         .tooltip(
             "Ember: warm dark with rounded tabs. Obsidian Cards: near-black with each split as a floating card. \
-             Studio Rail: channels in a sidebar on the left. Each look brings its own colors; Classic keeps the theme from Appearance.",
+             Studio Rail: channels in a sidebar on the left. Liquid Glass: see-through chrome over a blurred desktop (Windows). \
+             Each look brings its own colors; Classic keeps the theme from Appearance.",
         ),
     );
     #[cfg(windows)]
