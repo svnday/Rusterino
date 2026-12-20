@@ -1514,7 +1514,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     let mut row = std::mem::replace(&mut out.row, div());
     if style.shadow.is_some() {
         // A shadow copy is only the text.
-    } else if out.assets.channel.starts_with('/') {
+    } else if out.assets.channel.starts_with('/') && !out.assets.channel.starts_with("/multi:") {
         // `Channel::shouldIgnoreHighlights`: special channels such as
         // /mentions don't paint highlights (the message already is one).
     } else if msg.highlighted
@@ -1546,7 +1546,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     // A right click on a chat message's text mentions its sender, and
     // with the name's modifier (Shift) replies; Ctrl or Alt keeps the
     // context menu, and links and images always get it.
-    let sender = (msg.kind == MessageKind::Chat && style.shadow.is_none() && out.assets.can_reply)
+    let sender = (msg.kind == MessageKind::Chat && style.shadow.is_none())
         .then(|| {
             let user = match &msg.sender.login {
                 Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => {
