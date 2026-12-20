@@ -90,7 +90,7 @@ And some things it doesn't have:
 - **Replace Twitch chat in the browser**: with the Chatterino browser
   extension (Chrome, Edge, Firefox, Helium), a Rusterino split docks over
   Twitch's own chat on twitch.tv and follows the tab you watch.
-- **[Moltorino](https://github.com/Moltorino) extras**: an activity feed split
+- **[Moltorino](https://github.com/EEVA-inc/Moltorino) extras**: an activity feed split
   (subs, gifts, cheers, raids, redemptions from all your channels in one
   place), read-only poll and prediction banners, and on the user card a
   previous-names ("aka") list, a logs view and optional profile banners.
