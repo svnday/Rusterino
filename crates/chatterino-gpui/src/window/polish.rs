@@ -39,20 +39,11 @@ pub(super) fn popup_shadow() -> Vec<BoxShadow> {
     ]
 }
 
-/// A faint shadow under a split drawn as a card.
-pub(super) fn card_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.35),
-        offset: point(px(0.0), px(6.0)),
-        blur_radius: px(18.0),
-        spread_radius: px(-4.0),
-        inset: false,
-    }]
-}
-
 /// The backdrop a new main window asks for.
-pub(super) fn backdrop(enabled: bool) -> WindowBackgroundAppearance {
-    if enabled && cfg!(windows) {
+pub(super) fn backdrop(enabled: bool, blurred: bool) -> WindowBackgroundAppearance {
+    if blurred && cfg!(windows) {
+        WindowBackgroundAppearance::Blurred
+    } else if enabled && cfg!(windows) {
         WindowBackgroundAppearance::MicaBackdrop
     } else {
         WindowBackgroundAppearance::Opaque
@@ -68,7 +59,12 @@ impl ChatWindow {
 
     /// A chrome color: see-through enough for Mica to show.
     pub(super) fn chrome(&self, color: Rgba) -> Rgba {
-        if self.mica() {
+        if let Some(alpha) = self.look.chrome_alpha() {
+            Rgba {
+                a: color.a * alpha,
+                ..color
+            }
+        } else if self.mica() {
             Rgba {
                 a: color.a * CHROME_ALPHA,
                 ..color
