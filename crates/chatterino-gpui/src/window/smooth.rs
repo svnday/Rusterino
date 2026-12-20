@@ -50,6 +50,13 @@ impl SlideState {
     }
 }
 
+impl Slide {
+    /// Stops sliding: the list is drawn where it is.
+    pub(super) fn stop(&self) {
+        self.state.borrow_mut().start = None;
+    }
+}
+
 /// The slide clock is running.
 #[derive(Default)]
 pub(super) struct SlideClock(Rc<Cell<bool>>);
@@ -77,7 +84,10 @@ impl ChatWindow {
             }
             let mut state = view.slide.state.borrow_mut();
             let guess = appended as f32 * line;
-            state.from = state.shift() + guess;
+            // In a fast chat messages come faster than the slide ends, and
+            // the shift would pile up: the newest rows would stay partly
+            // below the view. Never lag more than a line and a half.
+            state.from = (state.shift() + guess).min(line * 1.5);
             state.guessed = Some(guess);
             state.start = Some(Instant::now());
             started = true;
