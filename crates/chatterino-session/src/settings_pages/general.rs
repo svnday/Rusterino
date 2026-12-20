@@ -1075,19 +1075,6 @@ pub fn layout() -> Vec<Item> {
         )
         .tooltip("GPUI is an experimental second renderer. Not everything is ported to it yet; egui has the rest. Choosing it restarts Rusterino. Use \"Switch to egui\" in the GPUI window to come back."),
     );
-    #[cfg(windows)]
-    l.add(
-        Widget::checkbox("GPUI: Mica backdrop (requires restart)", &keys::WINDOW_MICA)
-            .tooltip("Windows 11 only. The tab bar and title bar show a blurred copy of your wallpaper. Only the GPUI renderer uses this."),
-    );
-    l.add(
-        Widget::checkbox("GPUI: Reduce motion", &keys::REDUCE_MOTION)
-            .tooltip("Menus and dialogs appear at once instead of fading in. Only the GPUI renderer uses this."),
-    );
-    l.add(
-        Widget::checkbox("GPUI: Smooth wheel scrolling", &keys::SMOOTH_WHEEL)
-            .tooltip("The mouse wheel glides to where it points, at your monitor's refresh rate. New messages are not animated by this. Only the GPUI renderer uses this."),
-    );
     l.subtitle("Chat title");
     l.description("In live channels show:");
     l.add(
@@ -1731,20 +1718,6 @@ pub fn layout() -> Vec<Item> {
         ),
     );
 
-    l.title("Dev");
-    l.description(
-        "Tools for tracking down problems. Leave these off unless you were asked to turn one on.",
-    );
-    l.add(
-        Widget::checkbox("Performance log", &keys::PERFORMANCE_LOG)
-            .keywords(&["debug", "cpu", "gpu", "memory", "fps"])
-            .tooltip("Every 5 seconds, writes CPU and memory use, how often the window was drawn and why, how many chat events arrived, and how many images and textures are loaded. Each start writes a new file, named after the time it started, and the newest 50 are kept. The file starts with the version, renderer, Windows version and the settings that affect performance. It holds numbers only, no chat messages, names or folders. Turn it on, use Rusterino for a while, then send the file."),
-    );
-    l.add(Widget::buttons(vec![(
-        "Show performance log file",
-        Action::ShowPerformanceLog,
-    )]));
-
     l.items
 }
 
@@ -1855,8 +1828,7 @@ mod tests {
                 "Browser Integration",
                 "AppData & Cache",
                 "Sound",
-                "Advanced",
-                "Dev"
+                "Advanced"
             ]
         );
     }

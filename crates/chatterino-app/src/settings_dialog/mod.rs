@@ -21,7 +21,7 @@ pub mod plugins;
 pub mod table;
 pub mod view;
 
-pub use chatterino_session::settings_pages::{external_tools, general};
+pub use chatterino_session::settings_pages::{dev, external_tools, general, gpui};
 
 use std::path::Path;
 
@@ -102,6 +102,10 @@ pub struct SettingsDialog {
     confirm_import: Option<serde_json::Map<String, serde_json::Value>>,
     external: Vec<view::Item>,
     external_view: PageView,
+    gpui: Vec<view::Item>,
+    gpui_view: PageView,
+    dev: Vec<view::Item>,
+    dev_view: PageView,
     about: about::AboutPage,
     notifications: notifications::NotificationsPage,
     moderation: moderation::ModerationPage,
@@ -140,6 +144,10 @@ impl Default for SettingsDialog {
             confirm_import: None,
             external: external_tools::layout(),
             external_view: PageView::default(),
+            gpui: gpui::layout(),
+            gpui_view: PageView::default(),
+            dev: dev::layout(),
+            dev_view: PageView::default(),
             about: about::AboutPage::default(),
             notifications: notifications::NotificationsPage::default(),
             moderation: moderation::ModerationPage::default(),
@@ -308,6 +316,8 @@ impl SettingsDialog {
                     Tab::ExternalTools => {
                         view::filter(&self.external, &query).any || query.is_empty()
                     }
+                    Tab::Gpui => view::filter(&self.gpui, &query).any || query.is_empty(),
+                    Tab::Dev => view::filter(&self.dev, &query).any || query.is_empty(),
                     Tab::Nicknames => nicknames::filter(settings, &query),
                     Tab::Filters => filters::filter(settings, &query),
                     // Pages without their own `filterElements` match only
@@ -409,6 +419,18 @@ impl SettingsDialog {
                         page_ctx,
                         false,
                     );
+                    pending.extend(actions);
+                }
+                Tab::Gpui => {
+                    let actions = self
+                        .gpui_view
+                        .show(ui, &self.gpui, &query, settings, page_ctx, false);
+                    pending.extend(actions);
+                }
+                Tab::Dev => {
+                    let actions = self
+                        .dev_view
+                        .show(ui, &self.dev, &query, settings, page_ctx, false);
                     pending.extend(actions);
                 }
                 Tab::About => self.about.show(ui, page_ctx),
@@ -800,6 +822,8 @@ mod tests {
                 "Live Notifications",
                 "External tools",
                 "Plugins",
+                "GPUI",
+                "Dev",
                 "About"
             ]
         );
