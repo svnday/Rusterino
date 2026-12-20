@@ -58,6 +58,11 @@ impl TabHighlights {
     /// last scan. The first scan, and one after the log was restructured
     /// (history inserted), only notes the position.
     pub fn scan(&mut self, channel: &Channel, highlight_mentions: bool) -> HighlightState {
+        // /mentions and the other special channels gather messages that
+        // are already highlights: they never light up their own tab.
+        if channel.name.starts_with('/') {
+            return HighlightState::None;
+        }
         let log = channel.message_log();
         let key = (log.channel, log.structure, log.pushed);
         let previous = self.seen.insert(channel.name.clone(), key);
