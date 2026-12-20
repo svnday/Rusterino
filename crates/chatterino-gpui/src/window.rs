@@ -285,7 +285,6 @@ pub struct ChatWindow {
     /// "Pause while holding a key": that key alone is held.
     pause_modifier_held: bool,
     input_live: input_live::InputLive,
-    slide_clock: smooth::SlideClock,
     thumbnail: stream_thumbnail::Thumbnail,
     zoom: zoom::Zoom,
     focus_prompt: bool,
@@ -426,7 +425,6 @@ impl ChatWindow {
             last_read_watch: Default::default(),
             pause_modifier_held: false,
             input_live: Default::default(),
-            slide_clock: Default::default(),
             thumbnail: Default::default(),
             zoom: Default::default(),
             focus_prompt: false,

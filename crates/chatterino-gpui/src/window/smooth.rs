@@ -6,7 +6,7 @@
 //! What came is guessed as one line per message when it arrives, and
 //! corrected once the list has measured it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -57,10 +57,6 @@ impl Slide {
     }
 }
 
-/// The slide clock is running.
-#[derive(Default)]
-pub(super) struct SlideClock(Rc<Cell<bool>>);
-
 impl ChatWindow {
     /// Starts sliding the splits that just got messages at the bottom;
     /// `appended` is what each got while following them.
@@ -92,30 +88,18 @@ impl ChatWindow {
             state.start = Some(Instant::now());
             started = true;
         }
-        if !started || self.slide_clock.0.replace(true) {
-            return;
+        // The frames come from `animate_frames`, one per display refresh.
+        if started {
+            cx.notify();
         }
-        let running = self.slide_clock.0.clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let busy = this
-                    .update(cx, |this, cx| {
-                        cx.notify();
-                        this.splits
-                            .values()
-                            .any(|view| view.slide.state.borrow().shift() > 0.0)
-                    })
-                    .unwrap_or(false);
-                if !busy {
-                    break;
-                }
-            }
-            running.set(false);
-        })
-        .detach();
+    }
+
+    /// Asks for the next frame while a slide runs, so it moves at the
+    /// monitor's refresh rate (a timer would cap it near 60 Hz).
+    pub(super) fn slide_frames(&self) -> bool {
+        self.splits
+            .values()
+            .any(|view| view.slide.state.borrow().shift() > 0.0)
     }
 
     /// How far down a split's list is drawn now.

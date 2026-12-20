@@ -82,27 +82,18 @@ impl ChatWindow {
         }
         self.input_live.seen = seen;
         if started {
-            // Redraw through the pulse.
-            cx.spawn(async move |this, cx| {
-                let end = Instant::now() + PULSE;
-                while Instant::now() < end {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(16))
-                        .await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        return;
-                    }
-                }
-                let _ = this.update(cx, |this, cx| {
-                    let now = Instant::now();
-                    this.input_live
-                        .pulses
-                        .retain(|_, start| now.duration_since(*start) < PULSE);
-                    cx.notify();
-                });
-            })
-            .detach();
+            // The frames come from `animate_frames`.
+            cx.notify();
         }
+    }
+
+    /// Drops the finished pulses; true while one still runs.
+    pub(super) fn pulse_frames(&mut self) -> bool {
+        let now = Instant::now();
+        self.input_live
+            .pulses
+            .retain(|_, start| now.duration_since(*start) < PULSE);
+        !self.input_live.pulses.is_empty()
     }
 
     /// The input box's background, mid-pulse.
