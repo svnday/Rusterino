@@ -12,7 +12,6 @@ in the next stable release.
 
 ## 0.1.3
 
-
 - **User cards stay open** when you click outside them; close them with X.
   The old behavior is still available as "Automatically close user popup
   when it loses focus" in Settings > General.
