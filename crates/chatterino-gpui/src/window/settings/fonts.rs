@@ -89,7 +89,9 @@ impl SettingsWindow {
     }
 
     fn set_chat_font(&mut self, family: String, cx: &mut Context<Self>) {
-        self.update_settings(cx, |s| s.set(&keys::CHAT_FONT_FAMILY, family));
+        self.update_settings(cx, |s| {
+            chatterino_session::theme_colors::set_font(s, family)
+        });
     }
 
     /// Asks for font files, copies them into the `Fonts` folder, loads
@@ -155,7 +157,10 @@ impl SettingsWindow {
 
     /// The font section: the current font, a filter, the list and import.
     pub(super) fn font_section(&mut self, cx: &mut Context<Self>) -> Div {
-        let Some(current) = self.settings(cx).map(|s| s.get(&keys::CHAT_FONT_FAMILY)) else {
+        let Some(current) = self
+            .settings(cx)
+            .map(chatterino_session::theme_colors::font)
+        else {
             return div();
         };
         let look_font = self

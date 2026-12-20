@@ -13,6 +13,7 @@ mod accounts;
 mod choice;
 mod colors;
 mod fonts;
+mod saved_looks;
 pub(crate) use fonts::load_imported as load_imported_fonts;
 mod commands;
 mod font;
@@ -86,6 +87,8 @@ pub(super) struct SettingsWindow {
     colors: colors::ColorsPage,
     /// The GPUI Customization page's font list.
     fonts: fonts::FontPicker,
+    /// The GPUI Customization page's "save as theme" field.
+    saved_looks: saved_looks::SavedLooksRow,
     /// The Moderation and Plugins pages' state.
     moderation: moderation::ModerationState,
     /// The license shown over the About page.
@@ -265,7 +268,9 @@ impl SettingsWindow {
             focus_search: true,
             general: Rc::new(general::layout()),
             external: Rc::new(external_tools::layout()),
-            gpui_items: Rc::new(gpui_page::layout()),
+            gpui_items: Rc::new(gpui_page::layout_for(
+                &chat_entity.read(cx).session.settings,
+            )),
             dev: Rc::new(dev::layout()),
             ignores_users: Rc::new(ignores::users_layout()),
             notify_options: Rc::new(notifications::options_layout()),
@@ -279,6 +284,7 @@ impl SettingsWindow {
             hotkeys: hotkeys::HotkeysState::default(),
             colors: colors::ColorsPage::default(),
             fonts: fonts::FontPicker::default(),
+            saved_looks: saved_looks::SavedLooksRow::default(),
             moderation: moderation::ModerationState::default(),
             choice: choice::ChoiceState::default(),
             license: None,

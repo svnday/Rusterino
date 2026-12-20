@@ -415,7 +415,9 @@ impl ChatWindow {
                 cx,
             ),
         };
-        let look = super::looks::Look::from_setting(&self.session.settings.get(&keys::GPUI_LOOK));
+        let look = super::looks::Look::from_setting(&chatterino_session::theme_colors::base_look(
+            &self.session.settings,
+        ));
         options.window_background = super::polish::backdrop(
             self.mica(),
             super::polish::Prism::from_settings(look, &self.session.settings),

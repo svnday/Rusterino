@@ -2,6 +2,11 @@
 //! picked for parts of the window, laid over the current look or theme.
 //! Saved in `/appearance/gpuiCustomColors` as a JSON object of part id to
 //! `#rrggbb`.
+//!
+//! Saved themes: a look, its colors and a font under a name, kept in
+//! `/appearance/gpuiSavedLooks` and picked in the Look dropdown as
+//! `saved:<name>`. While one is picked, the colors and the font the
+//! customizer edits are that theme's.
 
 use std::collections::BTreeMap;
 
@@ -176,14 +181,102 @@ impl Part {
     }
 }
 
-/// The saved custom colors, part id to color.
-pub fn load(settings: &Settings) -> BTreeMap<String, Rgba> {
-    let text = settings.get(&keys::GPUI_CUSTOM_COLORS);
-    let map: BTreeMap<String, String> = serde_json::from_str(&text).unwrap_or_default();
+/// What the Look setting stores for a saved theme: this, then its name.
+pub const SAVED_PREFIX: &str = "saved:";
+
+/// A theme the user saved under a name.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedLook {
+    /// The built-in look it starts from (`classic`, `ember`, ...).
+    pub look: String,
+    /// Part id to `#rrggbb`.
+    #[serde(default)]
+    pub colors: BTreeMap<String, String>,
+    /// The chat font; `None` keeps the font setting.
+    #[serde(default)]
+    pub font: Option<String>,
+}
+
+/// Every saved theme, by name.
+pub fn saved_looks(settings: &Settings) -> BTreeMap<String, SavedLook> {
+    serde_json::from_str(&settings.get(&keys::GPUI_SAVED_LOOKS)).unwrap_or_default()
+}
+
+fn store_saved(settings: &mut Settings, looks: &BTreeMap<String, SavedLook>) {
+    settings.set(
+        &keys::GPUI_SAVED_LOOKS,
+        serde_json::to_string(looks).unwrap_or_default(),
+    );
+}
+
+/// The saved theme picked in the Look dropdown, if one is.
+pub fn active_saved(settings: &Settings) -> Option<(String, SavedLook)> {
+    let value = settings.get(&keys::GPUI_LOOK);
+    let name = value.strip_prefix(SAVED_PREFIX)?;
+    let look = saved_looks(settings).remove(name)?;
+    Some((name.to_owned(), look))
+}
+
+/// The built-in look in use: the picked one, or the one a picked saved
+/// theme starts from.
+pub fn base_look(settings: &Settings) -> String {
+    match active_saved(settings) {
+        Some((_, saved)) => saved.look,
+        None => settings.get(&keys::GPUI_LOOK),
+    }
+}
+
+/// The chat font: a picked saved theme's, else the font setting.
+pub fn font(settings: &Settings) -> String {
+    active_saved(settings)
+        .and_then(|(_, saved)| saved.font)
+        .unwrap_or_else(|| settings.get(&keys::CHAT_FONT_FAMILY))
+}
+
+/// Changes the chat font, in the picked saved theme if there is one.
+pub fn set_font(settings: &mut Settings, family: String) {
+    if let Some((name, mut saved)) = active_saved(settings) {
+        saved.font = Some(family);
+        let mut looks = saved_looks(settings);
+        looks.insert(name, saved);
+        store_saved(settings, &looks);
+    } else {
+        settings.set(&keys::CHAT_FONT_FAMILY, family);
+    }
+}
+
+fn parse_map(map: BTreeMap<String, String>) -> BTreeMap<String, Rgba> {
     map.into_iter()
         .filter(|(id, _)| PARTS.iter().any(|p| p.id == id))
         .filter_map(|(id, hex)| Some((id, parse_color(&hex)?)))
         .collect()
+}
+
+/// The custom colors in use, part id to color: the picked saved theme's,
+/// else the unsaved ones.
+pub fn load(settings: &Settings) -> BTreeMap<String, Rgba> {
+    if let Some((_, saved)) = active_saved(settings) {
+        return parse_map(saved.colors);
+    }
+    let text = settings.get(&keys::GPUI_CUSTOM_COLORS);
+    parse_map(serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// Stores the colors in use, where [`load`] reads them.
+fn store(settings: &mut Settings, map: BTreeMap<String, String>) {
+    if let Some((name, mut saved)) = active_saved(settings) {
+        saved.colors = map;
+        let mut looks = saved_looks(settings);
+        looks.insert(name, saved);
+        store_saved(settings, &looks);
+    } else if map.is_empty() {
+        settings.set(&keys::GPUI_CUSTOM_COLORS, String::new());
+    } else {
+        settings.set(
+            &keys::GPUI_CUSTOM_COLORS,
+            serde_json::to_string(&map).unwrap_or_default(),
+        );
+    }
 }
 
 /// Sets one part's custom color, or clears it with `None`.
@@ -196,15 +289,47 @@ pub fn set(settings: &mut Settings, id: &str, color: Option<Rgba>) {
         Some(c) => map.insert(id.to_owned(), to_hex(c)),
         None => map.remove(id),
     };
-    settings.set(
-        &keys::GPUI_CUSTOM_COLORS,
-        serde_json::to_string(&map).unwrap_or_default(),
-    );
+    store(settings, map);
 }
 
-/// Forgets every custom color.
+/// Forgets every custom color (of the picked saved theme, if any).
 pub fn reset(settings: &mut Settings) {
-    settings.set(&keys::GPUI_CUSTOM_COLORS, String::new());
+    store(settings, BTreeMap::new());
+}
+
+/// Saves the look, colors and font in use as `name` (replacing a theme
+/// of that name) and picks it. `false` for an empty name.
+pub fn save_as(settings: &mut Settings, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let saved = SavedLook {
+        look: base_look(settings),
+        colors: load(settings)
+            .into_iter()
+            .map(|(id, c)| (id, to_hex(c)))
+            .collect(),
+        font: Some(font(settings)),
+    };
+    let mut looks = saved_looks(settings);
+    looks.insert(name.to_owned(), saved);
+    store_saved(settings, &looks);
+    settings.set(&keys::GPUI_LOOK, format!("{SAVED_PREFIX}{name}"));
+    true
+}
+
+/// Deletes the saved theme `name`; if it was picked, its base look is
+/// picked instead.
+pub fn delete_saved(settings: &mut Settings, name: &str) {
+    let mut looks = saved_looks(settings);
+    let Some(saved) = looks.remove(name) else {
+        return;
+    };
+    store_saved(settings, &looks);
+    if settings.get(&keys::GPUI_LOOK) == format!("{SAVED_PREFIX}{name}") {
+        settings.set(&keys::GPUI_LOOK, saved.look);
+    }
 }
 
 /// Lays the custom colors over `theme`.
@@ -277,6 +402,25 @@ pub fn to_hsv([r, g, b, _]: Rgba) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_themes_keep_their_own_colors_and_font() {
+        let mut s = Settings::in_memory();
+        s.set(&keys::GPUI_LOOK, "ember".to_owned());
+        set(&mut s, "accent", Some([1, 2, 3, 255]));
+        assert!(save_as(&mut s, "Mine"));
+        assert_eq!(s.get(&keys::GPUI_LOOK), "saved:Mine");
+        assert_eq!(base_look(&s), "ember");
+        // Edits now go to the saved theme, not the unsaved colors.
+        set(&mut s, "accent", Some([9, 9, 9, 255]));
+        set_font(&mut s, "Consolas".to_owned());
+        assert_eq!(load(&s)["accent"], [9, 9, 9, 255]);
+        assert_eq!(font(&s), "Consolas");
+        delete_saved(&mut s, "Mine");
+        assert_eq!(s.get(&keys::GPUI_LOOK), "ember");
+        assert_eq!(load(&s)["accent"], [1, 2, 3, 255]);
+        assert!(saved_looks(&s).is_empty());
+    }
 
     #[test]
     fn hex_round_trips() {

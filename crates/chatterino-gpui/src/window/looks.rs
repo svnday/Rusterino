@@ -195,9 +195,8 @@ impl Look {
     /// A chat font family the look uses instead of the chat font setting.
     pub(super) fn font(self) -> Option<&'static str> {
         match self {
-            Look::Terminal if cfg!(windows) => Some("Cascadia Mono"),
-            // The font Windows PowerShell's console window uses.
-            Look::PowerShell if cfg!(windows) => Some("Consolas"),
+            // Windows Terminal's font.
+            Look::Terminal | Look::PowerShell if cfg!(windows) => Some("Cascadia Mono"),
             Look::Terminal | Look::PowerShell => Some("DejaVu Sans Mono"),
             _ => None,
         }

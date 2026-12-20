@@ -83,6 +83,9 @@ settings! {
     /// Rusterino (GPUI only): colors picked in Settings > GPUI Customization,
     /// a JSON object of window part to `#rrggbb`, laid over the look.
     GPUI_CUSTOM_COLORS: String = "/appearance/gpuiCustomColors", String::new();
+    /// Rusterino (GPUI only): themes saved under a name, a JSON object of
+    /// name to look, colors and font (`theme_colors::SavedLook`).
+    GPUI_SAVED_LOOKS: String = "/appearance/gpuiSavedLooks", String::new();
     /// Rusterino (GPUI only): how see-through the Prism look's panels
     /// are, in percent (0 = solid).
     GLASS_TRANSPARENCY: i32 = "/appearance/glassTransparency", 50;
