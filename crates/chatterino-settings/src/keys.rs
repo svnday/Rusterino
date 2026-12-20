@@ -80,6 +80,10 @@ settings! {
     /// Rusterino (GPUI only): the window's look: "classic" (the chosen
     /// theme, Chatterino's shapes), "ember", "obsidian" or "studio".
     GPUI_LOOK: String = "/appearance/gpuiLook", "classic".to_owned();
+    /// Rusterino (GPUI only): user cards, search and chatter lists open as
+    /// borderless windows with rounded corners, a soft shadow and their own
+    /// header, instead of normal Windows frames.
+    ROUNDED_POPUPS: bool = "/appearance/roundedPopups", false;
     /// Rusterino (GPUI only): colors picked in Settings > GPUI Customization,
     /// a JSON object of window part to `#rrggbb`, laid over the look.
     GPUI_CUSTOM_COLORS: String = "/appearance/gpuiCustomColors", String::new();
