@@ -1,4 +1,5 @@
-//! The "GPUI colors" page (Rusterino's own): pick a part of the window,
+//! The "GPUI Customization" page (Rusterino's own): the chat font (see
+//! `fonts.rs`), then the colors: pick a part of the window,
 //! then its color on a hue/saturation wheel with a brightness bar, or by
 //! typing a hex code. The colors lie over the current look or theme and
 //! show in the main window at once. Model: `chatterino_session::theme_colors`.
@@ -345,18 +346,27 @@ impl SettingsWindow {
             );
 
         div()
+            .id("customization-page")
             .size_full()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(div().text_color(color(TITLE)).text_size(px(16.0)).child("GPUI colors"))
+            .child(
+                div()
+                    .text_color(color(TITLE))
+                    .text_size(px(16.0))
+                    .child("GPUI Customization"),
+            )
+            .child(self.font_section(cx))
+            .child(div().text_color(color(TITLE)).child("Colors"))
             .child(div().text_color(color(DESCRIPTION)).child(
                 "Recolor any part of the window. Your colors go over the look picked on the GPUI page and change the main window right away. GPUI renderer only.",
             ))
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
+                    .flex_none()
+                    .h(px(440.0))
                     .flex()
                     .gap(px(20.0))
                     .child(list)

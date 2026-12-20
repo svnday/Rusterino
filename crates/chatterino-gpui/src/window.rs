@@ -36,6 +36,7 @@ mod scrollbar;
 mod search;
 mod selection;
 mod settings;
+pub(crate) use settings::load_imported_fonts;
 mod smooth;
 mod split_drag;
 mod split_filters;
@@ -210,7 +211,7 @@ pub struct ChatWindow {
     theme: Theme,
     /// The GPUI look (Settings > GPUI > Look).
     look: looks::Look,
-    /// `theme` before the custom colors (Settings > GPUI colors).
+    /// `theme` before the custom colors (Settings > GPUI Customization).
     base_theme: Theme,
     /// Each OS window's backdrop as last set: blurred or not.
     backdrops: HashMap<u64, bool>,

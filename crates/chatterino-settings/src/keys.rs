@@ -80,7 +80,7 @@ settings! {
     /// Rusterino (GPUI only): the window's look: "classic" (the chosen
     /// theme, Chatterino's shapes), "ember", "obsidian" or "studio".
     GPUI_LOOK: String = "/appearance/gpuiLook", "classic".to_owned();
-    /// Rusterino (GPUI only): colors picked in Settings > GPUI colors,
+    /// Rusterino (GPUI only): colors picked in Settings > GPUI Customization,
     /// a JSON object of window part to `#rrggbb`, laid over the look.
     GPUI_CUSTOM_COLORS: String = "/appearance/gpuiCustomColors", String::new();
     /// Rusterino (GPUI only): how opaque the Prism look's panels
