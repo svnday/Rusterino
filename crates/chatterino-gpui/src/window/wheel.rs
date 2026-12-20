@@ -191,6 +191,7 @@ impl ChatWindow {
             return None;
         }
         let view = self.splits.get(&split)?;
+        let picker = self.picker_size(split);
         let id = self.chats.get(&split)?.entity_id();
         Some(wheel(
             view.list.clone(),
@@ -198,6 +199,7 @@ impl ChatWindow {
             id,
             multiplier,
             smooth,
+            picker,
         ))
     }
 }
@@ -208,6 +210,7 @@ fn wheel(
     view: EntityId,
     multiplier: f32,
     smooth: bool,
+    picker: Option<[f32; 2]>,
 ) -> gpui::AnyElement {
     canvas(
         |_, _, _| (),
@@ -219,6 +222,20 @@ fn wheel(
                     || !list.viewport_bounds().contains(&event.position)
                 {
                     return;
+                }
+                // The emote picker lies over the chat's bottom right
+                // corner and scrolls itself.
+                if let Some([w, h]) = picker {
+                    let view = list.viewport_bounds();
+                    let (w, h) = (
+                        w.min(f32::from(view.size.width) - 8.0),
+                        h.min(f32::from(view.size.height) - 8.0),
+                    );
+                    let right = view.origin.x + view.size.width - px(4.0);
+                    let bottom = view.origin.y + view.size.height - px(4.0);
+                    if event.position.x >= right - px(w) && event.position.y >= bottom - px(h) {
+                        return;
+                    }
                 }
                 let touchpad = matches!(event.delta, ScrollDelta::Pixels(_));
                 let delta: Pixels = event.delta.pixel_delta(px(LINE)).y;

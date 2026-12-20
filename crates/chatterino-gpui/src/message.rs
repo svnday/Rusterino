@@ -1514,7 +1514,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     let mut row = std::mem::replace(&mut out.row, div());
     if style.shadow.is_some() {
         // A shadow copy is only the text.
-    } else if out.assets.channel.starts_with('/') {
+    } else if out.assets.channel.starts_with('/') && !out.assets.channel.starts_with("/multi:") {
         // `Channel::shouldIgnoreHighlights`: special channels such as
         // /mentions don't paint highlights (the message already is one).
     } else if msg.highlighted
@@ -1541,15 +1541,54 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
         row = row.on_children_prepainted(move |bounds, _, _| on_layout(seq, bounds));
     }
     let on = out.assets.on_action.clone();
-    let hit = out.link_hit;
-    let image_hit = out.image_hit;
-    let row = row
-        .id(("message", seq))
-        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-            let link = hit.borrow_mut().take();
-            let images = std::mem::take(&mut *image_hit.borrow_mut());
-            on(ChatAction::Menu { seq, link, images }, window, cx);
-        });
+    let hit = out.link_hit.clone();
+    let image_hit = out.image_hit.clone();
+    // A right click on a chat message's text mentions its sender, and
+    // with the name's modifier (Shift) replies; Ctrl or Alt keeps the
+    // context menu, and links and images always get it.
+    let sender = (msg.kind == MessageKind::Chat && style.shadow.is_none())
+        .then(|| {
+            let user = match &msg.sender.login {
+                Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => {
+                    login.to_string()
+                }
+                _ => msg.sender.display_name.to_string(),
+            };
+            out.sender_right_click(msg, &user)
+        })
+        .flatten();
+    let row =
+        row.id(("message", seq))
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let link = hit.borrow_mut().take();
+                let images = std::mem::take(&mut *image_hit.borrow_mut());
+                if link.is_none()
+                    && images.is_empty()
+                    && !event.modifiers.control
+                    && !event.modifiers.alt
+                    && let Some(right) = &sender
+                {
+                    let action = match right {
+                        RightClick::Always(action) => Some(action),
+                        RightClick::Sender {
+                            plain,
+                            modified,
+                            modifier,
+                        } => {
+                            if only_modifier_held(*modifier, event.modifiers) {
+                                modified.as_ref()
+                            } else {
+                                plain.as_ref()
+                            }
+                        }
+                    };
+                    if let Some(action) = action {
+                        on(action.clone(), window, cx);
+                    }
+                    return;
+                }
+                on(ChatAction::Menu { seq, link, images }, window, cx);
+            });
     // `MessageLayout::paint`: the client icon, 16 px at the right edge,
     // left of the scrollbar padding.
     let icon = client_icon(style, msg.client).filter(|_| style.shadow.is_none());

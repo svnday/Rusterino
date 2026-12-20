@@ -353,6 +353,14 @@ impl ChatWindow {
 
     /// The picker, drawn over the bottom of `split`'s chat, which is
     /// `width` by `height`.
+    /// The picker's size when it is open over `split`.
+    pub(super) fn picker_size(&self, split: SplitId) -> Option<[f32; 2]> {
+        self.picker
+            .as_ref()
+            .filter(|p| p.split == split)
+            .map(|_| [WIDTH, HEIGHT])
+    }
+
     pub(super) fn emote_picker(
         &self,
         split: SplitId,
