@@ -827,6 +827,7 @@ mod tests {
                 "External tools",
                 "Plugins",
                 "GPUI",
+                "GPUI colors",
                 "Dev",
                 "About"
             ]
