@@ -158,17 +158,16 @@ impl Look {
                 spread_radius: px(0.0),
                 inset: false,
             }],
-            // A bright inner top edge, like light on glass.
-            Look::Glass => vec![
-                soft(0.30),
-                BoxShadow {
-                    color: hsla(0.0, 0.0, 1.0, 0.12),
-                    offset: point(px(0.0), px(1.0)),
-                    blur_radius: px(0.0),
-                    spread_radius: px(0.0),
-                    inset: true,
-                },
-            ],
+            // A bright inner top edge, like light on glass. No drop
+            // shadow: it would show through the see-through card and
+            // darken it.
+            Look::Glass => vec![BoxShadow {
+                color: hsla(0.0, 0.0, 1.0, 0.12),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            }],
             Look::Porcelain => vec![soft(0.10)],
             _ => vec![soft(0.35)],
         }

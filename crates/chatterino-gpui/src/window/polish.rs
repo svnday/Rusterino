@@ -74,6 +74,20 @@ impl ChatWindow {
         }
     }
 
+    /// The color behind everything (the window, the gaps between
+    /// splits). Under Prism only a faint tint, so the panels on top are
+    /// the one see-through layer: stacked half-clear layers add up to
+    /// nearly solid.
+    pub(super) fn backdrop_fill(&self, color: Rgba) -> Rgba {
+        match self.glass_opacity() {
+            Some(alpha) => Rgba {
+                a: color.a * alpha * 0.25,
+                ..color
+            },
+            None => self.chrome(color),
+        }
+    }
+
     /// Prism on Windows: how opaque its panels are (the
     /// "Glass opacity" setting). `None` for other looks, and where there's
     /// no blurred backdrop to show through.
