@@ -256,8 +256,6 @@ impl ChatWindow {
                 cx.notify();
             })
             .checked(locked),
-            // GPUI can't change it for an open window: it applies to the
-            // windows opened afterwards.
             MenuEntry::item("Top most window", move |this, cx| {
                 this.session.settings.set(&keys::WINDOW_TOP_MOST, !top_most);
                 cx.notify();

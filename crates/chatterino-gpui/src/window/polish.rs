@@ -111,6 +111,21 @@ pub(super) fn set_prism(window: &gpui::Window, prism: Prism, mica: bool) {
     );
 }
 
+/// Applies "Always on top" to an open window. GPUI's `Floating` kind does
+/// nothing on Windows, so the OS call is made here.
+#[cfg(windows)]
+pub(super) fn set_top_most(window: &gpui::Window, top_most: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(win) = handle.as_raw()
+    {
+        chatterino_browser::set_topmost(win.hwnd.get(), top_most);
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn set_top_most(_window: &gpui::Window, _top_most: bool) {}
+
 #[cfg(not(windows))]
 pub(super) fn set_prism(_window: &gpui::Window, _prism: Prism, _mica: bool) {}
 
