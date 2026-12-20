@@ -28,7 +28,7 @@ use chatterino_session::settings_pages::table::filter_search_results;
 use chatterino_session::settings_pages::tabs::{self, Gap, Preference, TABS, Tab};
 use chatterino_session::settings_pages::view::{self, Item, PageContext};
 use chatterino_session::settings_pages::{
-    commands as commands_model, external_tools, filters, general, ignores,
+    commands as commands_model, dev, external_tools, filters, general, gpui as gpui_page, ignores,
     moderation as moderation_model, nicknames, notifications, page_context,
     plugins as plugins_model,
 };
@@ -63,6 +63,8 @@ pub(super) struct SettingsWindow {
     focus_search: bool,
     general: Rc<Vec<Item>>,
     external: Rc<Vec<Item>>,
+    gpui_items: Rc<Vec<Item>>,
+    dev: Rc<Vec<Item>>,
     /// The Ignores page's "Users" tab and the Live Notifications
     /// "Options" tab, as setting rows.
     ignores_users: Rc<Vec<Item>>,
@@ -256,6 +258,8 @@ impl SettingsWindow {
             focus_search: true,
             general: Rc::new(general::layout()),
             external: Rc::new(external_tools::layout()),
+            gpui_items: Rc::new(gpui_page::layout()),
+            dev: Rc::new(dev::layout()),
             ignores_users: Rc::new(ignores::users_layout()),
             notify_options: Rc::new(notifications::options_layout()),
             tables: table::Tables::default(),
@@ -388,6 +392,8 @@ impl SettingsWindow {
         match tab {
             Tab::General => query.is_empty() || view::filter(&self.general, query).any,
             Tab::ExternalTools => query.is_empty() || view::filter(&self.external, query).any,
+            Tab::Gpui => query.is_empty() || view::filter(&self.gpui_items, query).any,
+            Tab::Dev => query.is_empty() || view::filter(&self.dev, query).any,
             Tab::Accounts => query.is_empty() || accounts::matches(settings, query),
             Tab::Nicknames => nicknames::filter(settings, query),
             Tab::Filters => filters::filter(settings, query),
@@ -468,6 +474,16 @@ impl SettingsWindow {
             Tab::ExternalTools => {
                 let items = self.external.clone();
                 self.rows(Tab::ExternalTools, &items, false, page_ctx, window, cx)
+                    .into_any_element()
+            }
+            Tab::Gpui => {
+                let items = self.gpui_items.clone();
+                self.rows(Tab::Gpui, &items, false, page_ctx, window, cx)
+                    .into_any_element()
+            }
+            Tab::Dev => {
+                let items = self.dev.clone();
+                self.rows(Tab::Dev, &items, false, page_ctx, window, cx)
                     .into_any_element()
             }
             Tab::Accounts => self.accounts_page(cx).into_any_element(),

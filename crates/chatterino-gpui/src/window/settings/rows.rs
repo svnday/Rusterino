@@ -98,6 +98,8 @@ impl SettingsWindow {
     fn items(&self, tab: Tab) -> Rc<Vec<Item>> {
         match tab {
             Tab::ExternalTools => self.external.clone(),
+            Tab::Gpui => self.gpui_items.clone(),
+            Tab::Dev => self.dev.clone(),
             Tab::Ignores => self.ignores_users.clone(),
             Tab::LiveNotifications => self.notify_options.clone(),
             _ => self.general.clone(),

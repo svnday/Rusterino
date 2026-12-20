@@ -17,6 +17,8 @@ pub enum Tab {
     LiveNotifications,
     ExternalTools,
     Plugins,
+    Gpui,
+    Dev,
     About,
 }
 
@@ -62,7 +64,7 @@ const fn t(tab: Tab, name: &'static str, icon: &'static str, gap: Gap) -> TabEnt
 }
 
 /// `SettingsDialog::addTabs`, in the same order and sections.
-pub const TABS: [TabEntry; 13] = [
+pub const TABS: [TabEntry; 15] = [
     t(Tab::General, "General", "about.svg", Gap::None),
     t(Tab::Accounts, "Accounts", "accounts.svg", Gap::Section),
     t(Tab::Nicknames, "Nicknames", "accounts.svg", Gap::None),
@@ -90,6 +92,8 @@ pub const TABS: [TabEntry; 13] = [
         Gap::None,
     ),
     t(Tab::Plugins, "Plugins", "plugins.svg", Gap::None),
+    t(Tab::Gpui, "GPUI", "plugins.svg", Gap::Section),
+    t(Tab::Dev, "Dev", "externaltools.svg", Gap::None),
     t(Tab::About, "About", "about.svg", Gap::Bottom),
 ];
 

@@ -4,9 +4,11 @@
 
 pub mod about;
 pub mod commands;
+pub mod dev;
 pub mod external_tools;
 pub mod filters;
 pub mod general;
+pub mod gpui;
 pub mod highlights;
 pub mod hotkeys;
 pub mod ignores;
