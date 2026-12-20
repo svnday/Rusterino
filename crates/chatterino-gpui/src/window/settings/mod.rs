@@ -12,6 +12,8 @@ mod about;
 mod accounts;
 mod choice;
 mod colors;
+mod fonts;
+pub(crate) use fonts::load_imported as load_imported_fonts;
 mod commands;
 mod font;
 mod highlights;
@@ -80,8 +82,10 @@ pub(super) struct SettingsWindow {
     highlights: highlights::HighlightsState,
     /// The Hotkeys page's list, selection and open dialog.
     hotkeys: hotkeys::HotkeysState,
-    /// The GPUI colors page's picker.
+    /// The GPUI Customization page's color and font pickers.
     colors: colors::ColorsPage,
+    /// The GPUI Customization page's font list.
+    fonts: fonts::FontPicker,
     /// The Moderation and Plugins pages' state.
     moderation: moderation::ModerationState,
     /// The license shown over the About page.
@@ -274,6 +278,7 @@ impl SettingsWindow {
             highlights: highlights::HighlightsState::default(),
             hotkeys: hotkeys::HotkeysState::default(),
             colors: colors::ColorsPage::default(),
+            fonts: fonts::FontPicker::default(),
             moderation: moderation::ModerationState::default(),
             choice: choice::ChoiceState::default(),
             license: None,
@@ -419,7 +424,7 @@ impl SettingsWindow {
 
     fn tab_list(&self, visible: &[bool], cx: &mut Context<Self>) -> impl IntoElement {
         let mut list = div()
-            .w(px(150.0))
+            .w(px(170.0))
             .flex_none()
             .h_full()
             .flex()
@@ -626,13 +631,22 @@ impl Render for SettingsWindow {
 /// The settings window, so the main window can find it again.
 pub(super) type Handle = WindowHandle<SettingsWindow>;
 
-/// The GPUI colors page matches its title and its parts' names.
+/// The GPUI Customization page matches its title, its parts' names and fonts.
 fn colors_match(query: &str) -> bool {
     let query = query.to_lowercase();
     query.is_empty()
-        || ["gpui colors", "color", "colour", "theme", "hex"]
-            .iter()
-            .any(|w| w.contains(&query) || query.contains(w))
+        || [
+            "gpui customization",
+            "customize",
+            "color",
+            "colour",
+            "theme",
+            "hex",
+            "font",
+            "import",
+        ]
+        .iter()
+        .any(|w| w.contains(&query) || query.contains(w))
         || chatterino_session::theme_colors::PARTS
             .iter()
             .any(|p| p.label.to_lowercase().contains(&query))

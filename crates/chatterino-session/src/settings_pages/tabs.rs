@@ -95,7 +95,12 @@ pub const TABS: [TabEntry; 16] = [
     ),
     t(Tab::Plugins, "Plugins", "plugins.svg", Gap::None),
     t(Tab::Gpui, "GPUI", "plugins.svg", Gap::Section),
-    t(Tab::GpuiColors, "GPUI colors", "plugins.svg", Gap::None),
+    t(
+        Tab::GpuiColors,
+        "GPUI Customization",
+        "plugins.svg",
+        Gap::None,
+    ),
     t(Tab::Dev, "Dev", "externaltools.svg", Gap::None),
     t(Tab::About, "About", "about.svg", Gap::Bottom),
 ];
@@ -152,7 +157,7 @@ mod tests {
                 "External tools",
                 "Plugins",
                 "GPUI",
-                "GPUI colors",
+                "GPUI Customization",
                 "Dev",
                 "About"
             ]

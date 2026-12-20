@@ -435,7 +435,7 @@ impl SettingsDialog {
                     pending.extend(actions);
                 }
                 Tab::GpuiColors => {
-                    ui.label("GPUI colors only change the GPUI renderer. Switch to it under General > Advanced > Renderer to pick colors.");
+                    ui.label("GPUI Customization (colors and fonts) only changes the GPUI renderer. Switch to it under General > Advanced > Renderer to use it.");
                 }
                 Tab::About => self.about.show(ui, page_ctx),
                 Tab::LiveNotifications => self.notifications.show(ui, settings),
@@ -827,7 +827,7 @@ mod tests {
                 "External tools",
                 "Plugins",
                 "GPUI",
-                "GPUI colors",
+                "GPUI Customization",
                 "Dev",
                 "About"
             ]

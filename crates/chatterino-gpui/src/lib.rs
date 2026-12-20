@@ -38,6 +38,8 @@ pub fn run(
     };
     gpui::Application::with_platform(platform).run(move |cx: &mut App| {
         input::bind_keys(cx);
+        // Imported fonts before any text is laid out.
+        window::load_imported_fonts(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

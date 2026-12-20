@@ -13,6 +13,7 @@ mod chat_options;
 pub mod chatter_list;
 pub mod commands;
 pub mod crash;
+pub mod custom_fonts;
 pub mod emotes;
 pub mod followed_channels;
 pub mod hotkeys;
