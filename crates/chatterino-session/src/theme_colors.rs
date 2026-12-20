@@ -458,7 +458,9 @@ pub fn parse_hex(text: &str) -> Option<Rgba> {
         return None;
     }
     match hex.len() {
-        3 | 6 => parse_color(&format!("#{hex}")),
+        // 8: `#AARRGGBB` as in Chatterino themes; the alpha is dropped,
+        // as custom colors are solid.
+        3 | 6 | 8 => parse_color(&format!("#{hex}")).map(|[r, g, b, _]| [r, g, b, 255]),
         _ => None,
     }
 }
@@ -557,6 +559,8 @@ mod tests {
         assert_eq!(parse_hex("#E5484D"), Some([0xe5, 0x48, 0x4d, 0xff]));
         assert_eq!(parse_hex("fff"), Some([255, 255, 255, 255]));
         assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("#80E5484D"), Some([0xe5, 0x48, 0x4d, 0xff]));
+        assert_eq!(parse_hex(" E5484D "), Some([0xe5, 0x48, 0x4d, 0xff]));
         assert_eq!(parse_hex("zzzzzz"), None);
         assert_eq!(to_hex([0xe5, 0x48, 0x4d, 0xff]), "#e5484d");
     }
