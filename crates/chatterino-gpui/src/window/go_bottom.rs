@@ -66,6 +66,7 @@ impl ChatWindow {
                                     {
                                         return true;
                                     }
+                                    view.slide.stop();
                                     view.list.scroll_to_end();
                                     view.list.set_follow_mode(FollowMode::Tail);
                                     cx.notify();
