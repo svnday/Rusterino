@@ -95,13 +95,18 @@ pub(super) fn set_prism(window: &gpui::Window, prism: Prism, mica: bool) {
     let RawWindowHandle::Win32(win) = handle.as_raw() else {
         return;
     };
+    // Only acrylic needs the frame over the whole window. For Blur and
+    // Clear an extended frame without a system backdrop makes DWM paint
+    // its solid caption color behind the app (the dark gray / accent blue
+    // seen on Windows 11), so those keep the plain frame and rely on
+    // GPUI's see-through swapchain alone.
     let (extend, kind) = match prism {
         Prism::Frosted => (true, 3),
-        Prism::Blur | Prism::Clear => (true, 1),
+        Prism::Blur | Prism::Clear => (false, 1),
         Prism::Off => (false, if mica { 2 } else { 1 }),
     };
     let (frame, set) = chatterino_browser::set_frosted_backdrop(win.hwnd.get(), extend, kind);
-    tracing::info!(
+    tracing::warn!(
         "prism backdrop {prism:?}: extend frame hr={frame:#x}, backdrop type {kind} hr={set:#x}"
     );
 }

@@ -83,6 +83,9 @@ fn layout_with(saved: &[String]) -> Vec<Item> {
             ],
         )
         .tooltip("What shows behind Prism's see-through panels. Windows 11 only.")
+        .description(
+            "Needs Windows' \"Transparency effects\" turned on (Settings > Personalization > Colors), and Energy saver off. Without them Windows draws the backdrop as a solid color.",
+        )
         .visible_if(prism_selected),
     );
     #[cfg(windows)]
