@@ -23,7 +23,7 @@ pub(super) struct PaintOptions {
 }
 
 impl PaintOptions {
-    /// Liquid Glass: alternate rows only lighten the see-through glass a
+    /// Prism: alternate rows only lighten the see-through glass a
     /// little instead of covering it.
     pub(super) fn frost(&mut self) {
         if let Some(c) = &mut self.alternate {

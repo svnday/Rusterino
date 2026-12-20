@@ -74,7 +74,7 @@ impl ChatWindow {
         }
     }
 
-    /// Liquid Glass on Windows: how opaque its panels are (the
+    /// Prism on Windows: how opaque its panels are (the
     /// "Glass opacity" setting). `None` for other looks, and where there's
     /// no blurred backdrop to show through.
     pub(super) fn glass_opacity(&self) -> Option<f32> {
@@ -83,7 +83,7 @@ impl ChatWindow {
         })
     }
 
-    /// A panel's fill, see-through under Liquid Glass so the frosted
+    /// A panel's fill, see-through under Prism so the frosted
     /// desktop shows.
     pub(super) fn glass_fill(&self, color: Rgba) -> Rgba {
         match self.glass_opacity() {

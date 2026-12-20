@@ -83,7 +83,7 @@ settings! {
     /// Rusterino (GPUI only): colors picked in Settings > GPUI colors,
     /// a JSON object of window part to `#rrggbb`, laid over the look.
     GPUI_CUSTOM_COLORS: String = "/appearance/gpuiCustomColors", String::new();
-    /// Rusterino (GPUI only): how opaque the Liquid Glass look's panels
+    /// Rusterino (GPUI only): how opaque the Prism look's panels
     /// are, in percent.
     GLASS_OPACITY: i32 = "/appearance/glassOpacity", 55;
     /// C++ `showTimestamps`.

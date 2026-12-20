@@ -1079,7 +1079,7 @@ impl ChatWindow {
     /// open prompt. [`Self::render_in`] says which window.
     fn window_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.style.pixels_per_point = window.scale_factor();
-        // Liquid Glass blurs the desktop behind the window; other looks
+        // Prism blurs the desktop behind the window; other looks
         // go back to Mica or opaque. Applied when the look changes.
         let blurred = self.look.blurred_backdrop();
         let uid = self.window().uid.0;
