@@ -39,7 +39,7 @@ impl Badges {
 
 /// Which of the extra badge lists are on (`showBadgesFfzAp` and friends);
 /// a list only loads while its badge is shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExtraBadgeToggles {
     pub ffzap: bool,
     pub bluzyrino: bool,
@@ -48,20 +48,6 @@ pub struct ExtraBadgeToggles {
     pub badgehq: bool,
     pub homies_supporter: bool,
     pub homies_custom: bool,
-}
-
-impl Default for ExtraBadgeToggles {
-    fn default() -> Self {
-        Self {
-            ffzap: false,
-            bluzyrino: false,
-            jilchat: false,
-            wydios: false,
-            badgehq: false,
-            homies_supporter: false,
-            homies_custom: false,
-        }
-    }
 }
 
 impl ExtraBadgeToggles {
