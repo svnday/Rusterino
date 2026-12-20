@@ -1218,6 +1218,7 @@ impl Row<'_, '_> {
             .text_size(small)
             .line_height(small * 1.3)
             .overflow_hidden();
+        line = line.child(reply_curve(style.ink(style.system), small * 1.3));
         let lead = div()
             .flex_none()
             .text_color(style.ink(style.system))
@@ -1773,4 +1774,36 @@ fn build<'a, 'b>(
         }
     }
     out
+}
+
+/// `ReplyCurveLayoutElement::paint`: a line rising from the bottom that
+/// bends right toward the reply's context (width 18, pen 1.5, corner
+/// radius 6 and margin 2, as in the C++).
+fn reply_curve(color: Rgba, height: Pixels) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let (radius, margin) = (6.0_f32, 2.0_f32);
+            let left = bounds.left() + px(margin + 4.0);
+            let mid = bounds.top() + bounds.size.height * 0.5;
+            let bottom = bounds.bottom() + px(margin);
+            let mut path = gpui::PathBuilder::stroke(px(1.5));
+            path.move_to(gpui::point(left, bottom));
+            path.line_to(gpui::point(left, mid + px(radius)));
+            for i in 1..=6 {
+                let a = std::f32::consts::FRAC_PI_2 * i as f32 / 6.0;
+                path.line_to(gpui::point(
+                    left + px(radius - radius * a.cos()),
+                    mid + px(radius - radius * a.sin()),
+                ));
+            }
+            path.line_to(gpui::point(bounds.left() + px(18.0 - margin), mid));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .flex_none()
+    .w(px(18.0))
+    .h(height)
 }
