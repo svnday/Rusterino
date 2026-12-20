@@ -10,6 +10,8 @@ in the next stable release.
 
 ## Unreleased
 
+- GPUI: new option "Rounded popup windows" (Settings > GPUI Customization, off by default). User cards, search and chatter lists open without the Windows frame: rounded corners, a soft shadow, their own header and close button.
+
 ## 0.2.0
 
 - **GPUI is now the default renderer.** New installs, and everyone who never

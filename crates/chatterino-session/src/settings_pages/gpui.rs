@@ -53,6 +53,10 @@ pub fn layout() -> Vec<Item> {
             .tooltip("Menus and dialogs appear at once instead of fading in."),
     );
     l.add(
+        Widget::checkbox("Rounded popup windows (new popups)", &keys::ROUNDED_POPUPS)
+            .tooltip("User cards, search and chatter lists open without the Windows frame: rounded corners, a soft shadow and their own header. Drag the header to move, drag an edge to resize, Esc or the x closes. Off by default. Windows Snap does not work on them."),
+    );
+    l.add(
         Widget::checkbox("Smooth wheel scrolling", &keys::SMOOTH_WHEEL)
             .tooltip("The mouse wheel glides to where it points, at your monitor's refresh rate. New messages are not animated by this."),
     );

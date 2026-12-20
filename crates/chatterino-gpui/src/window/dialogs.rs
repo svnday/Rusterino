@@ -56,6 +56,8 @@ pub(super) struct OpenDialog {
     window: Option<AnyWindowHandle>,
     /// The title its window was last given.
     title: String,
+    /// Opened as a borderless rounded window (`ROUNDED_POPUPS`).
+    rounded: bool,
     pub(super) dialog: Dialog,
 }
 
@@ -155,7 +157,16 @@ impl Render for DialogRoot {
         let id = self.id;
         let content = self
             .main
-            .update(cx, |main, cx| main.render_dialog(id, window, cx))
+            .update(cx, |main, cx| {
+                let content = main.render_dialog(id, window, cx)?;
+                let open = main.dialogs.open.get(&id)?;
+                Some(if open.rounded {
+                    let title = open.dialog.title();
+                    main.rounded_frame(id, title, content, cx)
+                } else {
+                    content
+                })
+            })
             .ok()
             .flatten()
             .unwrap_or_else(|| div().into_any_element());
@@ -226,21 +237,30 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) {
         let title = dialog.title();
+        let rounded = self.rounded_popups();
         self.dialogs.open.insert(
             id,
             OpenDialog {
                 window: None,
                 title: title.clone(),
+                rounded,
                 dialog,
             },
         );
+        // A rounded window has a transparent margin around its panel.
+        let pad = if rounded {
+            2.0 * super::rounded_popup::MARGIN
+        } else {
+            0.0
+        };
+        let (width, height) = (width + pad, height + pad);
         let mut bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         // Each one a little further, so they don't hide each other.
         let offset = px(24.0 * (self.dialogs.open.len() % 8) as f32);
         bounds.origin += point(offset, offset);
-        let options = WindowOptions {
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(250.0), px(200.0))),
+            window_min_size: Some(size(px(250.0 + pad), px(200.0 + pad))),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title.into()),
                 ..Default::default()
@@ -248,6 +268,9 @@ impl ChatWindow {
             app_id: Some("chatterino".to_owned()),
             ..Default::default()
         };
+        if rounded {
+            Self::make_rounded(&mut options);
+        }
         let main = cx.weak_entity();
         let opened = cx.open_window(options, move |window, cx| {
             let handle = window.window_handle();
@@ -331,7 +354,13 @@ impl ChatWindow {
         Some(match kind {
             DialogKind::UserCard => {
                 let size = window.window_bounds().get_bounds().size;
-                self.dialogs.card_size = Some((f32::from(size.width), f32::from(size.height)));
+                let pad = if self.dialogs.open.get(&id).is_some_and(|o| o.rounded) {
+                    2.0 * super::rounded_popup::MARGIN
+                } else {
+                    0.0
+                };
+                self.dialogs.card_size =
+                    Some((f32::from(size.width) - pad, f32::from(size.height) - pad));
                 self.render_user_card(id, window, cx)
             }
             DialogKind::Search => self.render_search(id, window, cx),

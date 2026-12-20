@@ -32,6 +32,7 @@ mod polls;
 mod popups;
 mod quick_switcher;
 mod reply_thread;
+mod rounded_popup;
 mod scrollbar;
 mod search;
 mod selection;
