@@ -73,6 +73,10 @@ settings! {
     WINDOW_MICA: bool = "/appearance/windowMica", true;
     /// Rusterino (GPUI only): no fade-ins or other motion.
     REDUCE_MOTION: bool = "/appearance/reduceMotion", false;
+    /// Rusterino (GPUI only): the mouse wheel eases toward its target at
+    /// the monitor's refresh rate instead of jumping. New messages never
+    /// animate because of this.
+    SMOOTH_WHEEL: bool = "/appearance/smoothWheel", true;
     /// C++ `showTimestamps`.
     SHOW_TIMESTAMPS: bool = "/appearance/messages/showTimestamps", true;
     /// C++ `showHeaderTimestamps`.
