@@ -42,8 +42,8 @@ pub fn layout() -> Vec<Item> {
         ),
     );
     l.add(
-        Widget::int_input("Prism opacity", &keys::GLASS_OPACITY, 15, 100, 5, "%")
-            .tooltip("How solid Prism panels are. Lower shows more of the frosted desktop behind the window."),
+        Widget::int_input("Prism transparency", &keys::GLASS_TRANSPARENCY, 0, 85, 5, "%")
+            .tooltip("How see-through Prism panels are. Higher shows more of the frosted desktop behind the window; 0% is solid."),
     );
     #[cfg(windows)]
     l.add(

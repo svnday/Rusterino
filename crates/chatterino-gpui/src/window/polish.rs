@@ -89,11 +89,12 @@ impl ChatWindow {
     }
 
     /// Prism on Windows: how opaque its panels are (the
-    /// "Glass opacity" setting). `None` for other looks, and where there's
+    /// "Prism transparency" setting). `None` for other looks, and where there's
     /// no blurred backdrop to show through.
     pub(super) fn glass_opacity(&self) -> Option<f32> {
         (self.look == super::looks::Look::Glass && cfg!(windows)).then(|| {
-            (self.session.settings.get(&keys::GLASS_OPACITY) as f32 / 100.0).clamp(0.15, 1.0)
+            1.0 - (self.session.settings.get(&keys::GLASS_TRANSPARENCY) as f32 / 100.0)
+                .clamp(0.0, 0.85)
         })
     }
 

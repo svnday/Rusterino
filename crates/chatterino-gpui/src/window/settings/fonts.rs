@@ -219,15 +219,33 @@ impl SettingsWindow {
             );
         }
 
+        // The label, then a sample in the font on its own line: two
+        // fonts side by side never share a baseline.
+        let is_default = current == keys::DEFAULT_FONT_FAMILY;
         let header = div()
             .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(div().text_color(color(TITLE)).child("Font"))
+            .flex_col()
+            .gap(px(4.0))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().text_color(color(TITLE)).child("Font:"))
+                    .child(current.clone())
+                    .when(is_default, |d| {
+                        d.child(div().text_color(color(DESCRIPTION)).child("(default)"))
+                    }),
+            )
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(color(BORDER))
                     .font_family(current.clone())
-                    .child(format!("{current}: The quick brown fox Kappa 123")),
+                    .child("The quick brown fox jumps over the lazy dog. Kappa 0123456789"),
             );
         let controls = div()
             .flex()
@@ -257,6 +275,18 @@ impl SettingsWindow {
                     .on_click(cx.listener(|this, _, _, cx| this.import_fonts(cx))),
             )
             .child(
+                button(
+                    "font-reset",
+                    format!("Reset font to default ({})", keys::DEFAULT_FONT_FAMILY),
+                    !is_default,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !is_default {
+                        this.set_chat_font(keys::DEFAULT_FONT_FAMILY.to_owned(), cx);
+                    }
+                })),
+            )
+            .child(
                 button("font-folder", "Open fonts folder", true).on_click(cx.listener(
                     |_, _, _, cx| {
                         if let Some(dir) = custom_fonts::fonts_dir() {
@@ -282,14 +312,21 @@ impl SettingsWindow {
                 d.child(div().text_color(color(DESCRIPTION)).child(note))
             })
             .child(
+                // The list scrolls itself; the wheel over it must not also
+                // scroll the page (the list handles it first, this stops it).
                 div()
-                    .id("font-list")
-                    .h(px(LIST_H))
-                    .overflow_y_scroll()
-                    .border_1()
-                    .border_color(color(BORDER))
-                    .rounded(px(3.0))
-                    .child(list),
+                    .id("font-list-wrap")
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .id("font-list")
+                            .h(px(LIST_H))
+                            .overflow_y_scroll()
+                            .border_1()
+                            .border_color(color(BORDER))
+                            .rounded(px(3.0))
+                            .child(list),
+                    ),
             )
     }
 }
