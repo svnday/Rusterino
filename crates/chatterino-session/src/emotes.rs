@@ -53,13 +53,13 @@ pub struct ExtraBadgeToggles {
 impl Default for ExtraBadgeToggles {
     fn default() -> Self {
         Self {
-            ffzap: true,
-            bluzyrino: true,
-            jilchat: true,
+            ffzap: false,
+            bluzyrino: false,
+            jilchat: false,
             wydios: false,
-            badgehq: true,
-            homies_supporter: true,
-            homies_custom: true,
+            badgehq: false,
+            homies_supporter: false,
+            homies_custom: false,
         }
     }
 }

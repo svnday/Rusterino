@@ -4773,8 +4773,18 @@ mod tests {
 
     #[test]
     fn badge_settings_pick_what_shows() {
-        let all = BadgeOptions::default();
+        let all = BadgeOptions {
+            chatterino: true,
+            ffz: true,
+            bttv: true,
+            seventv: true,
+            ..BadgeOptions::default()
+        };
         assert!(all.shows_twitch("moderator") && all.shows_twitch("premium"));
+        // Third-party badges are off until turned on in General settings.
+        let fresh = BadgeOptions::default();
+        assert!(!fresh.shows_external(BadgeSource::SevenTv));
+        assert!(!fresh.shows_external(BadgeSource::Bttv));
         let opts = BadgeOptions {
             channel_authority: false,
             vanity: false,
