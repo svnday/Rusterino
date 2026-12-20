@@ -46,7 +46,7 @@ Beta > Receive beta updates**.
 
 **Your Chatterino settings are safe.** Rusterino never writes to Chatterino's
 folder (`%APPDATA%\Chatterino2`), and it installs to its own program folder, so
-Chatterino itself is untouched and can run beside it. Rusterino only *reads*
+Chatterino itself is untouched and can run beside it. Rusterino only _reads_
 two things from Chatterino's folder: its image cache (to avoid re-downloading
 emotes) and, on the very first start, your tab layout.
 
