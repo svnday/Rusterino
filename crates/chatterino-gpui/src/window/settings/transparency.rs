@@ -12,6 +12,8 @@ use gpui::{
     prelude::*, px,
 };
 
+use chatterino_settings::keys;
+
 use super::SettingsWindow;
 use super::widgets::{color, *};
 
@@ -151,5 +153,34 @@ impl SettingsWindow {
             .child(div().text_color(color(DESCRIPTION)).child(
                 "Windows 11 only; it changes the main window at once. If the window stays solid, turn on \"Transparency effects\" in Windows Settings > Personalization > Colors, and turn off Energy saver (Settings > System > Power & battery).",
             ))
+    }
+
+    /// "Shape": the optional rounded message box and separated tabs
+    /// (every look has Classic's by default).
+    pub(super) fn shape_section(&mut self, cx: &mut Context<Self>) -> Div {
+        let Some(settings) = self.settings(cx) else {
+            return div();
+        };
+        let rounded = settings.get(&keys::GPUI_ROUNDED_INPUT);
+        let separated = settings.get(&keys::GPUI_SEPARATED_TABS);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(div().text_color(color(TITLE)).child("Shape"))
+            .child(
+                checkbox("shape-rounded-input", "Rounded message box", rounded, true).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.set(&keys::GPUI_ROUNDED_INPUT, !rounded));
+                    }),
+                ),
+            )
+            .child(
+                checkbox("shape-separated-tabs", "Separated tabs", separated, true).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.update_settings(cx, |s| s.set(&keys::GPUI_SEPARATED_TABS, !separated));
+                    }),
+                ),
+            )
     }
 }

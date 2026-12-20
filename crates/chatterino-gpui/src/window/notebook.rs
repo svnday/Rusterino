@@ -536,7 +536,9 @@ impl ChatWindow {
                 .bottom_0()
                 .w(thickness),
         };
-        let shape = self.look.tab_shape();
+        let shape = self
+            .look
+            .tab_shape(self.session.settings.get(&keys::GPUI_SEPARATED_TABS));
         let (bg, line) = match shape {
             TabShape::Classic => (bg, line),
             _ => modern_tab_parts(shape),
@@ -929,22 +931,6 @@ fn modern_tab_parts(shape: TabShape) -> (Div, Div) {
                 .bottom(px(4.0))
                 .left(px(12.0))
                 .right(px(12.0))
-                .h(px(2.0))
-                .rounded_full(),
-        ),
-        TabShape::Underline => (
-            div()
-                .absolute()
-                .top(px(3.0))
-                .bottom(px(3.0))
-                .left(px(2.0))
-                .right(px(2.0))
-                .rounded(px(6.0)),
-            div()
-                .absolute()
-                .bottom_0()
-                .left(px(8.0))
-                .right(px(8.0))
                 .h(px(2.0))
                 .rounded_full(),
         ),

@@ -40,8 +40,6 @@ pub(super) enum TabShape {
     Classic,
     /// A rounded pill inside the tab's box; no line.
     Pill,
-    /// No box; the selected tab gets an accent underline.
-    Underline,
     /// A rounded row in a sidebar, with an accent bar on the left.
     Rail,
 }
@@ -104,14 +102,13 @@ impl Look {
         Some(theme)
     }
 
-    pub(super) fn tab_shape(self) -> TabShape {
+    pub(super) fn tab_shape(self, separated: bool) -> TabShape {
         match self {
-            Look::Classic | Look::Terminal | Look::PowerShell => TabShape::Classic,
-            Look::Ember | Look::Glass | Look::Neon => TabShape::Pill,
-            Look::Obsidian | Look::Porcelain | Look::Oled | Look::HighContrast => {
-                TabShape::Underline
-            }
+            // The rail is Studio's tab bar.
             Look::Studio => TabShape::Rail,
+            // Every other look has Classic's tabs, unless "Separated tabs".
+            _ if separated => TabShape::Pill,
+            _ => TabShape::Classic,
         }
     }
 
@@ -129,16 +126,9 @@ impl Look {
 
     /// Corner radius of the message input's field; `None` keeps the
     /// classic full-width input bar.
-    pub(super) fn input_radius(self) -> Option<f32> {
-        match self {
-            Look::Classic => None,
-            Look::Terminal | Look::PowerShell => Some(0.0),
-            Look::HighContrast => Some(4.0),
-            Look::Oled => Some(8.0),
-            Look::Ember | Look::Studio | Look::Porcelain | Look::Neon => Some(10.0),
-            Look::Obsidian => Some(20.0),
-            Look::Glass => Some(22.0),
-        }
+    pub(super) fn input_radius(self, rounded: bool) -> Option<f32> {
+        // Every look has Classic's full-width bar, unless "Rounded message box".
+        rounded.then_some(14.0)
     }
 
     /// How much a split card lightens toward its top edge (0 = flat):
