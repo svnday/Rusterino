@@ -11,6 +11,7 @@
 mod about;
 mod accounts;
 mod choice;
+mod colors;
 mod commands;
 mod font;
 mod highlights;
@@ -79,6 +80,8 @@ pub(super) struct SettingsWindow {
     highlights: highlights::HighlightsState,
     /// The Hotkeys page's list, selection and open dialog.
     hotkeys: hotkeys::HotkeysState,
+    /// The GPUI colors page's picker.
+    colors: colors::ColorsPage,
     /// The Moderation and Plugins pages' state.
     moderation: moderation::ModerationState,
     /// The license shown over the About page.
@@ -270,6 +273,7 @@ impl SettingsWindow {
             filter_creator: None,
             highlights: highlights::HighlightsState::default(),
             hotkeys: hotkeys::HotkeysState::default(),
+            colors: colors::ColorsPage::default(),
             moderation: moderation::ModerationState::default(),
             choice: choice::ChoiceState::default(),
             license: None,
@@ -394,6 +398,7 @@ impl SettingsWindow {
             Tab::ExternalTools => query.is_empty() || view::filter(&self.external, query).any,
             Tab::Gpui => query.is_empty() || view::filter(&self.gpui_items, query).any,
             Tab::Dev => query.is_empty() || view::filter(&self.dev, query).any,
+            Tab::GpuiColors => colors_match(query),
             Tab::Accounts => query.is_empty() || accounts::matches(settings, query),
             Tab::Nicknames => nicknames::filter(settings, query),
             Tab::Filters => filters::filter(settings, query),
@@ -491,6 +496,7 @@ impl SettingsWindow {
             Tab::Commands => self.commands_page(cx),
             Tab::Filters => self.filters_page(cx),
             Tab::Highlights => self.highlights_page(cx),
+            Tab::GpuiColors => self.colors_page(cx),
             Tab::Hotkeys => self.hotkeys_page(cx),
             Tab::Moderation => self.moderation_page(window, cx),
             Tab::Plugins => self.plugins_page(cx),
@@ -619,3 +625,15 @@ impl Render for SettingsWindow {
 
 /// The settings window, so the main window can find it again.
 pub(super) type Handle = WindowHandle<SettingsWindow>;
+
+/// The GPUI colors page matches its title and its parts' names.
+fn colors_match(query: &str) -> bool {
+    let query = query.to_lowercase();
+    query.is_empty()
+        || ["gpui colors", "color", "colour", "theme", "hex"]
+            .iter()
+            .any(|w| w.contains(&query) || query.contains(w))
+        || chatterino_session::theme_colors::PARTS
+            .iter()
+            .any(|p| p.label.to_lowercase().contains(&query))
+}

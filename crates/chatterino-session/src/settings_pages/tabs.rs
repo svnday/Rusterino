@@ -18,6 +18,8 @@ pub enum Tab {
     ExternalTools,
     Plugins,
     Gpui,
+    /// Rusterino's GPUI theme customizer.
+    GpuiColors,
     Dev,
     About,
 }
@@ -64,7 +66,7 @@ const fn t(tab: Tab, name: &'static str, icon: &'static str, gap: Gap) -> TabEnt
 }
 
 /// `SettingsDialog::addTabs`, in the same order and sections.
-pub const TABS: [TabEntry; 15] = [
+pub const TABS: [TabEntry; 16] = [
     t(Tab::General, "General", "about.svg", Gap::None),
     t(Tab::Accounts, "Accounts", "accounts.svg", Gap::Section),
     t(Tab::Nicknames, "Nicknames", "accounts.svg", Gap::None),
@@ -93,6 +95,7 @@ pub const TABS: [TabEntry; 15] = [
     ),
     t(Tab::Plugins, "Plugins", "plugins.svg", Gap::None),
     t(Tab::Gpui, "GPUI", "plugins.svg", Gap::Section),
+    t(Tab::GpuiColors, "GPUI colors", "plugins.svg", Gap::None),
     t(Tab::Dev, "Dev", "externaltools.svg", Gap::None),
     t(Tab::About, "About", "about.svg", Gap::Bottom),
 ];
@@ -149,6 +152,7 @@ mod tests {
                 "External tools",
                 "Plugins",
                 "GPUI",
+                "GPUI colors",
                 "Dev",
                 "About"
             ]

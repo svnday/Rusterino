@@ -80,6 +80,9 @@ settings! {
     /// Rusterino (GPUI only): the window's look: "classic" (the chosen
     /// theme, Chatterino's shapes), "ember", "obsidian" or "studio".
     GPUI_LOOK: String = "/appearance/gpuiLook", "classic".to_owned();
+    /// Rusterino (GPUI only): colors picked in Settings > GPUI colors,
+    /// a JSON object of window part to `#rrggbb`, laid over the look.
+    GPUI_CUSTOM_COLORS: String = "/appearance/gpuiCustomColors", String::new();
     /// C++ `showTimestamps`.
     SHOW_TIMESTAMPS: bool = "/appearance/messages/showTimestamps", true;
     /// C++ `showHeaderTimestamps`.
