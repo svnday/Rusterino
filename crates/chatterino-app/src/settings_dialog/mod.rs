@@ -318,6 +318,7 @@ impl SettingsDialog {
                     }
                     Tab::Gpui => view::filter(&self.gpui, &query).any || query.is_empty(),
                     Tab::Dev => view::filter(&self.dev, &query).any || query.is_empty(),
+                    Tab::GpuiColors => query.is_empty(),
                     Tab::Nicknames => nicknames::filter(settings, &query),
                     Tab::Filters => filters::filter(settings, &query),
                     // Pages without their own `filterElements` match only
@@ -432,6 +433,9 @@ impl SettingsDialog {
                         .dev_view
                         .show(ui, &self.dev, &query, settings, page_ctx, false);
                     pending.extend(actions);
+                }
+                Tab::GpuiColors => {
+                    ui.label("GPUI colors only change the GPUI renderer. Switch to it under General > Advanced > Renderer to pick colors.");
                 }
                 Tab::About => self.about.show(ui, page_ctx),
                 Tab::LiveNotifications => self.notifications.show(ui, settings),

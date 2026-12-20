@@ -1,0 +1,390 @@
+//! The "GPUI colors" page (Rusterino's own): pick a part of the window,
+//! then its color on a hue/saturation wheel with a brightness bar, or by
+//! typing a hex code. The colors lie over the current look or theme and
+//! show in the main window at once. Model: `chatterino_session::theme_colors`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use chatterino_core::theme::Rgba as ThemeRgba;
+use chatterino_session::theme_colors::{self as model, PARTS};
+use gpui::{
+    AnyElement, Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, Subscription, canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*,
+    px, rgba, size,
+};
+
+use super::SettingsWindow;
+use super::widgets::{color, *};
+use crate::input::{ChatInput, InputColors, Submit};
+use crate::message::theme_color;
+
+/// The wheel's diameter.
+const WHEEL: f32 = 200.0;
+/// The size of one painted square of the wheel.
+const CELL: f32 = 2.0;
+const SLIDER_H: f32 = 16.0;
+
+#[derive(Default)]
+pub(super) struct ColorsPage {
+    selected: usize,
+    hex: Option<Entity<ChatInput>>,
+    /// The part and color the hex field was last filled for.
+    hex_shows: Option<(usize, ThemeRgba)>,
+    /// The hue, saturation and value being picked for a part, so the hue
+    /// survives dragging brightness to black.
+    hsv: Option<(usize, (f32, f32, f32))>,
+    wheel: Rc<Cell<Bounds<Pixels>>>,
+    slider: Rc<Cell<Bounds<Pixels>>>,
+    _events: Vec<Subscription>,
+}
+
+/// What the page needs from the main window.
+struct Current {
+    /// Each part's color with and without the custom colors.
+    shown: Vec<ThemeRgba>,
+    custom: Vec<bool>,
+}
+
+impl SettingsWindow {
+    fn colors_current(&self, cx: &gpui::App) -> Option<Current> {
+        let chat = self.chat.upgrade()?;
+        let chat = chat.read(cx);
+        let custom = model::load(&chat.session.settings);
+        let shown = PARTS
+            .iter()
+            .map(|p| {
+                custom
+                    .get(p.id)
+                    .copied()
+                    .unwrap_or_else(|| p.color_in(&chat.base_theme))
+            })
+            .collect();
+        let custom = PARTS.iter().map(|p| custom.contains_key(p.id)).collect();
+        Some(Current { shown, custom })
+    }
+
+    fn set_part_color(&mut self, part: usize, c: Option<ThemeRgba>, cx: &mut Context<Self>) {
+        let id = PARTS[part].id;
+        self.update_settings(cx, |s| model::set(s, id, c));
+    }
+
+    /// A press or drag at `position` on the wheel or the brightness bar.
+    fn pick_at(&mut self, position: Point<Pixels>, on_wheel: bool, cx: &mut Context<Self>) {
+        let Some(current) = self.colors_current(cx) else {
+            return;
+        };
+        let part = self.colors.selected;
+        let (mut h, mut s, mut v) = self.part_hsv(part, current.shown[part]);
+        if on_wheel {
+            let b = self.colors.wheel.get();
+            let r = b.size.width.as_f32() / 2.0;
+            let dx = (position.x - b.origin.x).as_f32() - r;
+            let dy = (position.y - b.origin.y).as_f32() - r;
+            h = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+            s = ((dx * dx + dy * dy).sqrt() / r).min(1.0);
+            // Picking a hue on a black color would stay black.
+            if v < 0.05 {
+                v = 1.0;
+            }
+        } else {
+            let b = self.colors.slider.get();
+            v = ((position.x - b.origin.x).as_f32() / b.size.width.as_f32()).clamp(0.0, 1.0);
+        }
+        self.colors.hsv = Some((part, (h, s, v)));
+        self.set_part_color(part, Some(model::from_hsv(h, s, v)), cx);
+    }
+
+    fn part_hsv(&self, part: usize, shown: ThemeRgba) -> (f32, f32, f32) {
+        match self.colors.hsv {
+            Some((p, hsv)) if p == part && model::from_hsv(hsv.0, hsv.1, hsv.2) == shown => hsv,
+            _ => model::to_hsv(shown),
+        }
+    }
+
+    fn ensure_hex_field(&mut self, cx: &mut Context<Self>) -> Entity<ChatInput> {
+        if let Some(field) = &self.colors.hex {
+            return field.clone();
+        }
+        let colors = InputColors {
+            text: color(TEXT),
+            selection: rgba(0x4fc3f766),
+            cursor: color(TEXT),
+        };
+        let field = cx.new(|cx| ChatInput::new(colors, cx));
+        let events = vec![cx.subscribe(&field, |this, field, Submit(text), cx| {
+            field.update(cx, |f, cx| f.set_text_and_cursor(text, usize::MAX, cx));
+            if let Some(c) = model::parse_hex(text) {
+                let part = this.colors.selected;
+                this.colors.hsv = None;
+                this.set_part_color(part, Some(c), cx);
+            }
+        })];
+        self.colors.hex = Some(field.clone());
+        self.colors._events = events;
+        field
+    }
+
+    pub(super) fn colors_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(current) = self.colors_current(cx) else {
+            return div().into_any_element();
+        };
+        let selected = self.colors.selected.min(PARTS.len() - 1);
+        let shown = current.shown[selected];
+        let (h, s, v) = self.part_hsv(selected, shown);
+        // Keep the hex field in step with the color, unless it already is.
+        let field = self.ensure_hex_field(cx);
+        if self.colors.hex_shows != Some((selected, shown)) {
+            self.colors.hex_shows = Some((selected, shown));
+            let text = model::to_hex(shown);
+            field.update(cx, |f, cx| f.set_text_and_cursor(&text, usize::MAX, cx));
+        }
+
+        let swatch = |c: ThemeRgba, size_px: f32| {
+            div()
+                .flex_none()
+                .size(px(size_px))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(color(BORDER))
+                .bg(theme_color(c))
+        };
+
+        // The parts, each with its color.
+        let mut list = div()
+            .id("color-parts")
+            .flex_none()
+            .w(px(230.0))
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+        for (i, part) in PARTS.iter().enumerate() {
+            let is_selected = i == selected;
+            list = list.child(
+                div()
+                    .id(("color-part", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(is_selected, |d| d.bg(color(0x1e5a75)))
+                    .when(!is_selected, |d| d.hover(|s| s.bg(color(CONTROL_HOVER))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.colors.selected = i;
+                        cx.notify();
+                    }))
+                    .child(swatch(current.shown[i], 16.0))
+                    .child(div().flex_1().child(part.label))
+                    .when(current.custom[i], |d| {
+                        d.child(div().text_color(color(DESCRIPTION)).child("custom"))
+                    }),
+            );
+        }
+
+        // The wheel at the current brightness, and where the color is.
+        let wheel_bounds = self.colors.wheel.clone();
+        let wheel = canvas(
+            move |bounds, _, _| wheel_bounds.set(bounds),
+            move |bounds, (), window, _| paint_wheel(bounds, v, window),
+        )
+        .size(px(WHEEL));
+        let r = WHEEL / 2.0;
+        let (mx, my) = (
+            r + h.to_radians().cos() * s * r,
+            r + h.to_radians().sin() * s * r,
+        );
+        let marker = div()
+            .absolute()
+            .left(px(mx - 7.0))
+            .top(px(my - 7.0))
+            .size(px(14.0))
+            .rounded_full()
+            .border_2()
+            .border_color(gpui::white())
+            .bg(theme_color(shown))
+            .shadow_md();
+        let wheel = div()
+            .id("color-wheel")
+            .relative()
+            .size(px(WHEEL))
+            .cursor_crosshair()
+            .child(wheel)
+            .child(marker)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| this.pick_at(e.position, true, cx)),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button == Some(MouseButton::Left)
+                    && this.colors.wheel.get().contains(&e.position)
+                {
+                    this.pick_at(e.position, true, cx);
+                }
+            }));
+
+        // Brightness: black to the full color.
+        let bright = theme_color(model::from_hsv(h, s, 1.0));
+        let slider_bounds = self.colors.slider.clone();
+        let slider = div()
+            .id("color-brightness")
+            .relative()
+            .w(px(WHEEL))
+            .h(px(SLIDER_H))
+            .rounded(px(SLIDER_H / 2.0))
+            .border_1()
+            .border_color(color(BORDER))
+            .bg(linear_gradient(
+                90.0,
+                linear_color_stop(gpui::black(), 0.0),
+                linear_color_stop(bright, 1.0),
+            ))
+            .cursor_pointer()
+            .child(
+                canvas(
+                    move |bounds, _, _| slider_bounds.set(bounds),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-3.0))
+                    .left(px(v * WHEEL - 5.0))
+                    .w(px(10.0))
+                    .h(px(SLIDER_H + 4.0))
+                    .rounded(px(3.0))
+                    .border_2()
+                    .border_color(gpui::white()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| this.pick_at(e.position, false, cx)),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    this.pick_at(e.position, false, cx);
+                }
+            }));
+
+        let part = &PARTS[selected];
+        let editor = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(swatch(shown, 28.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_color(color(TITLE)).child(part.label))
+                            .child(div().text_color(color(DESCRIPTION)).child(part.hint)),
+                    ),
+            )
+            .child(wheel)
+            .child(div().text_color(color(DESCRIPTION)).child("Brightness"))
+            .child(slider)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child("Hex")
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(color(BORDER))
+                            .bg(color(CONTROL_BG))
+                            .child(field),
+                    )
+                    .child(div().text_color(color(DESCRIPTION)).child("Enter to apply")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        button(
+                            "color-reset-part",
+                            "Reset this part",
+                            current.custom[selected],
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.colors.hsv = None;
+                            this.set_part_color(selected, None, cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "color-reset-all",
+                            "Reset all colors",
+                            current.custom.iter().any(|c| *c),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.colors.hsv = None;
+                            this.update_settings(cx, model::reset);
+                        })),
+                    ),
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(div().text_color(color(TITLE)).text_size(px(16.0)).child("GPUI colors"))
+            .child(div().text_color(color(DESCRIPTION)).child(
+                "Recolor any part of the window. Your colors go over the look picked on the GPUI page and change the main window right away. GPUI renderer only.",
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap(px(20.0))
+                    .child(list)
+                    .child(editor),
+            )
+            .into_any_element()
+    }
+}
+
+/// Paints the hue (angle) and saturation (distance) disc at brightness `v`.
+fn paint_wheel(bounds: Bounds<Pixels>, v: f32, window: &mut gpui::Window) {
+    let r = bounds.size.width.as_f32() / 2.0;
+    let steps = (bounds.size.width.as_f32() / CELL).ceil() as i32;
+    for iy in 0..steps {
+        for ix in 0..steps {
+            let cx = (ix as f32 + 0.5) * CELL - r;
+            let cy = (iy as f32 + 0.5) * CELL - r;
+            let d = (cx * cx + cy * cy).sqrt();
+            if d > r {
+                continue;
+            }
+            let h = cy.atan2(cx).to_degrees();
+            let c = model::from_hsv(h, d / r, v);
+            let origin = bounds.origin + point(px(ix as f32 * CELL), px(iy as f32 * CELL));
+            window.paint_quad(fill(
+                Bounds::new(origin, size(px(CELL), px(CELL))),
+                theme_color(c),
+            ));
+        }
+    }
+}

@@ -210,6 +210,8 @@ pub struct ChatWindow {
     theme: Theme,
     /// The GPUI look (Settings > GPUI > Look).
     look: looks::Look,
+    /// `theme` before the custom colors (Settings > GPUI colors).
+    base_theme: Theme,
     /// Each OS window's backdrop as last set: blurred or not.
     backdrops: HashMap<u64, bool>,
     style: Style,
@@ -378,6 +380,7 @@ impl ChatWindow {
             session,
             theme,
             look: looks::Look::default(),
+            base_theme: Theme::default(),
             backdrops: HashMap::new(),
             style,
             moderation_style: None,
@@ -506,6 +509,11 @@ impl ChatWindow {
             .look
             .palette()
             .unwrap_or_else(|| Theme::load(&key, &themes));
+        self.base_theme = self.theme.clone();
+        chatterino_session::theme_colors::apply(
+            &mut self.theme,
+            &chatterino_session::theme_colors::load(s),
+        );
         chatterino_core::color::set_light_theme(self.theme.is_light);
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
