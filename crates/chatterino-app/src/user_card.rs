@@ -66,6 +66,22 @@ pub struct CardEnv<'a> {
     pub scrollback_limit: usize,
     /// The popup window hotkeys (`execModeratorAction`, `pin`).
     pub hotkeys: &'a [chatterino_settings::hotkeys::Hotkey],
+    /// `/usercard/showBanners`, unless streamer mode hides banners.
+    pub show_banner: bool,
+    /// `/usercard/showNameHistoryButton`: the "aka" button.
+    pub name_history_button: bool,
+    /// `/usercard/showLogsView`: the "Logs view" button.
+    pub logs_view: bool,
+}
+
+/// What a card's Moltorino buttons ask the loader for.
+enum Request {
+    NameHistory,
+    ToggleLogs,
+    Period(usize),
+    Search,
+    EndSearch,
+    Retry,
 }
 
 pub use chatterino_session::commands::logs_url;
@@ -209,6 +225,7 @@ impl UserCards {
         let mut chat_actions = Vec::new();
         self.poll(env, &mut actions);
         let mut block_changes = Vec::new();
+        let mut requests = Vec::new();
         for card in &mut self.cards {
             let mut open = card.open;
             let mut window = std::mem::take(&mut card.window);
@@ -232,6 +249,7 @@ impl UserCards {
                         &mut actions,
                         &mut chat_actions,
                         &mut block_changes,
+                        &mut requests,
                     );
                 },
             );
@@ -276,6 +294,23 @@ impl UserCards {
             if let Some(card) = self.cards.iter_mut().find(|c| c.id == id) {
                 self.loader.set_blocked(&mut card.info, block);
             }
+        }
+        for (id, request) in requests {
+            let Some(card) = self.cards.iter_mut().find(|c| c.id == id) else {
+                continue;
+            };
+            let info = &mut card.info;
+            match request {
+                Request::NameHistory => self.loader.toggle_name_history(info),
+                Request::ToggleLogs => self.loader.toggle_logs(info),
+                Request::Period(index) => self.loader.select_log_period(info, index),
+                Request::Search => self.loader.search_logs(info, 0),
+                Request::EndSearch => CardLoader::end_log_search(info),
+                Request::Retry => self.loader.retry_logs(info),
+            }
+        }
+        for card in &mut self.cards {
+            self.loader.update_logs(&mut card.info);
         }
         self.cards.retain(|c| c.open);
         (actions, chat_actions)
@@ -346,6 +381,7 @@ fn card_ui(
     actions: &mut Vec<CardAction>,
     chat_actions: &mut Vec<(SplitId, ChatAction)>,
     block_changes: &mut Vec<(u64, bool)>,
+    requests: &mut Vec<(u64, Request)>,
 ) {
     let channel = env.state.channel(&card.channel);
     let is_myself = card.is_myself(env.my_login);
@@ -355,6 +391,26 @@ fn card_ui(
     // menus take the keys).
     if !card.confirm_block && !ui.ctx().any_popup_open() {
         popup_hotkeys(ui, card, env, actions);
+    }
+
+    // Moltorino: the profile banner, above everything, 5:1 and cropped to
+    // fill.
+    if env.show_banner
+        && let Some(url) = card.banner.clone()
+    {
+        let mut movie = images.movie();
+        if let Some(image) = images.get(&url) {
+            let width = ui.available_width();
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(width, (width * 0.2).round()), egui::Sense::hover());
+            let frame = movie.frame(image);
+            let uv = cover_uv(frame.uv, image.size, rect.size());
+            egui::Image::from_texture((frame.texture, rect.size()))
+                .uv(uv)
+                .corner_radius(8.0)
+                .paint_at(ui, rect);
+            movie.schedule(ui.ctx());
+        }
     }
 
     // First line: avatar, names, ID, follower count and dates.
@@ -451,6 +507,9 @@ fn card_ui(
                     copy,
                     "Copy ID",
                 );
+                if env.name_history_button && !card.user_name.is_empty() {
+                    name_history_button(ui, card, requests);
+                }
                 // The pin only exists when the card closes by itself.
                 if env.auto_close {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -557,6 +616,22 @@ fn card_ui(
         {
             open_url(&seventv::user_page(id));
         }
+        // Moltorino's "Logs view" (and back to "Messages").
+        if env.logs_view && !card.channel.starts_with('/') && !card.user_name.is_empty() {
+            let label = if card.logs.shown {
+                "Messages"
+            } else {
+                "Logs view"
+            };
+            let tip = if card.logs.shown {
+                "Return to recent messages"
+            } else {
+                "Open logs view"
+            };
+            if ui.button(label).on_hover_text(tip).clicked() {
+                requests.push((card.id, Request::ToggleLogs));
+            }
+        }
         if is_broadcaster && !is_myself {
             for (label, cmd) in [
                 ("Mod", "/mod"),
@@ -614,7 +689,13 @@ fn card_ui(
     }
     ui.separator();
 
-    // Fourth line: the user's latest messages in the channel.
+    // Fourth line: the user's latest messages in the channel, or their
+    // logs.
+    if card.logs.shown && env.logs_view {
+        logs_ui(ui, card, env, requests);
+        block_confirmation(ui, card, block_changes);
+        return;
+    }
     let mut messages = Channel::new(&card.channel);
     let mut list = card.info.messages(channel, env.hide_similar);
     // `ChannelView`'s message limit: the newest ones stay.
@@ -639,7 +720,11 @@ fn card_ui(
         });
     }
 
-    // The block confirmation (`QMessageBox::warning`).
+    block_confirmation(ui, card, block_changes);
+}
+
+/// The block confirmation (`QMessageBox::warning`).
+fn block_confirmation(ui: &egui::Ui, card: &mut Card, block_changes: &mut Vec<(u64, bool)>) {
     if card.confirm_block {
         let user = card.user_name.clone();
         egui::Window::new(format!("Blocking {user}"))
@@ -662,6 +747,196 @@ fn card_ui(
                 });
             });
     }
+}
+
+/// The part of `uv` that fills `target` without stretching an image of
+/// `size` (`Qt::KeepAspectRatioByExpanding`, centered).
+fn cover_uv(uv: egui::Rect, size: [u32; 2], target: egui::Vec2) -> egui::Rect {
+    let [w, h] = size.map(|v| v.max(1) as f32);
+    let (image, wanted) = (w / h, target.x / target.y.max(1.0));
+    let (fx, fy) = if image > wanted {
+        (wanted / image, 1.0)
+    } else {
+        (1.0, image / wanted)
+    };
+    let (x0, y0) = ((1.0 - fx) / 2.0, (1.0 - fy) / 2.0);
+    let at = |x: f32, y: f32| egui::pos2(uv.min.x + uv.width() * x, uv.min.y + uv.height() * y);
+    egui::Rect::from_min_max(at(x0, y0), at(x0 + fx, y0 + fy))
+}
+
+/// Moltorino's "aka" button and its popup of past logins.
+fn name_history_button(ui: &mut egui::Ui, card: &Card, requests: &mut Vec<(u64, Request)>) {
+    let have_id = !card.user_id.is_empty();
+    let history = &card.name_history;
+    let button = ui
+        .add_enabled(
+            have_id,
+            egui::Button::new(RichText::new(history.button_label()).small()),
+        )
+        .on_hover_text(history.tooltip(have_id))
+        .on_disabled_hover_text(history.tooltip(have_id));
+    if button.clicked() {
+        requests.push((card.id, Request::NameHistory));
+    }
+    if !card.name_history_open {
+        return;
+    }
+    let area = egui::Area::new(egui::Id::unique(("name-history", card.id)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(button.rect.left_bottom())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                if let Some(status) = history.status() {
+                    ui.label(RichText::new(status).color(Color32::from_gray(0x99)));
+                    return;
+                }
+                if let chatterino_session::card_extras::NameHistory::Loaded(entries) = history {
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new(("name-history-rows", card.id))
+                                .spacing(vec2(16.0, 4.0))
+                                .show(ui, |ui| {
+                                    for entry in entries {
+                                        ui.label(&entry.login);
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| ui.label(&entry.from),
+                                        );
+                                        ui.label("-");
+                                        ui.label(&entry.to);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+                if let Some(note) = history.limit_note() {
+                    ui.separator();
+                    ui.label(RichText::new(note).color(Color32::from_gray(0x99)));
+                }
+            });
+        });
+    // Like a menu: a click anywhere else closes it.
+    if area.response.clicked_elsewhere() && !button.clicked() {
+        requests.push((card.id, Request::NameHistory));
+    }
+}
+
+/// Moltorino's `UserLogsView`: a period picker with Older and Newer, a
+/// filter that can search every period, and the messages as text.
+fn logs_ui(ui: &mut egui::Ui, card: &mut Card, env: &CardEnv, requests: &mut Vec<(u64, Request)>) {
+    let id = card.id;
+    let logs = &mut card.info.logs;
+    ui.horizontal(|ui| {
+        let searching = logs.search.is_some();
+        if ui
+            .add_enabled(logs.can_go_older(), egui::Button::new("◀"))
+            .on_hover_text("Older")
+            .clicked()
+        {
+            requests.push((id, Request::Period(logs.selected + 1)));
+        }
+        let periods = logs.periods.ready().cloned().unwrap_or_default();
+        let selected = periods
+            .get(logs.selected)
+            .map_or_else(|| "No logs".to_owned(), |p| p.label());
+        ui.add_enabled_ui(!periods.is_empty() && !searching, |ui| {
+            egui::ComboBox::from_id_salt(("logs-period", id))
+                .selected_text(selected)
+                .height(300.0)
+                .show_ui(ui, |ui| {
+                    for (i, period) in periods.iter().enumerate() {
+                        if ui
+                            .selectable_label(i == logs.selected, period.label())
+                            .clicked()
+                        {
+                            requests.push((id, Request::Period(i)));
+                        }
+                    }
+                });
+        });
+        if ui
+            .add_enabled(logs.can_go_newer(), egui::Button::new("▶"))
+            .on_hover_text("Newer")
+            .clicked()
+        {
+            requests.push((id, Request::Period(logs.selected.saturating_sub(1))));
+        }
+        if ui
+            .button("Open on web")
+            .on_hover_text("Open these logs in the browser")
+            .clicked()
+        {
+            open_url(&logs_url(
+                env.logs_url,
+                &card.info.channel,
+                &card.info.user_name,
+            ));
+        }
+    });
+    ui.horizontal(|ui| {
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut logs.filter)
+                .hint_text("Filter, or search all history")
+                .desired_width(ui.available_width() - 150.0),
+        );
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if logs.search.is_some() {
+            if ui.button("Back to period").clicked() {
+                requests.push((id, Request::EndSearch));
+            }
+        } else if ui
+            .add_enabled(
+                !logs.filter.trim().is_empty(),
+                egui::Button::new("Search all history"),
+            )
+            .clicked()
+            || (enter && !logs.filter.trim().is_empty())
+        {
+            requests.push((id, Request::Search));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(logs.status()).color(Color32::from_gray(0x99)));
+        if logs.failed() && ui.small_button("Retry").clicked() {
+            requests.push((id, Request::Retry));
+        }
+    });
+    let lines = logs.lines();
+    let row_height = ui.text_style_height(&egui::TextStyle::Body) + 2.0;
+    let channel = card.info.channel.clone();
+    egui::ScrollArea::vertical()
+        .id_salt(("logs-lines", id))
+        .auto_shrink(false)
+        .stick_to_bottom(true)
+        .show_rows(ui, row_height, lines.len(), |ui, range| {
+            for line in &lines[range] {
+                let response = ui
+                    .horizontal(|ui| {
+                        ui.label(RichText::new(&line.time).color(Color32::from_gray(0x88)));
+                        ui.add(egui::Label::new(&line.text).truncate())
+                    })
+                    .inner
+                    .on_hover_text(&line.text);
+                response.context_menu(|ui| {
+                    if ui.button("Copy message").clicked() {
+                        ui.ctx().copy_text(line.text.clone());
+                        ui.close();
+                    }
+                    if ui.button("Copy with time").clicked() {
+                        ui.ctx().copy_text(format!("[{}] {}", line.time, line.text));
+                        ui.close();
+                    }
+                    if ui.button("Open day on lurkology").clicked() {
+                        open_url(&chatterino_session::card_extras::lurkology_day_url(
+                            &channel,
+                            &line.utc_date,
+                        ));
+                        ui.close();
+                    }
+                });
+            }
+        });
 }
 
 fn open_url(url: &str) {

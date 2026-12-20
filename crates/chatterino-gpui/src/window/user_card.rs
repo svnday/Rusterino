@@ -12,6 +12,7 @@ use chatterino_core::Message;
 use chatterino_core::layout::SplitId;
 use chatterino_core::user_data::notes_preview;
 use chatterino_providers::seventv;
+use chatterino_session::card_extras::{NameHistory, lurkology_day_url};
 use chatterino_session::commands::{self, CommandHost, logs_url};
 use chatterino_session::streamer_mode;
 use chatterino_session::user_card::{
@@ -21,13 +22,14 @@ use chatterino_session::user_card::{
 use chatterino_settings::keys;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Entity, Focusable, ListAlignment, ListState,
-    MouseButton, SharedString, Stateful, Subscription, Window, div, img, list, prelude::*, px,
+    MouseButton, SharedString, Stateful, Subscription, UniformListScrollHandle, Window, div, img,
+    list, prelude::*, px, uniform_list,
 };
 
 use super::ChatWindow;
 use super::dialogs::Dialog;
 use crate::images::Lookup;
-use crate::input::{Cancelled, ChatInput, Submit};
+use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::{Assets, message_row, theme_color};
 
 const AVATAR_SIZE: f32 = 100.0;
@@ -47,6 +49,14 @@ pub(super) struct CardDialog {
     avatar_menu: bool,
     /// The notes editor ("Add notes"), when open.
     notes: Option<NotesEditor>,
+    /// The logs view's filter box, made when the view first opens.
+    logs_filter: Option<(Entity<ChatInput>, Subscription)>,
+    /// The logs view's period list is open.
+    logs_periods_menu: bool,
+    logs_scroll: UniformListScrollHandle,
+    /// The logs view's line count as last drawn: it scrolls to the
+    /// bottom when that changes.
+    logs_lines: usize,
 }
 
 struct NotesEditor {
@@ -66,7 +76,11 @@ impl CardDialog {
         if self.notes.take().is_some() {
             return false;
         }
-        if std::mem::take(&mut self.confirm_block) || std::mem::take(&mut self.avatar_menu) {
+        if std::mem::take(&mut self.confirm_block)
+            || std::mem::take(&mut self.avatar_menu)
+            || std::mem::take(&mut self.info.name_history_open)
+            || std::mem::take(&mut self.logs_periods_menu)
+        {
             return false;
         }
         true
@@ -124,6 +138,10 @@ impl ChatWindow {
             pinned: false,
             avatar_menu: false,
             notes: None,
+            logs_filter: None,
+            logs_periods_menu: false,
+            logs_scroll: UniformListScrollHandle::new(),
+            logs_lines: 0,
         };
         let size = self.dialogs.card_size.unwrap_or(CARD_SIZE);
         self.open_dialog(id, Dialog::UserCard(Box::new(card)), size, cx);
@@ -299,9 +317,16 @@ impl ChatWindow {
 
         // The user's messages: the list starts over when they change other
         // than by new ones at the end.
+        let show_banner = settings.get(&keys::SHOW_USERCARD_BANNERS)
+            && !streamer_mode::hides(settings, &keys::STREAMER_MODE_HIDE_USERCARD_BANNERS);
+        let name_history_button = settings.get(&keys::SHOW_USERCARD_NAME_HISTORY_BUTTON);
+        let logs_view = settings.get(&keys::SHOW_USERCARD_LOGS_VIEW);
         let Some(Dialog::UserCard(card)) = self.dialogs.get_mut(id) else {
             return div().into_any_element();
         };
+        if let Some(loader) = &self.card_loader {
+            loader.update_logs(&mut card.info);
+        }
         let source = self.session.state.channel(&card.info.channel);
         let has_mod_rights = card.info.is_broadcaster(my_login) || source.is_some_and(|c| c.is_mod);
         let mut messages = card.info.messages(source, hide_similar);
@@ -465,6 +490,24 @@ impl ChatWindow {
         names = names
             .child(div().text_color(dim).child(SharedString::from(id_label)))
             .child(copy("copy-id", id_copy, "Copy ID"));
+        // Moltorino's "aka" button: the user's past logins.
+        if name_history_button && !info.user_name.is_empty() {
+            let have_id = !info.user_id.is_empty();
+            let mut aka = button(
+                "aka".into(),
+                info.name_history.button_label().into(),
+                have_id,
+            )
+            .px(px(4.0))
+            .py(px(0.0))
+            .tooltip(self.tip(info.name_history.tooltip(have_id)));
+            if have_id {
+                aka = aka.on_click(cx.listener(move |this, _, _, cx| {
+                    this.with_card_loader(id, cx, |loader, info| loader.toggle_name_history(info));
+                }));
+            }
+            names = names.child(aka);
+        }
         // The pin only exists when the card closes by itself.
         if auto_close {
             names = names.child(div().flex_1()).child(
@@ -518,6 +561,23 @@ impl ChatWindow {
             labels = labels.child(line(roles));
         }
         let first = div().flex().gap(px(8.0)).child(avatar_column).child(labels);
+        // Moltorino: the profile banner atop the card, 5:1, cropped to fill.
+        let banner = show_banner
+            .then_some(info.banner.as_deref())
+            .flatten()
+            .and_then(|url| match self.images.get(url) {
+                Lookup::Ready(loaded) => Some(loaded.image),
+                Lookup::Loading | Lookup::Failed => None,
+            })
+            .map(|image| {
+                let width = window.viewport_size().width - px(16.0);
+                img(image)
+                    .id("banner")
+                    .w_full()
+                    .h(width * 0.2)
+                    .rounded(px(8.0))
+                    .object_fit(gpui::ObjectFit::Cover)
+            });
 
         // Second line: block, ignore highlights, notes, whisper, usercard,
         // logs, 7TV user, (un)mod and (un)vip.
@@ -589,6 +649,19 @@ impl ChatWindow {
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
             );
         }
+        // Moltorino's "Logs view" (and back to "Messages").
+        if logs_view && !info.channel.starts_with('/') && !info.user_name.is_empty() {
+            let (label, tip) = if info.logs.shown {
+                ("Messages", "Return to recent messages")
+            } else {
+                ("Logs view", "Open logs view")
+            };
+            second = second.child(
+                button("logs-view".into(), label.into(), true)
+                    .tooltip(self.tip(tip))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_card_logs(id, cx))),
+            );
+        }
         if info.is_broadcaster(my_login) && !is_myself {
             for (label, command) in [
                 ("Mod", "/mod"),
@@ -609,6 +682,7 @@ impl ChatWindow {
             .flex_col()
             .gap(px(6.0))
             .p(px(8.0))
+            .children(banner)
             .child(first)
             .child(div().h(px(1.0)).bg(border))
             .child(second);
@@ -680,8 +754,12 @@ impl ChatWindow {
             );
         }
 
-        // Fourth line: the user's latest messages in the channel.
-        let messages = if card.shown.is_empty() {
+        // Fourth line: the user's latest messages in the channel, or their
+        // logs.
+        let logs_shown = logs_view && info.logs.shown;
+        let messages = if logs_shown {
+            div()
+        } else if card.shown.is_empty() {
             div()
                 .flex_1()
                 .flex()
@@ -710,6 +788,7 @@ impl ChatWindow {
         };
 
         let overlay = self.card_overlay(id, card, &shown_avatar, tip_bg, border, cx);
+        let logs = logs_shown.then(|| self.card_logs(id, &template, cx));
         div()
             .size_full()
             .relative()
@@ -720,7 +799,8 @@ impl ChatWindow {
             .text_color(text)
             .child(body)
             .child(div().h(px(1.0)).bg(border))
-            .child(messages)
+            .when(!logs_shown, |d| d.child(messages))
+            .children(logs)
             .children(overlay)
             .into_any_element()
     }
@@ -820,6 +900,117 @@ impl ChatWindow {
                     ),
             );
         }
+        if card.info.name_history_open {
+            let history = &card.info.name_history;
+            let mut popup = div()
+                .absolute()
+                .top(px(30.0))
+                .right(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .p(px(8.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(border)
+                .bg(background)
+                .shadow_md()
+                .occlude()
+                .id("name-history")
+                .max_h(px(340.0))
+                .overflow_y_scroll();
+            let dim = theme_color(self.theme.messages.text_colors.system);
+            if let Some(status) = history.status() {
+                popup = popup.child(div().text_color(dim).child(status));
+            }
+            if let NameHistory::Loaded(entries) = history {
+                for entry in entries {
+                    popup = popup.child(
+                        div()
+                            .flex()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .w(px(150.0))
+                                    .child(SharedString::from(entry.login.clone())),
+                            )
+                            .child(
+                                div()
+                                    .w(px(100.0))
+                                    .flex()
+                                    .justify_end()
+                                    .text_color(dim)
+                                    .child(SharedString::from(entry.from.clone())),
+                            )
+                            .child(div().text_color(dim).child("-"))
+                            .child(
+                                div()
+                                    .text_color(dim)
+                                    .child(SharedString::from(entry.to.clone())),
+                            ),
+                    );
+                }
+            }
+            if let Some(note) = history.limit_note() {
+                popup = popup.child(div().text_color(dim).child(SharedString::from(note)));
+            }
+            return Some(
+                div()
+                    .absolute()
+                    .size_full()
+                    .id("name-history-backdrop")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.with_card(id, cx, |card| {
+                            card.info.name_history_open = false;
+                            None
+                        });
+                    }))
+                    .child(popup.on_click(|_, _, cx| cx.stop_propagation())),
+            )
+            .map(|d| div().absolute().size_full().child(d));
+        }
+        if card.logs_periods_menu
+            && let Some(periods) = card.info.logs.periods.ready()
+        {
+            let mut menu = div()
+                .id("log-periods")
+                .absolute()
+                .top(px(60.0))
+                .left(px(40.0))
+                .flex()
+                .flex_col()
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(border)
+                .bg(background)
+                .shadow_md()
+                .occlude()
+                .max_h(px(320.0))
+                .overflow_y_scroll();
+            for (i, period) in periods.iter().enumerate() {
+                let selected = i == card.info.logs.selected;
+                menu = menu.child(
+                    div()
+                        .id(("period", i))
+                        .px(px(10.0))
+                        .py(px(2.0))
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(border))
+                        .hover(|s| s.bg(border))
+                        .child(SharedString::from(period.label()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Dialog::UserCard(card)) = this.dialogs.get_mut(id) {
+                                card.logs_periods_menu = false;
+                            }
+                            this.with_card_loader(id, cx, |loader, info| {
+                                loader.select_log_period(info, i);
+                            });
+                        })),
+                );
+            }
+            return Some(div().absolute().size_full().child(menu));
+        }
         if card.avatar_menu {
             let url = avatar.clone().unwrap_or_default();
             let channel = user.to_lowercase();
@@ -886,6 +1077,258 @@ impl ChatWindow {
             );
         }
         None
+    }
+
+    /// Runs `f` with the card loader on card `id`'s state.
+    fn with_card_loader(
+        &mut self,
+        id: u64,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&CardLoader, &mut CardInfo),
+    ) {
+        if let (Some(loader), Some(open)) = (&self.card_loader, self.dialogs.open.get_mut(&id))
+            && let Dialog::UserCard(card) = &mut open.dialog
+        {
+            f(loader, &mut card.info);
+        }
+        cx.notify();
+    }
+
+    /// The "Logs view" button: makes the filter box the first time.
+    fn toggle_card_logs(&mut self, id: u64, cx: &mut Context<Self>) {
+        let colors = self.input_colors();
+        let needs_filter = matches!(
+            self.dialogs.open.get(&id).map(|o| &o.dialog),
+            Some(Dialog::UserCard(card)) if card.logs_filter.is_none()
+        );
+        if needs_filter {
+            let input = cx.new(|cx| {
+                let mut input = ChatInput::new(colors, cx);
+                input.enter_accepts = true;
+                input
+            });
+            let events = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
+                match event {
+                    InputEvent::Edited => {
+                        let text = input.read(cx).text().to_owned();
+                        this.with_card(id, cx, move |card| {
+                            card.info.logs.filter = text;
+                            None
+                        });
+                    }
+                    // Enter: "Search all history".
+                    InputEvent::Accept => {
+                        this.with_card_loader(id, cx, |loader, info| loader.search_logs(info, 0));
+                    }
+                    _ => {}
+                }
+            });
+            if let Some(Dialog::UserCard(card)) = self.dialogs.get_mut(id) {
+                card.logs_filter = Some((input, events));
+            }
+        }
+        self.with_card_loader(id, cx, |loader, info| loader.toggle_logs(info));
+    }
+
+    /// Moltorino's `UserLogsView`: period picker, filter and search, and
+    /// the logged messages as text.
+    fn card_logs(&mut self, id: u64, logs_template: &str, cx: &mut Context<Self>) -> AnyElement {
+        let dim = theme_color(self.theme.messages.text_colors.system);
+        let border = theme_color(self.theme.tabs.divider_line);
+        let button_bg = theme_color(self.theme.splits.input.background);
+        let hover_bg = theme_color(self.theme.splits.header.border);
+        let message_bg = theme_color(self.theme.messages.backgrounds.regular);
+        let font = self.style.font.clone();
+        let font_size = self.style.font_size;
+        let Some(Dialog::UserCard(card)) = self.dialogs.get_mut(id) else {
+            return div().into_any_element();
+        };
+        let logs = &mut card.info.logs;
+        let lines = logs.lines();
+        let status = logs.status();
+        let failed = logs.failed();
+        let searching = logs.search.is_some();
+        let (older, newer) = (logs.can_go_older(), logs.can_go_newer());
+        let selected = logs.selected;
+        let period_label = logs
+            .selected_period()
+            .map_or_else(|| "No logs".to_owned(), |p| p.label());
+        let has_periods = logs.periods.ready().is_some_and(|p| !p.is_empty());
+        let can_search = !logs.filter.trim().is_empty();
+        if card.logs_lines != lines.len() {
+            card.logs_lines = lines.len();
+            card.logs_scroll
+                .scroll_to_item(lines.len().saturating_sub(1), gpui::ScrollStrategy::Bottom);
+        }
+        let scroll = card.logs_scroll.clone();
+        let filter = card.logs_filter.as_ref().map(|(input, _)| input.clone());
+        let channel = card.info.channel.clone();
+        let web = logs_url(logs_template, &card.info.channel, &card.info.user_name);
+
+        let button = |name: SharedString, label: SharedString, enabled: bool| -> Stateful<Div> {
+            div()
+                .id(name)
+                .flex_none()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(border)
+                .bg(button_bg)
+                .when(enabled, |b| {
+                    b.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                })
+                .when(!enabled, |b| b.opacity(0.5))
+                .child(label)
+        };
+        let mut older_button = button("logs-older".into(), "◀".into(), older);
+        if older {
+            older_button = older_button.on_click(cx.listener(move |this, _, _, cx| {
+                this.with_card_loader(id, cx, |loader, info| {
+                    loader.select_log_period(info, selected + 1);
+                });
+            }));
+        }
+        let mut newer_button = button("logs-newer".into(), "▶".into(), newer);
+        if newer {
+            newer_button = newer_button.on_click(cx.listener(move |this, _, _, cx| {
+                this.with_card_loader(id, cx, |loader, info| {
+                    loader.select_log_period(info, selected.saturating_sub(1));
+                });
+            }));
+        }
+        let picker_enabled = has_periods && !searching;
+        let mut picker = button(
+            "logs-period".into(),
+            format!("{period_label} ▾").into(),
+            picker_enabled,
+        )
+        .min_w(px(150.0));
+        if picker_enabled {
+            picker = picker.on_click(cx.listener(move |this, _, _, cx| {
+                this.with_card(id, cx, |card| {
+                    card.logs_periods_menu = !card.logs_periods_menu;
+                    None
+                });
+            }));
+        }
+        let controls = div()
+            .flex()
+            .gap(px(4.0))
+            .items_center()
+            .child(older_button)
+            .child(picker)
+            .child(newer_button)
+            .child(div().flex_1())
+            .child(
+                button("logs-web".into(), "Open on web".into(), true)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&web))),
+            );
+        let search_button = if searching {
+            button("logs-back".into(), "Back to period".into(), true).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.with_card_loader(id, cx, |_, info| CardLoader::end_log_search(info));
+                },
+            ))
+        } else {
+            let mut b = button(
+                "logs-search".into(),
+                "Search all history".into(),
+                can_search,
+            );
+            if can_search {
+                b = b.on_click(cx.listener(move |this, _, _, cx| {
+                    this.with_card_loader(id, cx, |loader, info| loader.search_logs(info, 0));
+                }));
+            }
+            b
+        };
+        let search_row = div()
+            .flex()
+            .gap(px(4.0))
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .border_1()
+                    .border_color(border)
+                    .bg(button_bg)
+                    .font_family(font.clone())
+                    .children(filter),
+            )
+            .child(search_button);
+        let mut status_row = div()
+            .flex()
+            .gap(px(6.0))
+            .items_center()
+            .text_color(dim)
+            .child(SharedString::from(status));
+        if failed {
+            status_row =
+                status_row.child(button("logs-retry".into(), "Retry".into(), true).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.with_card_loader(id, cx, |loader, info| loader.retry_logs(info));
+                    }),
+                ));
+        }
+        let rows = lines.clone();
+        let list = uniform_list("logs-lines", lines.len(), move |range, _, _| {
+            range
+                .map(|i| {
+                    let line = &rows[i];
+                    let (copy_text, day) = (
+                        line.text.clone(),
+                        lurkology_day_url(&channel, &line.utc_date),
+                    );
+                    div()
+                        .id(("log-line", i))
+                        .flex()
+                        .gap(px(6.0))
+                        .px(px(4.0))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .hover(|s| s.bg(hover_bg))
+                        .cursor_pointer()
+                        // Click copies the message; middle-click opens the day
+                        // on lurkology.
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        })
+                        .on_mouse_down(MouseButton::Middle, move |_, _, cx| cx.open_url(&day))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(dim)
+                                .child(SharedString::from(line.time.clone())),
+                        )
+                        .child(SharedString::from(line.text.clone()))
+                })
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(&scroll)
+        .size_full();
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(8.0))
+            .min_h(px(120.0))
+            .child(controls)
+            .child(search_row)
+            .child(status_row)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(80.0))
+                    .bg(message_bg)
+                    .font_family(font)
+                    .text_size(font_size)
+                    .child(list),
+            )
+            .into_any_element()
     }
 
     /// The Block checkbox: blocking asks first, unblocking doesn't.

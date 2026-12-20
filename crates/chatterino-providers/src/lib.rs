@@ -15,6 +15,7 @@ pub mod pronouns;
 pub mod seventv;
 pub mod twitch;
 mod twitch_outliers;
+pub mod zonian;
 
 use std::collections::HashMap;
 use std::sync::Arc;

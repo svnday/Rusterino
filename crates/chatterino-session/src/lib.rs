@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod activity;
 pub mod autorun;
 pub mod browser;
+pub mod card_extras;
 mod chat_options;
 pub mod chatter_list;
 pub mod commands;

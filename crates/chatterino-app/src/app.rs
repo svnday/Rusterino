@@ -1714,6 +1714,16 @@ impl ChatterinoApp {
                 .get(&keys::SCROLLBACK_USERCARD_LIMIT)
                 .max(1) as usize,
             hotkeys: &self.popup_hotkeys,
+            show_banner: self.session.settings.get(&keys::SHOW_USERCARD_BANNERS)
+                && !crate::streamer_mode::hides(
+                    &self.session.settings,
+                    &keys::STREAMER_MODE_HIDE_USERCARD_BANNERS,
+                ),
+            name_history_button: self
+                .session
+                .settings
+                .get(&keys::SHOW_USERCARD_NAME_HISTORY_BUTTON),
+            logs_view: self.session.settings.get(&keys::SHOW_USERCARD_LOGS_VIEW),
         };
         let (actions, chat_actions) = self.user_cards.show(
             ctx,
@@ -2010,6 +2020,9 @@ impl ChatterinoApp {
                 .get(&keys::SCROLLBACK_USERCARD_LIMIT)
                 .max(1) as usize,
             hotkeys: &[],
+            show_banner: false,
+            name_history_button: false,
+            logs_view: false,
         };
         self.user_cards.open(user, channel, split, &env);
     }

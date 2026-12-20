@@ -407,6 +407,8 @@ settings! {
     ENABLE_STREAMER_MODE: StreamerModeSetting = "/streamerMode/enabled", StreamerModeSetting::DetectStreamingSoftware;
     /// C++ `streamerModeHideUsercardAvatars`.
     STREAMER_MODE_HIDE_USERCARD_AVATARS: bool = "/streamerMode/hideUsercardAvatars", true;
+    /// Moltorino `streamerModeHideUsercardBanners`.
+    STREAMER_MODE_HIDE_USERCARD_BANNERS: bool = "/streamerMode/hideUsercardBanners", true;
     /// C++ `streamerModeHideLinkThumbnails`.
     STREAMER_MODE_HIDE_LINK_THUMBNAILS: bool = "/streamerMode/hideLinkThumbnails", true;
     /// C++ `streamerModeHideViewerCountAndDuration`.
@@ -512,6 +514,13 @@ settings! {
     LOGS_URL: String = "/misc/logsUrl", String::new();
     /// Technorino `stvUsercardButton`: the "7TV User" button on user cards.
     STV_USERCARD_BUTTON: bool = "/misc/stvUsercardButton", true;
+    /// Moltorino `showUsercardNameHistoryButton`: the "aka" button that
+    /// lists a user's past logins.
+    SHOW_USERCARD_NAME_HISTORY_BUTTON: bool = "/usercard/showNameHistoryButton", true;
+    /// Moltorino `showUsercardBanners`: the profile banner atop the card.
+    SHOW_USERCARD_BANNERS: bool = "/usercard/showBanners", false;
+    /// Moltorino's "Logs view" in the card (logs.zonian.dev).
+    SHOW_USERCARD_LOGS_VIEW: bool = "/usercard/showLogsView", true;
     /// C++ `twitchMessageHistoryLimit`.
     TWITCH_MESSAGE_HISTORY_LIMIT: i32 = "/misc/twitch/messageHistoryLimit", 800;
     /// C++ `scrollbackSplitLimit`.

@@ -20,7 +20,11 @@ use chatterino_settings::TimeoutButton;
 use chrono::{DateTime, Local, Utc};
 use tokio::runtime::Handle;
 
+use crate::card_extras::{
+    Load, LogSearch, NameHistory, NameHistoryCache, UserLogs, logs_error, name_history_entries,
+};
 use crate::{Repaint, Session};
+use chatterino_providers::zonian::{self, LogPage, Period};
 
 pub const TEXT_UNAVAILABLE: &str = "(not available)";
 pub const TEXT_UNSPECIFIED: &str = "(unspecified)";
@@ -71,6 +75,20 @@ pub enum Loaded {
     SeventvId(String),
     /// Technorino's roles line (IVR), e.g. `"Partner "`.
     Roles(String),
+    /// The profile banner's URL (IVR, Moltorino).
+    Banner(String),
+    /// The "aka" popup's rows; `None` when the request failed.
+    NameHistory(Option<Vec<crate::card_extras::NameHistoryEntry>>),
+    /// The logs view's periods.
+    LogPeriods(Result<Vec<Period>, String>),
+    /// A period's messages.
+    LogPage(Period, Result<LogPage, String>),
+    /// A search's results.
+    LogSearch {
+        query: String,
+        offset: usize,
+        page: Result<LogPage, String>,
+    },
 }
 
 /// One card's labels, as `UserInfoPopup` fills them in.
@@ -106,6 +124,16 @@ pub struct CardInfo {
     pub live_viewers: Option<u64>,
     /// The "Pronouns: ..." line, when `/misc/showPronouns` is on.
     pub pronouns: Option<String>,
+    /// The user's login, once loaded.
+    pub login: String,
+    /// The profile banner's URL, if they have one (Moltorino).
+    pub banner: Option<String>,
+    /// The "aka" button's past logins (Moltorino).
+    pub name_history: NameHistory,
+    /// The "aka" popup is open.
+    pub name_history_open: bool,
+    /// The "Logs view" (Moltorino).
+    pub logs: UserLogs,
     /// The user loaded, so Block and Ignore highlights can be used.
     pub loaded: bool,
     pub blocked: bool,
@@ -144,6 +172,11 @@ impl CardInfo {
             subage: None,
             live_viewers: None,
             pronouns: show_pronouns.then(|| format!("Pronouns: {TEXT_LOADING}")),
+            login: String::new(),
+            banner: None,
+            name_history: NameHistory::Idle,
+            name_history_open: false,
+            logs: UserLogs::default(),
             loaded: false,
             blocked: false,
             block_busy: false,
@@ -273,6 +306,7 @@ impl CardInfo {
             self.name = user.login.clone();
         }
         self.user_id = user.id.clone();
+        self.login = user.login.clone();
         self.avatar = Some(user.profile_image_url.clone()).filter(|u| !u.is_empty());
         // A localized display name gets its own copyable label.
         if user.display_name.to_lowercase() != user.login {
@@ -337,6 +371,43 @@ impl CardInfo {
             Loaded::SeventvId(id) => self.seventv_user_id = Some(id),
             Loaded::Roles(roles) => {
                 self.roles = (!roles.trim().is_empty()).then(|| roles.trim_end().to_owned());
+            }
+            Loaded::Banner(url) => self.banner = Some(url),
+            Loaded::NameHistory(entries) => {
+                self.name_history = entries.map_or(NameHistory::Failed, NameHistory::Loaded);
+            }
+            Loaded::LogPeriods(periods) => {
+                self.logs.periods = match periods {
+                    Ok(periods) => Load::Ready(periods),
+                    Err(err) => Load::Failed(err),
+                };
+                self.logs.selected = 0;
+                self.logs.page = Load::Idle;
+            }
+            Loaded::LogPage(period, page) => {
+                if self.logs.selected_period() == Some(period) {
+                    self.logs.generation += 1;
+                    self.logs.page = match page {
+                        Ok(page) => Load::Ready(page),
+                        Err(err) => Load::Failed(err),
+                    };
+                }
+            }
+            Loaded::LogSearch {
+                query,
+                offset,
+                page,
+            } => {
+                if let Some(search) = &mut self.logs.search
+                    && search.query == query
+                    && search.offset == offset
+                {
+                    self.logs.generation += 1;
+                    search.page = match page {
+                        Ok(page) => Load::Ready(page),
+                        Err(err) => Load::Failed(err),
+                    };
+                }
             }
             Loaded::Block { blocked, ok } => {
                 self.block_busy = false;
@@ -429,6 +500,7 @@ pub struct CardLoader {
     tx: Sender<(u64, Loaded)>,
     rx: Receiver<(u64, Loaded)>,
     pronouns: Pronouns,
+    names: NameHistoryCache,
 }
 
 /// What [`CardLoader::fetch`] needs to know besides the card.
@@ -466,6 +538,7 @@ impl CardLoader {
             tx,
             rx,
             pronouns: Pronouns::default(),
+            names: NameHistoryCache::default(),
         }
     }
 
@@ -549,6 +622,9 @@ impl CardLoader {
                     match ivr::get_user_roles(&http, &login).await {
                         Ok(roles) => {
                             let _ = tx.send((id, Loaded::Roles(roles.label())));
+                            if let Some(banner) = roles.banner {
+                                let _ = tx.send((id, Loaded::Banner(banner)));
+                            }
                             repaint.request_repaint();
                         }
                         Err(err) => tracing::warn!("Error getting roles: {err:?}"),
@@ -593,6 +669,173 @@ impl CardLoader {
                 }
             }
         });
+    }
+
+    fn spawn_send(&self, id: u64, work: impl Future<Output = Loaded> + Send + 'static) {
+        let (tx, repaint) = (self.tx.clone(), self.repaint.clone());
+        self.runtime.spawn(async move {
+            let loaded = work.await;
+            let _ = tx.send((id, loaded));
+            repaint.request_repaint();
+        });
+    }
+
+    /// `showNameHistoryMenu`: opens the "aka" popup, from the cache or
+    /// logs.zonian.dev. Clicking it again closes it.
+    pub fn toggle_name_history(&self, card: &mut CardInfo) {
+        card.name_history_open = !card.name_history_open;
+        if !card.name_history_open || card.user_id.is_empty() {
+            return;
+        }
+        if matches!(
+            card.name_history,
+            NameHistory::Loading | NameHistory::Loaded(_)
+        ) {
+            return;
+        }
+        let login = if card.login.is_empty() {
+            card.user_name.to_lowercase()
+        } else {
+            card.login.clone()
+        };
+        if let Some(entries) = self.names.get(&card.user_id, &login) {
+            card.name_history = NameHistory::Loaded(entries);
+            return;
+        }
+        card.name_history = NameHistory::Loading;
+        let (http, names, user_id) = (self.http.clone(), self.names.clone(), card.user_id.clone());
+        self.spawn_send(card.id, async move {
+            match zonian::get_name_history(&http, &user_id).await {
+                Ok(records) => {
+                    let entries = name_history_entries(&records, &login);
+                    let names2 = names.clone();
+                    let (uid, l, e) = (user_id.clone(), login.clone(), entries.clone());
+                    // The file write stays off the async threads.
+                    let _ = tokio::task::spawn_blocking(move || names2.insert(&uid, &l, &e)).await;
+                    Loaded::NameHistory(Some(entries))
+                }
+                Err(err) => {
+                    tracing::warn!("Failed to fetch name history: {err}");
+                    Loaded::NameHistory(None)
+                }
+            }
+        });
+    }
+
+    fn logs_user(card: &CardInfo) -> String {
+        if card.login.is_empty() {
+            card.user_name.to_lowercase()
+        } else {
+            card.login.clone()
+        }
+    }
+
+    /// The "Logs view" / "Messages" button: shows the logs, loading the
+    /// periods the first time.
+    pub fn toggle_logs(&self, card: &mut CardInfo) {
+        card.logs.shown = !card.logs.shown;
+        if card.logs.shown && matches!(card.logs.periods, Load::Idle | Load::Failed(_)) {
+            self.load_log_periods(card);
+        }
+    }
+
+    /// `loadPeriods`.
+    pub fn load_log_periods(&self, card: &mut CardInfo) {
+        card.logs.periods = Load::Loading;
+        card.logs.page = Load::Idle;
+        let (http, channel, user) = (
+            self.http.clone(),
+            card.channel.clone(),
+            Self::logs_user(card),
+        );
+        self.spawn_send(card.id, async move {
+            Loaded::LogPeriods(
+                zonian::get_periods(&http, &channel, &user)
+                    .await
+                    .map_err(|e| logs_error(&e)),
+            )
+        });
+    }
+
+    /// `selectPeriod`: loads the period at `index` (0 is the newest).
+    pub fn select_log_period(&self, card: &mut CardInfo, index: usize) {
+        card.logs.search = None;
+        card.logs.selected = index;
+        let Some(period) = card.logs.selected_period() else {
+            return;
+        };
+        card.logs.page = Load::Loading;
+        let (http, channel, user) = (
+            self.http.clone(),
+            card.channel.clone(),
+            Self::logs_user(card),
+        );
+        self.spawn_send(card.id, async move {
+            Loaded::LogPage(
+                period,
+                zonian::get_period(&http, &channel, &user, period)
+                    .await
+                    .map_err(|e| logs_error(&e)),
+            )
+        });
+    }
+
+    /// Call each frame the logs view shows: loads the selected period
+    /// once the periods are in.
+    pub fn update_logs(&self, card: &mut CardInfo) {
+        if card.logs.shown
+            && card.logs.search.is_none()
+            && matches!(card.logs.page, Load::Idle)
+            && card.logs.selected_period().is_some()
+        {
+            self.select_log_period(card, card.logs.selected);
+        }
+    }
+
+    /// `searchAllHistory`: the filter box's text over every period.
+    pub fn search_logs(&self, card: &mut CardInfo, offset: usize) {
+        let query = card.logs.filter.trim().to_owned();
+        if query.is_empty() {
+            card.logs.search = None;
+            return;
+        }
+        card.logs.search = Some(LogSearch {
+            query: query.clone(),
+            offset,
+            page: Load::Loading,
+        });
+        let (http, channel, user) = (
+            self.http.clone(),
+            card.channel.clone(),
+            Self::logs_user(card),
+        );
+        self.spawn_send(card.id, async move {
+            let page = zonian::search(&http, &channel, &user, &query, offset)
+                .await
+                .map_err(|e| logs_error(&e));
+            Loaded::LogSearch {
+                query,
+                offset,
+                page,
+            }
+        });
+    }
+
+    /// `returnToPeriod`: leaves the search.
+    pub fn end_log_search(card: &mut CardInfo) {
+        card.logs.search = None;
+    }
+
+    /// `retry`: repeats what failed.
+    pub fn retry_logs(&self, card: &mut CardInfo) {
+        if let Some(search) = &card.logs.search {
+            let offset = search.offset;
+            self.search_logs(card, offset);
+        } else if matches!(card.logs.periods, Load::Failed(_)) {
+            self.load_log_periods(card);
+        } else {
+            self.select_log_period(card, card.logs.selected);
+        }
     }
 
     /// Blocks or unblocks the card's user; the result comes back as

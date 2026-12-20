@@ -10,6 +10,13 @@ in the next stable release.
 
 ## Unreleased
 
+- **User card extras from Moltorino**, in both renderers:
+  - An **"aka" button** next to the user's ID lists their previous Twitch
+    names with dates, from logs.zonian.dev (cached for 3 weeks).
+  - A **Logs view** shows the user's logged messages in the channel by
+    month, with a filter, "Search all history" and links to lurkology.
+  - **Profile banners** atop the card (off by default; Settings > General;
+    hidden in streamer mode).
 - **Hidden users**: `/hide <user>` hides a user's messages, and messages
   that tag them, on this device only. `/unhide <user>` brings them back.
 - **Chatty highlight import**: `/importchatty <file>` converts a Chatty
