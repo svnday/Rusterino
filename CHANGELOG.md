@@ -10,6 +10,9 @@ in the next stable release.
 
 ## Unreleased
 
+- **User cards stay open** when you click outside them; close them with X.
+  The old behavior is still available as "Automatically close user popup
+  when it loses focus" in Settings > General.
 - **User card extras from Moltorino**, in both renderers:
   - An **"aka" button** next to the user's ID lists their previous Twitch
     names with dates, from logs.zonian.dev (cached for 3 weeks).
