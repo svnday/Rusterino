@@ -86,6 +86,10 @@ settings! {
     /// Rusterino (GPUI only): how see-through the Prism look's panels
     /// are, in percent (0 = solid).
     GLASS_TRANSPARENCY: i32 = "/appearance/glassTransparency", 50;
+    /// Rusterino (GPUI only, Windows): what shows behind Prism:
+    /// "blur" (the desktop blurred), "frosted" (Windows acrylic) or
+    /// "clear" (the desktop as it is).
+    GLASS_BACKDROP: String = "/appearance/glassBackdrop", "blur".to_owned();
     /// C++ `showTimestamps`.
     SHOW_TIMESTAMPS: bool = "/appearance/messages/showTimestamps", true;
     /// C++ `showHeaderTimestamps`.

@@ -48,6 +48,19 @@ pub fn layout() -> Vec<Item> {
     );
     #[cfg(windows)]
     l.add(
+        Widget::string_dropdown(
+            "Prism backdrop",
+            &keys::GLASS_BACKDROP,
+            vec![
+                ("Blurred desktop".to_owned(), "blur".to_owned()),
+                ("Frosted (Windows acrylic)".to_owned(), "frosted".to_owned()),
+                ("Clear desktop".to_owned(), "clear".to_owned()),
+            ],
+        )
+        .tooltip("What shows behind Prism's see-through panels. Windows 11 only."),
+    );
+    #[cfg(windows)]
+    l.add(
         Widget::checkbox("Mica backdrop (requires restart)", &keys::WINDOW_MICA).tooltip(
             "Windows 11 only. The tab bar and title bar show a blurred copy of your wallpaper.",
         ),

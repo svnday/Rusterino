@@ -416,7 +416,10 @@ impl ChatWindow {
             ),
         };
         let look = super::looks::Look::from_setting(&self.session.settings.get(&keys::GPUI_LOOK));
-        options.window_background = super::polish::backdrop(self.mica(), look.blurred_backdrop());
+        options.window_background = super::polish::backdrop(
+            self.mica(),
+            super::polish::Prism::from_settings(look, &self.session.settings),
+        );
         options
     }
 }

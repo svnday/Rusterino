@@ -241,33 +241,30 @@ pub fn taskbars() -> Vec<isize> {
     enum_windows(Want::Taskbars)
 }
 
-/// Rusterino's Prism look (GPUI renderer): turns the frosted "acrylic"
-/// system backdrop on or off for one of the app's own windows. On, the
-/// DWM frame is extended over the whole window so the backdrop shows
-/// wherever the app draws see-through pixels; off, the window gets
-/// `fallback` (`DWMSBT_*`: 1 none, 2 Mica) and a normal frame back.
+/// Rusterino's Prism look (GPUI renderer): `extend` spreads the DWM
+/// frame over the whole window, so a backdrop shows wherever the app
+/// draws see-through pixels; `backdrop` is the `DWMSBT_*` system backdrop
+/// (1 none, 2 Mica, 3 acrylic). Returns the two calls' HRESULTs (0 = ok).
 /// Windows 11 22H2 or later; elsewhere the calls fail harmlessly.
-pub fn set_frosted_backdrop(window: isize, on: bool, fallback: i32) {
+pub fn set_frosted_backdrop(window: isize, extend: bool, backdrop: i32) -> (i32, i32) {
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
         DwmSetWindowAttribute,
     };
     use windows_sys::Win32::UI::Controls::MARGINS;
 
-    let edge = if on { -1 } else { 0 };
+    let edge = if extend { -1 } else { 0 };
     let margins = MARGINS {
         cxLeftWidth: edge,
         cxRightWidth: edge,
         cyTopHeight: edge,
         cyBottomHeight: edge,
     };
-    // DWMSBT_TRANSIENTWINDOW: the acrylic of flyouts and menus.
-    let backdrop: i32 = if on { 3 } else { fallback };
     let dark: i32 = 1;
     // SAFETY: plain values and pointers to locals that outlive the calls.
     unsafe {
-        DwmExtendFrameIntoClientArea(hwnd(window), &margins);
-        if on {
+        let frame = DwmExtendFrameIntoClientArea(hwnd(window), &margins);
+        if extend {
             // A dark tint for the acrylic, as the app is dark.
             DwmSetWindowAttribute(
                 hwnd(window),
@@ -276,11 +273,12 @@ pub fn set_frosted_backdrop(window: isize, on: bool, fallback: i32) {
                 size_of::<i32>() as u32,
             );
         }
-        DwmSetWindowAttribute(
+        let kind = DwmSetWindowAttribute(
             hwnd(window),
             DWMWA_SYSTEMBACKDROP_TYPE as u32,
             ptr::from_ref(&backdrop).cast(),
             size_of::<i32>() as u32,
         );
+        (frame, kind)
     }
 }

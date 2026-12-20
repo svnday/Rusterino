@@ -39,35 +39,75 @@ pub(super) fn popup_shadow() -> Vec<BoxShadow> {
     ]
 }
 
-/// The backdrop a new main window asks for. Prism asks for Mica too:
-/// that makes GPUI clear to see-through pixels, and [`set_frosted`] then
-/// swaps Mica for acrylic and lets it fill the window.
-pub(super) fn backdrop(enabled: bool, blurred: bool) -> WindowBackgroundAppearance {
-    if (blurred || enabled) && cfg!(windows) {
-        WindowBackgroundAppearance::MicaBackdrop
-    } else {
-        WindowBackgroundAppearance::Opaque
+/// What is behind a Prism window (Windows only).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Prism {
+    /// Not Prism: Mica or opaque, as the Mica setting says.
+    Off,
+    /// Windows 11's acrylic: blurred and tinted gray.
+    Frosted,
+    /// The desktop blurred, with almost no tint.
+    Blur,
+    /// The desktop as it is.
+    Clear,
+}
+
+impl Prism {
+    pub(super) fn from_settings(
+        look: super::looks::Look,
+        settings: &chatterino_settings::Settings,
+    ) -> Self {
+        if !look.blurred_backdrop() || !cfg!(windows) {
+            return Prism::Off;
+        }
+        match settings.get(&keys::GLASS_BACKDROP).as_str() {
+            "frosted" => Prism::Frosted,
+            "clear" => Prism::Clear,
+            _ => Prism::Blur,
+        }
     }
 }
 
-/// Prism's frosted backdrop over the whole window (Windows 11), or back
-/// to Mica (`mica`) or none. GPUI's own `Blurred` only tints the title
-/// bar area: the DWM frame has to cover the window for it to show.
+/// The appearance a window asks GPUI for. Every Prism kind makes GPUI
+/// clear to see-through pixels; [`set_prism`] then fills the window.
+pub(super) fn backdrop(mica: bool, prism: Prism) -> WindowBackgroundAppearance {
+    match prism {
+        Prism::Frosted => WindowBackgroundAppearance::MicaBackdrop,
+        Prism::Blur => WindowBackgroundAppearance::Blurred,
+        Prism::Clear => WindowBackgroundAppearance::Transparent,
+        Prism::Off if mica && cfg!(windows) => WindowBackgroundAppearance::MicaBackdrop,
+        Prism::Off => WindowBackgroundAppearance::Opaque,
+    }
+}
+
+/// The DWM side of a Prism window: the frame over the whole window
+/// (without it a backdrop only shows in the title bar strip) and the
+/// system backdrop kind. Logged, to check on a user's machine.
 #[cfg(windows)]
-pub(super) fn set_frosted(window: &gpui::Window, on: bool, mica: bool) {
+pub(super) fn set_prism(window: &gpui::Window, prism: Prism, mica: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     // `Window` has its own `window_handle` (the GPUI handle); this is the
     // OS one.
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        tracing::warn!("prism backdrop: no window handle");
         return;
     };
-    if let RawWindowHandle::Win32(win) = handle.as_raw() {
-        chatterino_browser::set_frosted_backdrop(win.hwnd.get(), on, if mica { 2 } else { 1 });
-    }
+    let RawWindowHandle::Win32(win) = handle.as_raw() else {
+        return;
+    };
+    let (extend, kind) = match prism {
+        Prism::Frosted => (true, 3),
+        Prism::Blur | Prism::Clear => (true, 1),
+        Prism::Off => (false, if mica { 2 } else { 1 }),
+    };
+    let (frame, set) = chatterino_browser::set_frosted_backdrop(win.hwnd.get(), extend, kind);
+    tracing::info!(
+        "prism backdrop {prism:?}: extend frame hr={frame:#x}, backdrop type {kind} hr={set:#x}"
+    );
 }
 
 #[cfg(not(windows))]
-pub(super) fn set_frosted(_window: &gpui::Window, _on: bool, _mica: bool) {}
+pub(super) fn set_prism(_window: &gpui::Window, _prism: Prism, _mica: bool) {}
 
 impl ChatWindow {
     /// Whether the main window has the Mica backdrop (takes effect on

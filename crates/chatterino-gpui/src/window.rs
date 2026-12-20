@@ -213,8 +213,8 @@ pub struct ChatWindow {
     look: looks::Look,
     /// `theme` before the custom colors (Settings > GPUI Customization).
     base_theme: Theme,
-    /// Each OS window's backdrop as last set: blurred or not.
-    backdrops: HashMap<u64, bool>,
+    /// Each OS window's Prism backdrop as last set.
+    backdrops: HashMap<u64, polish::Prism>,
     style: Style,
     /// `style` with the moderation buttons, for splits in moderation
     /// mode; `None` without any moderation action.
@@ -1082,17 +1082,17 @@ impl ChatWindow {
         self.style.pixels_per_point = window.scale_factor();
         // Prism blurs the desktop behind the window; other looks
         // go back to Mica or opaque. Applied when the look changes.
-        let blurred = self.look.blurred_backdrop();
+        let prism = polish::Prism::from_settings(self.look, &self.session.settings);
         let uid = self.window().uid.0;
-        match self.backdrops.insert(uid, blurred) {
+        match self.backdrops.insert(uid, prism) {
             // A new window: it was opened with the right appearance, but
-            // the frosted backdrop needs the DWM calls too.
-            None => polish::set_frosted(window, blurred, self.mica()),
-            Some(was) if was != blurred => {
-                window.set_background_appearance(polish::backdrop(self.mica(), blurred));
-                polish::set_frosted(window, blurred, self.mica());
+            // Prism needs the DWM calls too.
+            None if prism != polish::Prism::Off => polish::set_prism(window, prism, self.mica()),
+            Some(was) if was != prism => {
+                window.set_background_appearance(polish::backdrop(self.mica(), prism));
+                polish::set_prism(window, prism, self.mica());
             }
-            Some(_) => {}
+            _ => {}
         }
         // Alerts flash the main window.
         if self.window().main {
