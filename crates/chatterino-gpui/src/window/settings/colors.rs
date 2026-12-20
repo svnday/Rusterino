@@ -1,13 +1,14 @@
 //! The "GPUI Customization" page (Rusterino's own): the chat font (see
 //! `fonts.rs`), then the colors: pick a part of the window,
 //! then its color on a hue/saturation wheel with a brightness bar, or by
-//! typing a hex code. The colors lie over the current look or theme and
-//! show in the main window at once. Model: `chatterino_session::theme_colors`.
+//! typing a hex code. The colors lie over the current look or theme. A
+//! sample chat (`preview.rs`) shows them; the main window takes them on
+//! Save. Model: `chatterino_session::theme_colors`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use chatterino_core::theme::Rgba as ThemeRgba;
+use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_session::theme_colors::{self as model, PARTS};
 use gpui::{
     AnyElement, Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
@@ -16,9 +17,12 @@ use gpui::{
 };
 
 use super::SettingsWindow;
+use super::preview::Sample;
 use super::widgets::{color, *};
 use crate::input::{ChatInput, InputColors, Submit};
 use crate::message::theme_color;
+use crate::window::ChatWindow;
+use crate::window::looks::Look;
 
 /// The wheel's diameter.
 const WHEEL: f32 = 200.0;
@@ -37,6 +41,15 @@ pub(super) struct ColorsPage {
     hsv: Option<(usize, (f32, f32, f32))>,
     wheel: Rc<Cell<Bounds<Pixels>>>,
     slider: Rc<Cell<Bounds<Pixels>>>,
+    /// The part and color being dragged on the wheel or brightness bar:
+    /// shown here at once, stored when the button is released, so a drag
+    /// redraws only this window.
+    drag: Option<(usize, ThemeRgba)>,
+    /// The part the pointer is over in the list (outlined in the sample).
+    hovered: Option<usize>,
+    /// The sample's theme for a settings generation (finding themes reads
+    /// the disk).
+    cached: RefCell<Option<(u64, Look, Theme, String)>>,
     _events: Vec<Subscription>,
 }
 
@@ -45,24 +58,57 @@ struct Current {
     /// Each part's color with and without the custom colors.
     shown: Vec<ThemeRgba>,
     custom: Vec<bool>,
+    /// The look, colors and font being edited, for the sample.
+    theme: Theme,
+    family: String,
+    reduce_motion: bool,
 }
 
 impl SettingsWindow {
     fn colors_current(&self, cx: &gpui::App) -> Option<Current> {
         let chat = self.chat.upgrade()?;
         let chat = chat.read(cx);
-        let custom = model::load(&chat.session.settings);
+        let settings = &chat.session.settings;
+        let generation = settings.generation();
+        let mut cached = self.colors.cached.borrow_mut();
+        if cached.as_ref().is_none_or(|c| c.0 != generation) {
+            let os_light = matches!(
+                cx.window_appearance(),
+                gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+            );
+            let (look, base, _, family) = ChatWindow::appearance_of(settings, settings, os_light);
+            *cached = Some((generation, look, base, family));
+        }
+        let (_, _, base, family) = cached.as_ref()?;
+        let mut custom = model::load(settings);
+        if let Some((part, c)) = self.colors.drag {
+            custom.insert(PARTS[part].id.to_owned(), c);
+        }
         let shown = PARTS
             .iter()
             .map(|p| {
                 custom
                     .get(p.id)
                     .copied()
-                    .unwrap_or_else(|| p.color_in(&chat.base_theme))
+                    .unwrap_or_else(|| p.color_in(base))
             })
             .collect();
-        let custom = PARTS.iter().map(|p| custom.contains_key(p.id)).collect();
-        Some(Current { shown, custom })
+        let mut theme = base.clone();
+        model::apply(&mut theme, &custom);
+        Some(Current {
+            shown,
+            custom: PARTS.iter().map(|p| custom.contains_key(p.id)).collect(),
+            theme,
+            family: family.clone(),
+            reduce_motion: settings.get(&chatterino_settings::keys::REDUCE_MOTION),
+        })
+    }
+
+    /// Stores the color a drag left.
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some((part, c)) = self.colors.drag.take() {
+            self.set_part_color(part, Some(c), cx);
+        }
     }
 
     fn set_part_color(&mut self, part: usize, c: Option<ThemeRgba>, cx: &mut Context<Self>) {
@@ -93,7 +139,8 @@ impl SettingsWindow {
             v = ((position.x - b.origin.x).as_f32() / b.size.width.as_f32()).clamp(0.0, 1.0);
         }
         self.colors.hsv = Some((part, (h, s, v)));
-        self.set_part_color(part, Some(model::from_hsv(h, s, v)), cx);
+        self.colors.drag = Some((part, model::from_hsv(h, s, v)));
+        cx.notify();
     }
 
     fn part_hsv(&self, part: usize, shown: ThemeRgba) -> (f32, f32, f32) {
@@ -179,6 +226,14 @@ impl SettingsWindow {
                         this.colors.selected = i;
                         cx.notify();
                     }))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.colors.hovered = Some(i);
+                        } else if this.colors.hovered == Some(i) {
+                            this.colors.hovered = None;
+                        }
+                        cx.notify();
+                    }))
                     .child(swatch(current.shown[i], 16.0))
                     .child(div().flex_1().child(part.label))
                     .when(current.custom[i], |d| {
@@ -225,8 +280,18 @@ impl SettingsWindow {
                     && this.colors.wheel.get().contains(&e.position)
                 {
                     this.pick_at(e.position, true, cx);
+                } else if e.pressed_button.is_none() {
+                    this.end_drag(cx);
                 }
-            }));
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.end_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.end_drag(cx)),
+            );
 
         // Brightness: black to the full color.
         let bright = theme_color(model::from_hsv(h, s, 1.0));
@@ -271,18 +336,28 @@ impl SettingsWindow {
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
                     this.pick_at(e.position, false, cx);
+                } else if e.pressed_button.is_none() {
+                    this.end_drag(cx);
                 }
-            }));
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.end_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.end_drag(cx)),
+            );
 
         // One click for black, white and the grays between: hard to hit
         // exactly on the wheel, whose center is the only gray.
-        let mut grays = div().flex().gap(px(4.0));
+        let mut grays = div().flex().gap(px(3.0));
         for (n, level) in GRAYS.iter().enumerate() {
             let c = [*level, *level, *level, 255];
             grays = grays.child(
                 div()
                     .id(("color-gray", n))
-                    .size(px(22.0))
+                    .size(px(16.0))
                     .rounded(px(4.0))
                     .border_1()
                     .border_color(if shown == c {
@@ -298,6 +373,14 @@ impl SettingsWindow {
                     })),
             );
         }
+
+        let sample = Sample {
+            theme: &current.theme,
+            family: &current.family,
+            hovered: self.colors.hovered.map(|i| PARTS[i].id),
+            still: current.reduce_motion,
+        }
+        .render();
 
         let part = &PARTS[selected];
         let editor = div()
@@ -320,56 +403,72 @@ impl SettingsWindow {
                             .child(div().text_color(color(DESCRIPTION)).child(part.hint)),
                     ),
             )
-            .child(wheel)
-            .child(div().text_color(color(DESCRIPTION)).child("Brightness"))
-            .child(slider)
-            .child(div().text_color(color(DESCRIPTION)).child("Grays"))
-            .child(grays)
+            .child(sample)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child("Hex")
-                    .child(
-                        div()
-                            .w(px(110.0))
-                            .px(px(6.0))
-                            .py(px(3.0))
-                            .rounded(px(3.0))
-                            .border_1()
-                            .border_color(color(BORDER))
-                            .bg(color(CONTROL_BG))
-                            .child(field),
-                    )
-                    .child(div().text_color(color(DESCRIPTION)).child("Enter to apply")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(
-                        button(
-                            "color-reset-part",
-                            "Reset this part",
-                            current.custom[selected],
+                div().flex().gap(px(16.0)).child(wheel).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(div().text_color(color(DESCRIPTION)).child("Brightness"))
+                        .child(slider)
+                        .child(div().text_color(color(DESCRIPTION)).child("Grays"))
+                        .child(grays)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child("Hex")
+                                .child(
+                                    div()
+                                        .w(px(110.0))
+                                        .px(px(6.0))
+                                        .py(px(3.0))
+                                        .rounded(px(3.0))
+                                        .border_1()
+                                        .border_color(color(BORDER))
+                                        .bg(color(CONTROL_BG))
+                                        .child(field),
+                                )
+                                .child(
+                                    div().text_color(color(DESCRIPTION)).child("Enter to apply"),
+                                ),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.colors.hsv = None;
-                            this.set_part_color(selected, None, cx);
-                        })),
-                    )
-                    .child(
-                        button(
-                            "color-reset-all",
-                            "Reset all colors",
-                            current.custom.iter().any(|c| *c),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.colors.hsv = None;
-                            this.update_settings(cx, model::reset);
-                        })),
-                    ),
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(
+                                    button(
+                                        "color-reset-part",
+                                        "Reset this part",
+                                        current.custom[selected],
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.colors.hsv = None;
+                                            this.set_part_color(selected, None, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "color-reset-all",
+                                        "Reset all colors",
+                                        current.custom.iter().any(|c| *c),
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.colors.hsv = None;
+                                            this.update_settings(cx, model::reset);
+                                        },
+                                    )),
+                                ),
+                        ),
+                ),
             );
 
         div()
@@ -389,15 +488,16 @@ impl SettingsWindow {
             .child(self.font_section(cx))
             .child(div().text_color(color(TITLE)).child("Colors"))
             .child(div().text_color(color(DESCRIPTION)).child(
-                "Recolor any part of the window. Your colors go over the look picked on the GPUI page and change the main window right away. GPUI renderer only.",
+                "Recolor any part of the window. Your colors go over the look picked on the GPUI page. The sample shows your changes (hover a part to see where it is); the main window changes when you press Save. GPUI renderer only.",
             ))
             .child(
                 div()
                     .flex_none()
-                    .h(px(490.0))
+                    .h(px(500.0))
                     .flex()
                     .gap(px(20.0))
-                    .child(list)
+                    // The list scrolls on its own, not the page.
+                    .child(div().h_full().on_scroll(|_, _, cx| cx.stop_propagation()).child(list))
                     .child(editor),
             )
             .into_any_element()

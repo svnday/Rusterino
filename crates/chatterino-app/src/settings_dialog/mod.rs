@@ -358,7 +358,7 @@ impl SettingsDialog {
                     if ui.button("Cancel").clicked() {
                         closed = Some(Closed::Cancel);
                     }
-                    if ui.button("Ok").clicked() {
+                    if ui.button("Save").clicked() {
                         closed = Some(Closed::Ok);
                     }
                 });

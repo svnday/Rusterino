@@ -1,0 +1,275 @@
+//! A sample chat window on the "GPUI Customization" page, drawn with the
+//! look, colors and font being edited. The main window keeps its look
+//! until Save, so this is where edits show. Hovering a part in the color
+//! list makes a pulsing outline show where that part is.
+
+use std::time::Duration;
+
+use chatterino_core::theme::Theme;
+use gpui::{
+    Animation, AnimationExt, AnyElement, Div, Rgba, div, prelude::*, pulsating_between, px,
+};
+
+use crate::message::theme_color;
+
+/// The outline drawn around the hovered part.
+const MARK: Rgba = Rgba {
+    r: 0.31,
+    g: 0.76,
+    b: 0.97,
+    a: 1.0,
+};
+
+/// What [`sample`] draws.
+pub(super) struct Sample<'a> {
+    pub theme: &'a Theme,
+    pub family: &'a str,
+    /// The part id the pointer is over in the color list.
+    pub hovered: Option<&'static str>,
+    /// Reduce motion: a steady outline instead of a pulse.
+    pub still: bool,
+}
+
+impl Sample<'_> {
+    /// `el`, outlined when `parts` holds the hovered part.
+    fn mark(&self, el: Div, parts: &[&str], key: &'static str) -> Div {
+        let Some(hovered) = self.hovered else {
+            return el;
+        };
+        if !parts.contains(&hovered) {
+            return el;
+        }
+        let outline = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(px(3.0))
+            .border_2()
+            .border_color(MARK);
+        let outline: AnyElement = if self.still {
+            outline.into_any_element()
+        } else {
+            outline
+                .with_animation(
+                    gpui::ElementId::Name(format!("preview-pulse-{key}").into()),
+                    Animation::new(Duration::from_millis(1400))
+                        .repeat()
+                        .with_easing(pulsating_between(0.25, 1.0)),
+                    |outline, t| outline.border_color(Rgba { a: t, ..MARK }),
+                )
+                .into_any_element()
+        };
+        el.relative().child(outline)
+    }
+
+    fn tab(&self, name: &'static str, selected: bool) -> Div {
+        let t = &self.theme.tabs;
+        let colors = if selected { &t.selected } else { &t.regular };
+        let tab = div()
+            .px(px(10.0))
+            .pt(px(4.0))
+            .flex()
+            .flex_col()
+            .bg(theme_color(colors.backgrounds.regular))
+            .text_color(theme_color(colors.text))
+            .child(div().pb(px(3.0)).child(name))
+            .child(div().h(px(2.0)).bg(theme_color(colors.line.regular)));
+        if selected {
+            let tab = self.mark(tab, &["selected_tab"], "selected-tab");
+            self.mark(div().child(tab), &["accent"], "tab-accent")
+        } else {
+            self.mark(tab, &["tab_text"], name)
+        }
+    }
+
+    fn row(&self, alternate: bool) -> Div {
+        let m = &self.theme.messages.backgrounds;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(5.0))
+            .px(px(8.0))
+            .py(px(3.0))
+            .bg(theme_color(if alternate { m.alternate } else { m.regular }))
+    }
+
+    fn user(name: &'static str, rgb: u32) -> Div {
+        div()
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_color(gpui::rgb(rgb))
+            .child(format!("{name}:"))
+    }
+
+    pub(super) fn render(&self) -> Div {
+        let theme = self.theme;
+        let text = &theme.messages.text_colors;
+        let header = &theme.splits.header;
+        let input = &theme.splits.input;
+        let system = |s: &'static str| {
+            self.mark(
+                div().text_color(theme_color(text.system)).child(s),
+                &["system"],
+                s,
+            )
+        };
+        let said = |s: &'static str, key: &'static str| {
+            self.mark(
+                div().text_color(theme_color(text.regular)).child(s),
+                &["text"],
+                key,
+            )
+        };
+
+        let tabs = self.mark(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(1.0))
+                .px(px(6.0))
+                .pt(px(6.0))
+                .bg(theme_color(theme.window.background))
+                .child(self.tab("xqc", true))
+                .child(self.tab("forsen", false))
+                .child(self.tab("lirik", false)),
+            &["window"],
+            "tab-bar",
+        );
+
+        let header_bar = self.mark(
+            div()
+                .flex()
+                .justify_center()
+                .py(px(4.0))
+                .bg(theme_color(header.background))
+                .border_b_1()
+                .border_color(theme_color(header.border))
+                .child(
+                    self.mark(
+                        div()
+                            .text_color(theme_color(header.focused_text))
+                            .child("xQc"),
+                        &["header_text"],
+                        "header-text",
+                    ),
+                ),
+            &["header", "border"],
+            "header",
+        );
+
+        let messages = div()
+            .flex()
+            .flex_col()
+            .child(
+                self.row(false)
+                    .child(system("12:01"))
+                    .child(Self::user("forsen_fan", 0x9acd32))
+                    .child(said("good morning chat", "text-1")),
+            )
+            .child(
+                self.mark(
+                    self.row(true)
+                        .child(system("12:01"))
+                        .child(Self::user("PogChamp99", 0x1e90ff))
+                        .child(said("look at this", "text-2"))
+                        .child(
+                            self.mark(
+                                div()
+                                    .text_color(theme_color(text.link))
+                                    .underline()
+                                    .child("https://example.com/clip"),
+                                &["link"],
+                                "link",
+                            ),
+                        ),
+                    &["alternate"],
+                    "alternate",
+                ),
+            )
+            .child(
+                self.row(false)
+                    .child(self.mark(
+                        div().w(px(3.0)).h(px(16.0)).bg(theme_color(theme.accent)),
+                        &["accent"],
+                        "mention-mark",
+                    ))
+                    .child(system("12:02"))
+                    .child(Self::user("modcat", 0xff69b4))
+                    .child(said("@you hi there!", "text-3")),
+            )
+            .child(
+                self.row(true)
+                    .child(system("12:02"))
+                    .child(system("spammer has been timed out for 10s.")),
+            );
+
+        let chat = self.mark(
+            div()
+                .flex()
+                .bg(theme_color(theme.messages.backgrounds.regular))
+                .child(div().flex_1().min_w_0().child(messages))
+                .child(
+                    div()
+                        .w(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .px(px(2.0))
+                        .py(px(4.0))
+                        .child(
+                            self.mark(
+                                div()
+                                    .h(px(40.0))
+                                    .rounded(px(2.0))
+                                    .bg(theme_color(theme.scrollbars.thumb)),
+                                &["scrollbar"],
+                                "scrollbar",
+                            ),
+                        ),
+                ),
+            &["chat"],
+            "chat",
+        );
+
+        let input_box = self.mark(
+            div()
+                .m(px(6.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme_color(header.border))
+                .bg(theme_color(input.background))
+                .child(
+                    self.mark(
+                        div()
+                            .text_color(theme_color(input.text))
+                            .child("Hello chat|"),
+                        &["input_text"],
+                        "input-text",
+                    ),
+                ),
+            &["input", "border"],
+            "input",
+        );
+
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(gpui::rgb(0x444444))
+            .font_family(self.family.to_owned())
+            .text_size(px(13.0))
+            .child(tabs)
+            .child(header_bar)
+            .child(chat)
+            .child(
+                div()
+                    .bg(theme_color(theme.messages.backgrounds.regular))
+                    .child(input_box),
+            )
+    }
+}
