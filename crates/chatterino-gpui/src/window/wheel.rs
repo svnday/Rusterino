@@ -186,7 +186,7 @@ impl ChatWindow {
         let settings = &self.session.settings;
         let multiplier = settings.get(&keys::MOUSE_SCROLL_MULTIPLIER);
         let multiplier = if multiplier > 0.0 { multiplier } else { 1.0 };
-        let smooth = settings.get(&keys::SMOOTH_WHEEL) && !settings.get(&keys::REDUCE_MOTION);
+        let smooth = settings.get(&keys::SMOOTH_WHEEL) && !super::polish::reduce_motion(settings);
         if !smooth && (multiplier - 1.0).abs() < 0.01 {
             return None;
         }

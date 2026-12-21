@@ -19,6 +19,23 @@ const FADE: Duration = Duration::from_millis(110);
 /// How opaque the chrome stays over the Mica backdrop.
 const CHROME_ALPHA: f32 = 0.6;
 
+/// "Reduce motion": the setting, or Windows' "Animation effects" turned
+/// off (Settings > Accessibility > Visual effects), which apps are
+/// expected to follow.
+pub(super) fn reduce_motion(settings: &chatterino_settings::Settings) -> bool {
+    settings.get(&keys::REDUCE_MOTION) || !system_animations()
+}
+
+#[cfg(windows)]
+fn system_animations() -> bool {
+    chatterino_browser::system_animations()
+}
+
+#[cfg(not(windows))]
+fn system_animations() -> bool {
+    true
+}
+
 /// A soft, blurred drop shadow for floating panels.
 pub(super) fn popup_shadow() -> Vec<BoxShadow> {
     vec![
@@ -241,7 +258,7 @@ impl ChatWindow {
     /// one fades when it opens.
     pub(super) fn floating(&self, panel: Div, id: impl Into<gpui::ElementId>) -> gpui::AnyElement {
         let panel = panel.rounded(px(POPUP_RADIUS)).shadow(popup_shadow());
-        if self.session.settings.get(&keys::REDUCE_MOTION) {
+        if reduce_motion(&self.session.settings) {
             return panel.into_any_element();
         }
         panel
