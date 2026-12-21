@@ -109,13 +109,14 @@ And some things it doesn't have:
   place), read-only poll and prediction banners, and on the user card a
   previous-names ("aka") list, a logs view and optional profile banners.
 - **Extra third-party badges** (FFZ:AP, Homies, Bluzyrino, JilChat, BadgeHQ,
-  Wydios), each with its own toggle.
+  Wydios), each with its own toggle (off by default).
 - **Hidden users** (`/hide`, `/unhide`), import of Chatty highlight lists
   (`/importchatty`), hiding connection messages, and user cards that stay open
   when you click away.
 - **Built-in updater** with a stable and a beta channel.
 - **Looks and themes** (GPUI): eleven looks, a color and font customizer,
-  Windows 11 Mica or frosted see-through windows, and smooth scrolling.
+  Windows 11 Mica, a see-through window with optional blur, rounded popup
+  windows, and smooth scrolling (up to 144 Hz).
 
 ### Renderers
 
@@ -124,7 +125,7 @@ Rusterino draws its windows with one of two renderers. Pick one under
 
 - **GPUI** (default): built on the toolkit of the Zed editor. Text is drawn
   by Windows (DirectWrite), idle chats cost almost no CPU, and it can do
-  things egui can't: a see-through frosted window, soft shadows, rounded
+  things egui can't: a see-through blurred window, soft shadows, rounded
   floating panels and smooth scrolling. It has the same features as egui.
 - **egui (legacy)**: the older renderer. Everything works here too, but
   nothing new is built just for it. If you chose egui before 0.2.0, you stay
