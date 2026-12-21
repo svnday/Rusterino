@@ -161,6 +161,8 @@ impl Session {
             accounts::migrate_single_account(&mut settings, login);
         }
         let account = accounts::from_env().or_else(|| accounts::load_current(&settings));
+        crate::account_check::init(&runtime, http.clone());
+        crate::account_check::set_account(account.as_ref().map_or("", |a| a.user_id.as_str()));
 
         let (client, events) =
             start_client(&runtime, &repaint, account.as_ref(), read_mode(&settings));
@@ -251,6 +253,7 @@ impl Session {
             account.as_ref().map_or("", |a| a.user_id.as_str()),
             account.as_ref().map_or("", |a| a.login.as_str()),
         );
+        crate::account_check::set_account(account.as_ref().map_or("", |a| a.user_id.as_str()));
         self.account = account;
         self.next_token_check = Instant::now();
         self.reconnect();
@@ -585,6 +588,9 @@ impl Session {
                 let (tx, repaint) = (self.token_checks.0.clone(), self.repaint.clone());
                 self.runtime.spawn(async move {
                     let result = chatterino_twitch::validate_token(&token).await;
+                    if let Ok(info) = &result {
+                        crate::account_check::set_account(&info.user_id);
+                    }
                     let _ = tx.send((login, TokenStatus::from_result(&result)));
                     repaint.request_repaint();
                 });

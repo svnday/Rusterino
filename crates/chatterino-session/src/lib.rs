@@ -4,6 +4,7 @@
 //! experimental second one), so nothing in this crate may depend on a UI
 //! toolkit. Background work wakes the UI through [`Repaint`].
 
+pub mod account_check;
 pub mod accounts;
 pub mod activity;
 pub mod autorun;

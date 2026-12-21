@@ -1235,6 +1235,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri-winrt-notification 0.8.1",
  "tokio",
  "tracing",
