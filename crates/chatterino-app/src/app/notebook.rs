@@ -1400,12 +1400,7 @@ fn group_info(name: &str, members: &[usize], tabs: &[TabInfo], label: TabGroupLa
     let selected = members.iter().find(|&&i| tabs[i].selected);
     // The selected tab's own state is cleared; the others' still show.
     let live_count = members.iter().filter(|&&i| tabs[i].live.live).count();
-    let title = label.format(
-        name,
-        selected.map(|&i| tabs[i].title.as_str()),
-        members.len(),
-        live_count,
-    );
+    let title = label.format(name, members.len(), live_count);
     TabInfo {
         uid: group_uid(name),
         title,

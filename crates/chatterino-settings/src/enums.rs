@@ -165,18 +165,14 @@ string_enum! {
 }
 
 impl TabGroupLabel {
-    /// The group's tab text: its name and counts, then the selected
-    /// member's title when it holds the selected tab.
-    pub fn format(self, name: &str, selected: Option<&str>, total: usize, live: usize) -> String {
-        let counts = match self {
-            Self::Total => format!(" ({total})"),
-            Self::Live if live > 0 => format!(" · {live} live"),
-            Self::Live => String::new(),
-            Self::LiveOfTotal => format!(" ({live}/{total} live)"),
-        };
-        match selected {
-            Some(title) => format!("{name}{counts}: {title} ▾"),
-            None => format!("{name}{counts} ▾"),
+    /// The group's tab text: its name and its count, like "test (5)". The
+    /// selected member shows in the group's menu, not in the tab.
+    pub fn format(self, name: &str, total: usize, live: usize) -> String {
+        match self {
+            Self::Total => format!("{name} ({total}) ▾"),
+            Self::Live if live > 0 => format!("{name} ({live}) ▾"),
+            Self::Live => format!("{name} ▾"),
+            Self::LiveOfTotal => format!("{name} ({live}/{total}) ▾"),
         }
     }
 

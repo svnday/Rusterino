@@ -993,12 +993,7 @@ pub(super) fn split_channels(split: &Split) -> Vec<String> {
 fn group_info(name: &str, members: &[usize], tabs: &[TabInfo], label: TabGroupLabel) -> TabInfo {
     let selected = members.iter().find(|&&i| tabs[i].selected);
     let live = members.iter().filter(|&&i| tabs[i].live.live).count();
-    let title = label.format(
-        name,
-        selected.map(|&i| tabs[i].title.as_str()),
-        members.len(),
-        live,
-    );
+    let title = label.format(name, members.len(), live);
     TabInfo {
         uid: group_uid_of(name),
         title,
