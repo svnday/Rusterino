@@ -1,6 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
 mod alerts;
+mod arrival_flash;
 mod browser_dock;
 mod channel_picker;
 mod chat;
@@ -105,6 +106,8 @@ struct SplitView {
     slide: smooth::Slide,
     /// Wheel scrolling that eases toward where the wheel pointed.
     wheel: wheel::Wheel,
+    /// Mentions and highlights that just came, pulsing.
+    arrivals: arrival_flash::Arrivals,
 }
 
 struct Seen {
@@ -134,6 +137,7 @@ impl SplitView {
             appended: 0,
             slide: Default::default(),
             wheel: Default::default(),
+            arrivals: Default::default(),
         }
     }
 
@@ -182,6 +186,9 @@ impl SplitView {
                 if len > kept {
                     if self.list.is_following_tail() && kept > 0 {
                         self.appended += len - kept;
+                    }
+                    if kept > 0 {
+                        self.arrivals.note(&self.index, channel, kept..len);
                     }
                     self.list.splice(kept..kept, len - kept);
                 }
@@ -849,6 +856,7 @@ impl ChatWindow {
             Some((seq, ordinal, message)) => {
                 let row = message_row(seq, &message, style, &mut assets);
                 let row = self.collapse_row(split, seq, &message, style, on_action, row);
+                let row = self.flash_row(split, seq, row);
                 let row = self.paint_row(split, seq, ordinal, row);
                 // Outline the reply target (`ChannelView::paintEvent`).
                 if self
