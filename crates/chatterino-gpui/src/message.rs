@@ -18,7 +18,7 @@ use chatterino_core::threads::Reply;
 use chatterino_core::words::WordAction;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
-use chatterino_providers::paints::{Paint, PaintKind, Samples, overlay};
+use chatterino_providers::paints::{INK_BAND, Paint, PaintKind, Samples, SoftShadow, overlay};
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::emotes::Badges;
 use chatterino_session::message_menu::ImageMenu;
@@ -536,11 +536,24 @@ fn painted_name(
         .overflow_hidden()
         .text_color(color)
         .font_weight(style.bold_weight);
+    // Wide blurs, drawn in the canvas below as soft bands.
+    let mut soft = Vec::new();
     if style.badges.paint_shadows {
         // Each shadow lies under the name and the shadows before it,
         // inside the name's box (the word clips them).
         for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
             let [r, g, b, a] = shadow.color;
+            if let Some(band) = shadow.soft(style.badges.large_paint_shadows) {
+                let alpha = f32::from(a) / 255.0 * band.alpha;
+                soft.push((
+                    band,
+                    Rgba {
+                        a: alpha,
+                        ..theme_color([r, g, b, 255])
+                    },
+                ));
+                continue;
+            }
             for ([x, y], share) in shadow.blur_copies(style.badges.large_paint_shadows) {
                 let alpha = (f32::from(a) * share).round() as u8;
                 if alpha == 0 {
@@ -566,6 +579,9 @@ fn painted_name(
         gpui::canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
+                for (band, color) in &soft {
+                    paint_soft_shadow(bounds, band, *color, window);
+                }
                 let samples = samples.as_deref().map(|s| s.now(window, cx));
                 paint_cells(bounds, &name, &paint, samples, user, window);
             },
@@ -575,6 +591,25 @@ fn painted_name(
         .left_0()
         .size_full(),
     )
+}
+
+/// A wide-blurred drop shadow ([`SoftShadow`])
+/// as a blurred rounded rectangle over the name's ink.
+fn paint_soft_shadow(bounds: Bounds<Pixels>, band: &SoftShadow, color: Rgba, window: &mut Window) {
+    let [top, bottom] = INK_BAND;
+    let h = f32::from(bounds.size.height);
+    let rect = Bounds::new(
+        gpui::point(bounds.origin.x, bounds.origin.y + px(h * top)),
+        gpui::size(bounds.size.width, px(h * (bottom - top))),
+    );
+    let shadow = gpui::BoxShadow {
+        color: color.into(),
+        offset: gpui::point(px(band.offset[0]), px(band.offset[1])),
+        blur_radius: px(band.sigma * 2.0),
+        spread_radius: px(0.0),
+        inset: false,
+    };
+    window.paint_drop_shadows(rect, gpui::Corners::all(px(h * 0.3)), &[shadow]);
 }
 
 /// The most cells a name is cut into (each draws the letters under it
@@ -710,6 +745,9 @@ struct Row<'a, 'b> {
     /// The last item is an emote image (not emoji), for
     /// `removeSpacesBetweenEmotes`.
     after_emote: bool,
+    /// The next item sticks to the last one, with no space between
+    /// (`@name,`: the comma after a mention).
+    hug_next: bool,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
 }
@@ -1305,6 +1343,16 @@ impl Row<'_, '_> {
                 .is_some_and(|range| range.contains(&self.count));
         self.count += 1;
         self.after_emote = false;
+        let element = if std::mem::take(&mut self.hug_next) {
+            div()
+                .flex_none()
+                .max_w_full()
+                .ml(-(self.style.font_size * 0.28))
+                .child(element)
+                .into_any_element()
+        } else {
+            element
+        };
         let row = std::mem::replace(&mut self.row, div());
         self.row = if selected {
             row.child(
@@ -1433,6 +1481,7 @@ impl Row<'_, '_> {
                     right,
                     style.bold_usernames,
                 );
+                self.hug_next = !mention.trailing_space;
             }
             Word::Button(button) => match &button.action {
                 WordAction::AutoModAllow(id) | WordAction::AutoModDeny(id) => {
@@ -1699,6 +1748,7 @@ fn build<'a, 'b>(
         msg: Some(msg),
         giant: false,
         after_emote: false,
+        hug_next: false,
         style,
         assets,
     };

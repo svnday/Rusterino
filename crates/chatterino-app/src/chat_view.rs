@@ -4473,7 +4473,9 @@ mod paint {
     use std::sync::Arc;
 
     use chatterino_providers::paints::{Paint, PaintKind, overlay};
-    use eframe::egui::{Color32, Galley, Painter, Pos2, Rect, epaint::Vertex, vec2};
+    use eframe::egui::{
+        Color32, Galley, Painter, Pos2, Rect, epaint::RectShape, epaint::Vertex, pos2, vec2,
+    };
 
     use super::BadgeOptions;
     use crate::images::{Animation, ImageStore};
@@ -4624,6 +4626,26 @@ mod paint {
             // Each shadow is drawn under the text and the shadows before it.
             for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
                 let [r, g, b, a] = shadow.color;
+                // A wide blur melts the letters into a soft band: one
+                // blurred rectangle, not ghost copies of the name.
+                if let Some(band) = shadow.soft(options.large_paint_shadows) {
+                    let [top, bottom] = chatterino_providers::paints::INK_BAND;
+                    let rect = Rect::from_min_max(
+                        pos2(at.x, at.y + h * top),
+                        pos2(at.x + w, at.y + h * bottom),
+                    )
+                    .translate(vec2(band.offset[0], band.offset[1]));
+                    let alpha = (f32::from(a) * band.alpha).round() as u8;
+                    shadows.add(
+                        RectShape::filled(
+                            rect,
+                            h * 0.3,
+                            Color32::from_rgba_unmultiplied(r, g, b, alpha),
+                        )
+                        .with_blur_width(band.sigma * 4.0),
+                    );
+                    continue;
+                }
                 for ([dx, dy], share) in shadow.blur_copies(options.large_paint_shadows) {
                     let alpha = (f32::from(a) * share).round() as u8;
                     if alpha == 0 {
