@@ -1033,8 +1033,10 @@ mod tests {
         tab.pinned = true;
         let mut plain = Tab::new(tree(&mut ids, &["b"]));
         plain.pinned = true; // not in a group: not saved
-        let mut layout = WindowLayout::default();
-        layout.windows = vec![Window::main(vec![tab, plain])];
+        let layout = WindowLayout {
+            windows: vec![Window::main(vec![tab, plain])],
+            ..Default::default()
+        };
         let back = WindowLayout::parse(&layout.to_json(), &mut ids).unwrap();
         let tabs = &back.windows[0].tabs;
         assert!(tabs[0].pinned);
