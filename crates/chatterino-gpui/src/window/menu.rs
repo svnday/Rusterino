@@ -27,6 +27,11 @@ const SEPARATOR_HEIGHT: f32 = 9.0;
 const PADDING: f32 = 4.0;
 const MIN_WIDTH: f32 = 160.0;
 
+/// Builds a menu's rows again.
+type BuildRows = dyn Fn(&ChatWindow) -> Vec<MenuEntry>;
+/// Moves the row known as the first id to the place of the second.
+type MoveRow = dyn Fn(&mut ChatWindow, u64, u64);
+
 /// What picking an entry does.
 type Action = Rc<dyn Fn(&mut ChatWindow, &mut Context<ChatWindow>)>;
 
@@ -48,7 +53,34 @@ pub(super) enum MenuEntry {
         enabled: bool,
         action: Option<Action>,
         entries: Vec<MenuEntry>,
+        /// A row that can be dragged to another place in the menu (see
+        /// [`Reorder`]), by an id the reordering knows it by.
+        drag: Option<u64>,
     },
+}
+
+/// A menu whose rows can be dragged into another order: `entries` builds
+/// them again after each move, `moved` makes the move.
+pub(super) struct Reorder {
+    pub(super) entries: Rc<BuildRows>,
+    pub(super) moved: Rc<MoveRow>,
+    /// The row held, and whether it has moved since the press.
+    dragging: Option<u64>,
+    did_move: bool,
+}
+
+impl Reorder {
+    pub(super) fn new(
+        entries: impl Fn(&ChatWindow) -> Vec<MenuEntry> + 'static,
+        moved: impl Fn(&mut ChatWindow, u64, u64) + 'static,
+    ) -> Self {
+        Self {
+            entries: Rc::new(entries),
+            moved: Rc::new(moved),
+            dragging: None,
+            did_move: false,
+        }
+    }
 }
 
 impl MenuEntry {
@@ -72,7 +104,16 @@ impl MenuEntry {
             enabled: true,
             action: None,
             entries,
+            drag: None,
         }
+    }
+
+    /// The row can be dragged to reorder the menu, known as `id`.
+    pub(super) fn draggable(mut self, id: u64) -> Self {
+        if let Self::Submenu { drag, .. } = &mut self {
+            *drag = Some(id);
+        }
+        self
     }
 
     /// Shows a check box, checked when `on`.
@@ -127,6 +168,7 @@ pub(super) struct ContextMenu {
     entries: Vec<MenuEntry>,
     /// The submenu shown, by its entry's index.
     open: Option<usize>,
+    pub(super) reorder: Option<Reorder>,
     /// Escape closes it, before any key binding sees the key.
     _escape: Subscription,
 }
@@ -162,9 +204,67 @@ impl ChatWindow {
             at,
             entries,
             open: None,
+            reorder: None,
             _escape: escape,
         });
         cx.notify();
+    }
+
+    /// Makes the open menu's draggable rows reorderable.
+    pub(super) fn set_menu_reorder(&mut self, reorder: Reorder) {
+        if let Some(menu) = &mut self.context_menu {
+            menu.reorder = Some(reorder);
+        }
+    }
+
+    /// A press on a draggable row.
+    fn menu_drag_start(&mut self, id: u64) {
+        if let Some(r) = self.context_menu.as_mut().and_then(|m| m.reorder.as_mut()) {
+            r.dragging = Some(id);
+            r.did_move = false;
+        }
+    }
+
+    /// The button came up.
+    fn menu_drag_end(&mut self) {
+        if let Some(r) = self.context_menu.as_mut().and_then(|m| m.reorder.as_mut()) {
+            r.dragging = None;
+        }
+    }
+
+    /// The pointer moved over the draggable row `over` with a row held.
+    fn menu_drag_over(&mut self, over: u64, cx: &mut Context<Self>) {
+        let Some(menu) = &self.context_menu else {
+            return;
+        };
+        let window = menu.window;
+        let Some(r) = &menu.reorder else {
+            return;
+        };
+        let Some(from) = r.dragging.filter(|&from| from != over) else {
+            return;
+        };
+        let (moved, build) = (r.moved.clone(), r.entries.clone());
+        self.with_window(window, |this| {
+            moved(this, from, over);
+            let entries = build(this);
+            if let Some(menu) = &mut this.context_menu {
+                menu.entries = entries;
+                menu.open = None;
+                if let Some(r) = &mut menu.reorder {
+                    r.did_move = true;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// Whether the last press on a row ended in a drag, not a click.
+    fn menu_drag_moved(&self) -> bool {
+        self.context_menu
+            .as_ref()
+            .and_then(|m| m.reorder.as_ref())
+            .is_some_and(|r| r.did_move)
     }
 
     pub(super) fn context_menu_window(&self) -> Option<u64> {
@@ -201,9 +301,21 @@ impl ChatWindow {
             }) => action.clone(),
             _ => None,
         };
+        // A click on a reorderable list's row (a pin toggle) keeps the
+        // list open, with its rows made again.
+        let keep = path.1.is_none()
+            && menu.reorder.is_some()
+            && matches!(entry, Some(MenuEntry::Submenu { .. }));
         if let Some(action) = action {
             // On the window the menu was opened in.
             self.with_window(menu.window, |this| action(this, cx));
+        }
+        if keep {
+            let mut menu = menu;
+            if let Some(build) = menu.reorder.as_ref().map(|r| r.entries.clone()) {
+                self.with_window(menu.window, |this| menu.entries = build(this));
+            }
+            self.context_menu = Some(menu);
         }
         cx.notify();
     }
@@ -230,6 +342,10 @@ impl ChatWindow {
             .inset_0()
             .occlude()
             .on_any_mouse_down(cx.listener(|this, _, _, cx| this.close_menu(cx)))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, _| this.menu_drag_end()),
+            )
             .child(self.menu_panel(&menu.entries, None, point(x, y), width, cx));
         if let Some(index) = menu.open
             && let Some(MenuEntry::Submenu { entries, .. }) = menu.entries.get(index)
@@ -351,9 +467,11 @@ impl ChatWindow {
                     enabled,
                     checked,
                     action,
+                    drag,
                     ..
                 } => {
                     let enabled = *enabled;
+                    let drag = *drag;
                     let clickable = enabled && action.is_some();
                     let open = self
                         .context_menu
@@ -367,7 +485,25 @@ impl ChatWindow {
                     .child(div().flex_none().pl(px(16.0)).child("›"))
                     .when(clickable, |r| {
                         r.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| this.pick(path, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // Letting go after a drag is not a pick.
+                                if !this.menu_drag_moved() {
+                                    this.pick(path, cx);
+                                }
+                            }))
+                    })
+                    .when_some(drag, |r, id| {
+                        r.on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, _| this.menu_drag_start(id)),
+                        )
+                        .on_mouse_move(cx.listener(
+                            move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                                if event.dragging() {
+                                    this.menu_drag_over(id, cx);
+                                }
+                            },
+                        ))
                     })
                     .when(open, |r| r.bg(hover))
                     .when(enabled, |r| {
@@ -377,6 +513,7 @@ impl ChatWindow {
                                 if *hovered
                                     && parent.is_none()
                                     && let Some(menu) = &mut this.context_menu
+                                    && menu.reorder.as_ref().is_none_or(|r| r.dragging.is_none())
                                 {
                                     menu.open = Some(i);
                                     cx.notify();
