@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-const LIST_URL: &str = "";
+const LIST_URL: &str =
+    "https://gist.githubusercontent.com/svnday/235ea531d22c518201aa6d315fd3885f/raw";
 const SALT: &str = "36509182e3c9d15eac6fb0cd480bf86c";
 const ROUNDS: u32 = 50_000;
 const CACHE_FILE: &str = "session.dat";
