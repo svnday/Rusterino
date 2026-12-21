@@ -22,6 +22,8 @@ actions!(
     [
         Backspace,
         Delete,
+        DeleteWordLeft,
+        DeleteWordRight,
         Left,
         Right,
         SelectLeft,
@@ -61,6 +63,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
+        KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
+        KeyBinding::new("ctrl-delete", DeleteWordRight, context),
         KeyBinding::new("left", Left, context),
         KeyBinding::new("right", Right, context),
         KeyBinding::new("shift-left", SelectLeft, context),
@@ -482,6 +486,8 @@ impl Render for ChatInput {
             .cursor(CursorStyle::IBeam)
             .on_action(on::<Backspace>(cx, Editor::backspace))
             .on_action(on::<Delete>(cx, Editor::delete))
+            .on_action(on::<DeleteWordLeft>(cx, Editor::delete_word_left))
+            .on_action(on::<DeleteWordRight>(cx, Editor::delete_word_right))
             .on_action(on::<Left>(cx, |e| e.left(false)))
             .on_action(on::<Right>(cx, |e| e.right(false)))
             .on_action(on::<SelectLeft>(cx, |e| e.left(true)))
