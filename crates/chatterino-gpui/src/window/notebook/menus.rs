@@ -11,7 +11,7 @@ use gpui::{Context, Pixels, Point};
 
 use super::super::confirm::{button, cancel};
 use super::super::manage::{PromptKind, close_tab};
-use super::super::menu::MenuEntry;
+use super::super::menu::{MenuEntry, Reorder};
 use super::{ChatWindow, group_name_of, group_uid_of, tab_location};
 
 /// "Tab visibility": what the entries pick.
@@ -81,6 +81,27 @@ impl ChatWindow {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let entries = self.group_list_entries(name);
+        self.open_menu(at, entries, cx);
+        // Rows can be dragged into another order.
+        let (for_rows, for_moves) = (name.to_owned(), name.to_owned());
+        self.set_menu_reorder(Reorder::new(
+            move |this| this.group_list_entries(&for_rows),
+            move |this, from, to| {
+                let tabs = &mut this.window_mut().tabs;
+                let index = |uid: u64| tabs.iter().position(|t| t.uid.0 == uid);
+                if let (Some(from), Some(to)) = (index(from), index(to))
+                    && tabs[to].group.as_deref() == Some(for_moves.as_str())
+                {
+                    tab_groups::drag_over(tabs, &tab_groups::Drag::Tab(from), to);
+                    this.session.save_layout();
+                }
+            },
+        ));
+    }
+
+    /// The rows of a group's tab list.
+    fn group_list_entries(&self, name: &str) -> Vec<MenuEntry> {
         let tabs = self.tab_infos();
         let mut entries = Vec::new();
         for (i, tab) in tabs.iter().enumerate() {
@@ -95,6 +116,7 @@ impl ChatWindow {
             entries.push(
                 MenuEntry::submenu(title, self.tab_menu(i, true))
                     .checked(tab.selected)
+                    .draggable(uid)
                     .on_click(move |this, cx| {
                         if let Some(index) = this.tab_uid_index(uid) {
                             this.select_tab(index, cx);
@@ -110,7 +132,7 @@ impl ChatWindow {
                 this.expand_group(&name, true, cx);
             },
         ));
-        self.open_menu(at, entries, cx);
+        entries
     }
 
     /// The tab at `index`'s own entries. `flat` (as a submenu, which

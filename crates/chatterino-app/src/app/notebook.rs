@@ -32,6 +32,9 @@ pub struct NotebookUi {
     /// With Shift held, the tab (uid, target index) a drag would group
     /// with when let go.
     group_onto: Option<(u64, usize)>,
+    /// The tab last open in each group, so clicking the group goes back
+    /// to it.
+    last_in_group: std::collections::HashMap<String, u64>,
     /// Stops a drag from bouncing when a move rewraps the tab rows.
     drag_guard: tab_groups::DragGuard<u64>,
     /// The tab groups shown open in the strip, until the app restarts.
@@ -319,6 +322,11 @@ impl ChatterinoApp {
         ui.painter().rect_filled(area, 0.0, ui.visuals().panel_fill);
         let location = tab_location(self.session.settings.get(&keys::TAB_DIRECTION));
         let tabs = self.tab_infos();
+        if let Some(tab) = tabs.iter().find(|t| t.selected)
+            && let Some(group) = &tab.group
+        {
+            self.notebook.last_in_group.insert(group.clone(), tab.uid);
+        }
         let visible = self.visible_tabs_of(&tabs);
         let menu = MenuInfo {
             close_shortcut: self
@@ -1482,53 +1490,90 @@ impl ChatterinoApp {
         let theme = &self.theme.tabs;
         // Its own id: the context menu below closes popups with the default
         // id when the item is clicked.
-        egui::Popup::menu(&response)
-            .id(response.id.with("group-tabs"))
-            .show(|ui| {
-                ui.set_min_width(rect.width().max(160.0));
-                for &i in group.members {
-                    let tab = &group.tabs[i];
-                    let mut text = egui::RichText::new(tab.title.as_str());
-                    match tab.highlight {
-                        HighlightState::Highlighted if !tab.selected => {
-                            text = text.color(rgba(theme.highlighted.text));
-                        }
-                        HighlightState::NewMessage if !tab.selected => {
-                            text = text.color(rgba(theme.new_message.text));
-                        }
-                        _ => {}
+        let drag_id = response.id.with("group-drag");
+        let popup_id = response.id.with("group-tabs");
+        // A click on a group that isn't open goes back to the chat last
+        // open in it, without the list.
+        let switch = response.clicked() && !group.info.selected;
+        if switch {
+            let remembered = self
+                .notebook
+                .last_in_group
+                .get(group.name)
+                .and_then(|&uid| {
+                    group
+                        .tabs
+                        .iter()
+                        .position(|t| t.uid == uid && t.group.as_deref() == Some(group.name))
+                });
+            if let Some(i) = remembered.or(group.members.first().copied()) {
+                events.push(Event::Select(i));
+            }
+        }
+        egui::Popup::menu(&response).id(popup_id).show(|ui| {
+            ui.set_min_width(rect.width().max(160.0));
+            let dragging: Option<u64> = ui.data(|d| d.get_temp(drag_id));
+            for &i in group.members {
+                let tab = &group.tabs[i];
+                let mut text = egui::RichText::new(tab.title.as_str());
+                match tab.highlight {
+                    HighlightState::Highlighted if !tab.selected => {
+                        text = text.color(rgba(theme.highlighted.text));
                     }
-                    let row = ui.horizontal(|ui| {
-                        let response = ui.selectable_label(tab.selected, text);
-                        if style.show_live && (tab.live.live || tab.live.rerun) {
-                            let color = if tab.live.live {
-                                theme.live_indicator
-                            } else {
-                                theme.rerun_indicator
-                            };
-                            ui.label(egui::RichText::new("●").color(rgba(color)));
-                        }
-                        // The tab's menu as a submenu: a second popup would
-                        // close this one.
-                        ui.menu_button("⋯", |ui| {
-                            tab_menu_ui(ui, tab, i, group.visible, group.menu, events);
-                        })
-                        .response
-                        .on_hover_text("Tab menu");
-                        response
-                    });
-                    let response = row.inner;
-                    if response.clicked() {
-                        events.push(Event::Select(i));
-                        ui.close();
+                    HighlightState::NewMessage if !tab.selected => {
+                        text = text.color(rgba(theme.new_message.text));
                     }
+                    _ => {}
                 }
-                ui.separator();
-                if ui.button("Show tabs in the tab bar").clicked() {
-                    events.push(Event::Expand(group.name.to_owned(), true));
+                let row = ui.horizontal(|ui| {
+                    let response = ui.selectable_label(tab.selected, text);
+                    if style.show_live && (tab.live.live || tab.live.rerun) {
+                        let color = if tab.live.live {
+                            theme.live_indicator
+                        } else {
+                            theme.rerun_indicator
+                        };
+                        ui.label(egui::RichText::new("●").color(rgba(color)));
+                    }
+                    // The tab's menu as a submenu: a second popup would
+                    // close this one.
+                    ui.menu_button("⋯", |ui| {
+                        tab_menu_ui(ui, tab, i, group.visible, group.menu, events);
+                    })
+                    .response
+                    .on_hover_text("Tab menu");
+                    response
+                });
+                let response = row.inner;
+                // Drag a row to move the tab within the group.
+                let row_rect = row.response.rect;
+                let grab = ui.interact(row_rect, drag_id.with(tab.uid), egui::Sense::drag());
+                if grab.drag_started() {
+                    ui.data_mut(|d| d.insert_temp(drag_id, tab.uid));
+                }
+                if grab.drag_stopped() {
+                    ui.data_mut(|d| d.remove_temp::<u64>(drag_id));
+                }
+                if let Some(from) = dragging
+                    && from != tab.uid
+                    && ui.rect_contains_pointer(row_rect)
+                {
+                    events.push(Event::DragOver(Dragged::Tab(from), i));
+                }
+                if response.clicked() && !grab.dragged() && !grab.drag_stopped() {
+                    events.push(Event::Select(i));
                     ui.close();
                 }
-            });
+            }
+            ui.separator();
+            if ui.button("Show tabs in the tab bar").clicked() {
+                events.push(Event::Expand(group.name.to_owned(), true));
+                ui.close();
+            }
+        });
+        if switch {
+            egui::Popup::close_id(ui.ctx(), popup_id);
+        }
         response.context_menu(|ui| group_menu_ui(ui, group.name, false, group.menu, events));
     }
 

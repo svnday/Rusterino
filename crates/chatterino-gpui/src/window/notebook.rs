@@ -48,6 +48,9 @@ pub(super) struct Notebook {
     /// The tab groups shown open in each window's strip (by window uid),
     /// until the app restarts.
     expanded: HashMap<u64, HashSet<String>>,
+    /// The tab last open in each group (by window uid and group name), so
+    /// clicking the group goes back to it.
+    last_in_group: HashMap<(u64, String), u64>,
     /// Where each window's page (its splits) starts, by window uid.
     pages: HashMap<u64, Point<Pixels>>,
     /// The tab or group being dragged to a new place.
@@ -311,6 +314,15 @@ impl ChatWindow {
         // The strip: shown tabs, each tab group as one item unless open.
         let groups: Vec<Option<&str>> = tabs.iter().map(|t| t.group.as_deref()).collect();
         let names = tab_groups::group_names(&self.window().tabs);
+        let open = self
+            .window()
+            .tabs
+            .iter()
+            .find(|t| t.selected)
+            .and_then(|t| Some((t.group.clone()?, t.uid.0)));
+        if let Some((group, tab)) = open {
+            self.notebook.last_in_group.insert((uid, group), tab);
+        }
         let expanded = self.notebook.expanded.entry(uid).or_default();
         // Groups that closed or emptied are no longer open.
         expanded.retain(|n| names.contains(n));
@@ -733,7 +745,7 @@ impl ChatWindow {
     ) {
         match item {
             StripItem::Tab(_) => {}
-            StripItem::Group { name, .. } => {
+            StripItem::Group { name, members } => {
                 // Not after a drag that let go over the group.
                 let moved = match event {
                     ClickEvent::Mouse(click) => {
@@ -742,8 +754,24 @@ impl ChatWindow {
                     }
                     _ => false,
                 };
-                if !moved {
+                if moved {
+                    return;
+                }
+                let tabs = &self.window().tabs;
+                if members.iter().any(|&i| tabs[i].selected) {
                     self.open_group_list(name, point(px(rect.x), px(rect.y + rect.h)), cx);
+                } else {
+                    // Back to the chat last open in the group.
+                    let window = self.window().uid.0;
+                    let remembered = self
+                        .notebook
+                        .last_in_group
+                        .get(&(window, name.clone()))
+                        .and_then(|&uid| tabs.iter().position(|t| t.uid.0 == uid))
+                        .filter(|&i| tabs[i].group.as_deref() == Some(name.as_str()));
+                    if let Some(index) = remembered.or(members.first().copied()) {
+                        self.select_tab(index, cx);
+                    }
                 }
                 return;
             }
