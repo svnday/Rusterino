@@ -39,6 +39,9 @@ pub struct Style {
     /// Rusterino's GPUI "Message density": space around and between
     /// lines.
     pub density: Density,
+    /// Rusterino's GPUI "Use Windows emoji": emoji drawn as text with the
+    /// system's color emoji font instead of downloaded images.
+    pub system_emoji: bool,
     pub text: Rgba,
     pub system: Rgba,
     pub link: Rgba,
@@ -439,6 +442,7 @@ impl Style {
         let colors = &theme.messages.text_colors;
         Self {
             density: Density::Normal,
+            system_emoji: false,
             text: theme_color(colors.regular),
             system: theme_color(colors.system),
             link: theme_color(colors.link),
@@ -1062,6 +1066,16 @@ impl Row<'_, '_> {
         let mut tip = Vec::new();
         let mut menu = Vec::new();
         let mut size = [0.0_f32; 2];
+        let mut layers = layers.peekable();
+        if self.style.system_emoji
+            && emote.provider == chatterino_providers::Provider::Emoji
+            && layers.peek().is_none()
+        {
+            // The emoji itself, which the system font draws in color.
+            self.text(&emote.name, color);
+            self.after_emote = false;
+            return;
+        }
         if !self.style.emote_images {
             // `EmoteText`: the names.
             for emote in std::iter::once(emote).chain(layers) {

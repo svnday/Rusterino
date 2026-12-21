@@ -73,6 +73,10 @@ pub fn layout() -> Vec<Item> {
         .tooltip("How much space chat lines get. Compact packs them like Chatterino; Comfortable adds air between messages."),
     );
     l.add(
+        Widget::checkbox("Use Windows emoji in chat", &keys::GPUI_SYSTEM_EMOJI)
+            .tooltip("Emoji in messages are drawn with Windows' own color emoji font (Segoe UI Emoji) instead of the images picked under General > Emoji style. Nothing is downloaded for them. The emote picker still shows the images."),
+    );
+    l.add(
         Widget::checkbox("Animate emotes at their full frame rate", &keys::EMOTES_FULL_FRAME_RATE)
             .tooltip("Animated emotes play every frame their file has (most run at 20 to 50 fps) instead of at most 30 frames a second, like Chatterino. Smoother, but uses a little more CPU in busy chats."),
     );

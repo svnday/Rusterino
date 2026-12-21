@@ -614,6 +614,7 @@ impl ChatWindow {
         ) as f32);
         self.style.bold_usernames = s.get(&keys::BOLD_USERNAMES);
         self.style.density = crate::message::Density::from_setting(&s.get(&keys::GPUI_DENSITY));
+        self.style.system_emoji = s.get(&keys::GPUI_SYSTEM_EMOJI);
         self.style.name_mode = chatterino_session::pinned::name_mode(s);
         self.paint = message_look::PaintOptions::from_settings(s, &self.theme);
         if self.glass_opacity().is_some() {
