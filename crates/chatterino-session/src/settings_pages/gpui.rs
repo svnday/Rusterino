@@ -60,6 +60,10 @@ pub fn layout() -> Vec<Item> {
         Widget::checkbox("Smooth wheel scrolling", &keys::SMOOTH_WHEEL)
             .tooltip("The mouse wheel glides to where it points, at your monitor's refresh rate. New messages are not animated by this."),
     );
+    l.add(
+        Widget::checkbox("Animate emotes at their full frame rate", &keys::EMOTES_FULL_FRAME_RATE)
+            .tooltip("Animated emotes play every frame their file has (most run at 20 to 50 fps) instead of at most 30 frames a second, like Chatterino. Smoother, but uses a little more CPU in busy chats."),
+    );
 
     l.items
 }
