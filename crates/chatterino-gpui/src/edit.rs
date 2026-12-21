@@ -173,6 +173,22 @@ impl Editor {
         self.replace(None, "");
     }
 
+    /// Deletes the selection, or the word before the cursor (Ctrl+Backspace).
+    pub fn delete_word_left(&mut self) {
+        if self.selection().is_empty() {
+            self.word_left(true);
+        }
+        self.replace(None, "");
+    }
+
+    /// Deletes the selection, or the word after the cursor (Ctrl+Delete).
+    pub fn delete_word_right(&mut self) {
+        if self.selection().is_empty() {
+            self.word_right(true);
+        }
+        self.replace(None, "");
+    }
+
     fn previous(&self, offset: usize) -> usize {
         self.text[..offset]
             .char_indices()
@@ -235,6 +251,18 @@ mod tests {
         let mut editor = Editor::default();
         editor.replace(None, text);
         editor
+    }
+
+    #[test]
+    fn ctrl_backspace_deletes_a_word() {
+        let mut e = editor("hello big world");
+        e.delete_word_left();
+        assert_eq!(e.text(), "hello big ");
+        e.delete_word_left();
+        assert_eq!(e.text(), "hello ");
+        e.move_to(0, false);
+        e.delete_word_right();
+        assert_eq!(e.text(), " ");
     }
 
     #[test]
