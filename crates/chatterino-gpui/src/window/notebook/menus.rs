@@ -432,7 +432,7 @@ impl ChatWindow {
 
     /// Moves a tab into a group or out of it. A locked layout keeps the
     /// tab where it is.
-    pub(super) fn set_tab_group(
+    pub(in crate::window) fn set_tab_group(
         &mut self,
         uid: u64,
         group: Option<String>,

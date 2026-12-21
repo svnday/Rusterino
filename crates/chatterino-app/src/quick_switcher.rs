@@ -9,6 +9,7 @@ pub enum Choice {
     Switch { tab: u64, split: Option<SplitId> },
     NewTab(String),
     NewPopup(String),
+    MoveToGroup { tab: u64, group: String },
 }
 
 #[derive(Default)]
@@ -40,11 +41,12 @@ impl QuickSwitcher {
         ctx: &egui::Context,
         tabs: &[TabEntry],
         history: &[u64],
+        current: Option<u64>,
     ) -> Option<Choice> {
         if !self.open {
             return None;
         }
-        let mut items = suggestions(tabs, history, &self.text);
+        let mut items = suggestions(tabs, history, current, &self.text);
         let (down, up, enter, escape, tab, backtab) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
@@ -84,7 +86,7 @@ impl QuickSwitcher {
                 }
                 // The list follows the text.
                 if self.text != before {
-                    items = suggestions(tabs, history, &self.text);
+                    items = suggestions(tabs, history, current, &self.text);
                     self.selected = 0;
                 }
                 for (i, item) in items.iter().enumerate() {
@@ -110,6 +112,7 @@ impl QuickSwitcher {
             Item::Switch { tab, split } => Choice::Switch { tab, split },
             Item::NewTab(name) => Choice::NewTab(name),
             Item::NewPopup(name) => Choice::NewPopup(name),
+            Item::MoveToGroup { tab, group } => Choice::MoveToGroup { tab, group },
         })
     }
 }

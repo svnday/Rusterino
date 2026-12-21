@@ -678,7 +678,7 @@ static WINDOW_ACTIONS: &[(&str, ActionDefinition)] = &[
         "openTab",
         with_args(
             "Select tab",
-            "<which tab to select: last, next, previous, or index>",
+            "<which tab to select: last, next, previous, nextInGroup, previousInGroup, or index>",
             1,
         ),
     ),
@@ -963,6 +963,20 @@ pub fn defaults() -> Vec<Hotkey> {
         "openTab",
         &["previous"],
         "select previous tab",
+    );
+    add(
+        Window,
+        "Ctrl+PgDown",
+        "openTab",
+        &["nextInGroup"],
+        "select next tab in group",
+    );
+    add(
+        Window,
+        "Ctrl+PgUp",
+        "openTab",
+        &["previousInGroup"],
+        "select previous tab in group",
     );
     add(Window, "Ctrl+N", "popup", &["split"], "new popup window");
     add(

@@ -307,6 +307,11 @@ impl ChatWindow {
         let index = match target {
             "last" => count.checked_sub(1),
             "next" | "previous" => nb::neighbor(&all, self.selected_tab(), target == "next"),
+            "nextInGroup" | "previousInGroup" => chatterino_core::tab_groups::neighbor_in_group(
+                &self.window().tabs,
+                self.selected_tab(),
+                target == "nextInGroup",
+            ),
             n => n.parse::<usize>().ok().filter(|&n| n < count),
         };
         if let Some(index) = index {
