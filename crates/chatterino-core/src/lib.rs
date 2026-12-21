@@ -65,6 +65,7 @@ pub mod streamlink;
 pub mod tab_groups;
 pub mod tab_highlight;
 pub mod tab_history;
+pub mod tab_undo;
 pub mod theme;
 pub mod threads;
 pub mod user_data;
