@@ -71,8 +71,21 @@ pub(super) struct TabDrag {
     /// (`Notebook::tabAt`), so a small tab over a big one doesn't swap
     /// back and forth.
     size: (f32, f32),
-    /// Holding the dragged tab over another arms a merge into a group.
-    hold: tab_groups::MergeHold<u64>,
+    /// Where it lands if let go now, and the rect of the item it is over.
+    drop: Option<(tab_groups::Drop, Rect)>,
+    /// Where the press was and where the pointer is now (window points):
+    /// once it has moved a little, a copy of the tab follows the pointer.
+    start: (f32, f32),
+    pointer: (f32, f32),
+    title: SharedString,
+}
+
+impl TabDrag {
+    /// Whether the pointer has moved far enough to count as a drag.
+    fn moving(&self) -> bool {
+        let (dx, dy) = (self.pointer.0 - self.start.0, self.pointer.1 - self.start.1);
+        dx * dx + dy * dy > 16.0
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -476,7 +489,92 @@ impl ChatWindow {
         for line in &view.layout.lines {
             root = root.child(place(*line).bg(theme_color(theme.divider_line)));
         }
-        root.child(place(view.layout.page).child(page))
+        let mut root = root.child(place(view.layout.page).child(page));
+        // The dragged tab follows the pointer; where it would land shows
+        // as an outline (grouping) or a bar (before or after the tab).
+        match &self.notebook.drag {
+            Some(d) if d.window == uid && d.moving() => {
+                let accent = theme_color(self.theme.tabs.selected.line.regular);
+                let merge = match d.drop {
+                    Some((drop, rect)) if contains(&rect, d.pointer) => {
+                        let marker = match drop {
+                            tab_groups::Drop::Merge(_) => place(rect)
+                                .rounded(px(3.0))
+                                .border_2()
+                                .border_color(accent)
+                                .bg(accent.opacity(0.18)),
+                            tab_groups::Drop::Insert { after, .. } => {
+                                let bar = if rect.w >= rect.h {
+                                    let x = if after { rect.x + rect.w } else { rect.x };
+                                    Rect {
+                                        x: x - 1.5,
+                                        y: rect.y,
+                                        w: 3.0,
+                                        h: rect.h,
+                                    }
+                                } else {
+                                    let y = if after { rect.y + rect.h } else { rect.y };
+                                    Rect {
+                                        x: rect.x,
+                                        y: y - 1.5,
+                                        w: rect.w,
+                                        h: 3.0,
+                                    }
+                                };
+                                place(bar).rounded(px(1.5)).bg(accent)
+                            }
+                        };
+                        root = root.child(marker);
+                        matches!(drop, tab_groups::Drop::Merge(_))
+                    }
+                    _ => false,
+                };
+                let (w, h) = d.size;
+                // Hung off the pointer away from the strip, so the strip
+                // (and the drop marker) stays in view.
+                let (dx, dy) = ghost_offset(view.location, w, h);
+                let ghost = Rect {
+                    x: d.pointer.0 - w / 2.0 + dx,
+                    y: d.pointer.1 - h / 2.0 + dy,
+                    w,
+                    h,
+                };
+                let selected = &self.theme.tabs.selected;
+                root.child(
+                    place(ghost)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(6.0))
+                        .rounded(px(4.0))
+                        .opacity(0.85)
+                        .shadow_md()
+                        .bg(theme_color(selected.backgrounds.regular))
+                        .text_color(theme_color(selected.text))
+                        .text_size(px(TAB_FONT_SIZE))
+                        .border_1()
+                        .when(merge, |g| g.border_2())
+                        .border_color(theme_color(selected.line.regular))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(d.title.clone()),
+                )
+            }
+            _ => root,
+        }
+    }
+
+    /// The mouse moved with a tab picked up (anywhere in the window).
+    pub(super) fn tab_drag_moved(&mut self, uid: u64, pos: (f32, f32), cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.notebook.drag
+            && d.window == uid
+        {
+            let was = d.moving();
+            d.pointer = pos;
+            if was || d.moving() {
+                cx.notify();
+            }
+        }
     }
 
     /// One strip item: a tab, a tab group, or an open group's header
@@ -573,41 +671,24 @@ impl ChatWindow {
             HighlightState::NewMessage if info.is_group => theme.new_message.text,
             _ => colors.text,
         });
-        // While a tab is dragged it lifts; held over another long enough, it
-        // and the one it would merge with light up.
-        let (lifted, merging) = match &self.notebook.drag {
-            Some(d) if d.window == window_uid => {
-                let armed = d.hold.armed(std::time::Instant::now());
-                let lifted = matches!(&d.dragged, Dragged::Tab(u) if *u == info.uid);
-                let partner_group = armed.and_then(|p| {
-                    let tabs = &self.window().tabs;
-                    tabs.iter()
-                        .find(|t| t.uid.0 == p)
-                        .and_then(|t| t.group.clone())
-                });
-                let partner = armed.is_some()
-                    && (Some(info.uid) == armed
-                        || (info.is_group && info.group.is_some() && info.group == partner_group));
-                (lifted, armed.is_some() && (lifted || partner))
-            }
-            _ => (false, false),
-        };
-        let rect = if lifted {
-            Rect {
-                y: rect.y - 3.0,
-                ..rect
-            }
-        } else {
-            rect
-        };
+        // The tab's own place stays, faded, while its copy follows the
+        // pointer.
+        let faded = self.notebook.drag.as_ref().is_some_and(|d| {
+            d.window == window_uid
+                && d.moving()
+                && match &d.dragged {
+                    Dragged::Tab(u) => *u == info.uid,
+                    Dragged::Group(name) => {
+                        matches!(item, StripItem::Group { name: n, .. } if n == name)
+                    }
+                }
+        });
         let group_name = SharedString::from(format!("tab-{window_uid}-{i}"));
         let draw_x = view.show_x && !info.is_group;
         let divider = if view.compact { 1.5 } else { 1.0 };
         let text_offset = (4.0 / divider as f32).floor();
         let mut tab = place(rect)
-            .when(merging, |t| {
-                t.border_2().border_color(gpui::rgb(0x00ff_5d6c))
-            })
+            .when(faded, |t| t.opacity(0.35))
             .id(("notebook-tab", info.uid))
             .group(group_name.clone())
             .child(
@@ -707,15 +788,16 @@ impl ChatWindow {
         // Only a tab of an open group keeps drags inside that group;
         // group items and headers are where everything else crosses.
         let is_tab = matches!(item, StripItem::Tab(_));
-        let own_group = if is_tab { info.group.clone() } else { None };
         let is_group = info.is_group;
         let menu_item = item.clone();
         let click_item = item.clone();
+        let title = SharedString::from(info.title.clone());
         let item = item.clone();
         tab.on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 // mousePressEvent: a press selects the tab and picks it up.
+                let at = (event.position.x.as_f32(), event.position.y.as_f32());
                 if let StripItem::Tab(index) = item {
                     this.select_tab(index, cx);
                 }
@@ -723,7 +805,10 @@ impl ChatWindow {
                     window: window_uid,
                     dragged: dragged.clone(),
                     size,
-                    hold: tab_groups::MergeHold::default(),
+                    drop: None,
+                    start: at,
+                    pointer: at,
+                    title: title.clone(),
                 });
                 cx.notify();
             }),
@@ -769,14 +854,7 @@ impl ChatWindow {
         }))
         .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
             if let Some(target) = target {
-                this.dragged_over(
-                    window_uid,
-                    (target, is_tab),
-                    own_group.as_deref(),
-                    rect,
-                    event,
-                    cx,
-                );
+                this.dragged_over(window_uid, (target, is_tab), rect, event, cx);
             }
         }))
         .into_any_element()
@@ -853,14 +931,13 @@ impl ChatWindow {
         }
     }
 
-    /// `NotebookTab::mouseMoveEvent`: the dragged tab or group takes the
-    /// place of the item under the mouse. A split dragged over a tab
-    /// opens it (`NotebookTab::dragEnterEvent`).
+    /// `NotebookTab::mouseMoveEvent`: works out where the dragged tab or
+    /// group lands if let go over this item (the tabs stay put until then).
+    /// A split dragged over a tab opens it (`NotebookTab::dragEnterEvent`).
     fn dragged_over(
         &mut self,
         window_uid: u64,
         (target, is_tab): (usize, bool),
-        target_group: Option<&str>,
         rect: Rect,
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
@@ -877,96 +954,59 @@ impl ChatWindow {
             return;
         }
         let locked = self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT);
-        let now = std::time::Instant::now();
-        let Some(drag) = &mut self.notebook.drag else {
+        let Some(drag) = &self.notebook.drag else {
             return;
         };
         if drag.window != window_uid || locked {
             return;
         }
-        drag.hold
-            .pointer((event.position.x.as_f32(), event.position.y.as_f32()), now);
         let x = event.position.x.as_f32() - rect.x;
         let y = event.position.y.as_f32() - rect.y;
-        if x < 0.0 || y < 0.0 || x >= drag.size.0.min(rect.w) || y >= drag.size.1.min(rect.h) {
+        if x < 0.0 || y < 0.0 || x >= rect.w || y >= rect.h {
             return;
         }
-        let Some(drag) = &self.notebook.drag else {
-            return;
+        // Along the strip: left/right on a top or bottom bar, else up/down.
+        let fraction = if rect.w >= rect.h {
+            x / rect.w
+        } else {
+            y / rect.h
         };
-        // Shift: merge with the tab under the pointer at once, no reorder.
-        if event.modifiers.shift
-            && let Dragged::Tab(uid) = &drag.dragged
-        {
-            let uid = *uid;
-            let tabs = &self.window().tabs;
-            if tabs.get(target).is_some_and(|t| t.uid.0 != uid) {
-                let partner = tabs[target].uid.0;
-                if let Some(drag) = &mut self.notebook.drag {
-                    drag.hold.arm_now(partner, now);
-                }
-                cx.notify();
-            }
-            return;
-        }
-        // A grouped tab held over a tab outside any group would leave its
-        // group when let go.
-        if let Dragged::Tab(uid) = &drag.dragged {
-            let tabs = &self.window().tabs;
-            let grouped = tabs.iter().any(|t| t.uid.0 == *uid && t.group.is_some());
-            if grouped && tabs.get(target).is_some_and(|t| t.group.is_none()) {
-                let partner = tabs[target].uid.0;
-                if drag.hold.partner() != Some(&partner)
-                    && let Some(drag) = &mut self.notebook.drag
-                {
-                    drag.hold.over(Some(partner), now);
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor()
-                            .timer(tab_groups::HOLD + std::time::Duration::from_millis(50))
-                            .await;
-                        this.update(cx, |_, cx| cx.notify()).ok();
-                    })
-                    .detach();
-                }
-                return;
-            }
-        }
         let tabs = &self.window().tabs;
-        let core_drag = match &drag.dragged {
-            Dragged::Tab(uid) => {
-                let Some(index) = tabs.iter().position(|t| t.uid.0 == *uid) else {
-                    return;
-                };
-                // A tab outside the target's open group passes the group
-                // at its header only.
-                if target_group.is_some() && tabs[index].group.as_deref() != target_group {
-                    return;
-                }
-                tab_groups::Drag::Tab(index)
-            }
-            Dragged::Group(name) => {
-                // Over an open group's tabs it would cross the group and
-                // come back on the next move.
-                if target_group.is_some() {
-                    return;
-                }
-                tab_groups::Drag::Group(name.clone())
-            }
+        let Some(target_tab) = tabs.get(target) else {
+            return;
         };
-        let partner = matches!(core_drag, tab_groups::Drag::Tab(_)).then(|| tabs[target].uid.0);
-        if tab_groups::drag_over(&mut self.window_mut().tabs, &core_drag, target) {
-            self.session.save_layout();
-            if let (Some(partner), Some(drag)) = (partner, &mut self.notebook.drag) {
-                // Held here long enough, the two merge into a group.
-                drag.hold.over(Some(partner), now);
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(tab_groups::HOLD + std::time::Duration::from_millis(50))
-                        .await;
-                    this.update(cx, |_, cx| cx.notify()).ok();
-                })
-                .detach();
+        let drop = match &drag.dragged {
+            Dragged::Tab(uid) => {
+                let dragged = tabs.iter().find(|t| t.uid.0 == *uid);
+                let same_group =
+                    dragged.is_some_and(|d| d.group.is_some() && d.group == target_tab.group);
+                if target_tab.uid.0 == *uid {
+                    None
+                } else if (event.modifiers.shift || tab_groups::in_middle(fraction))
+                    && !(same_group && !is_tab)
+                {
+                    // The middle of a tab or group (or anywhere with Shift)
+                    // groups; a tab's own group item doesn't.
+                    (!same_group).then_some(tab_groups::Drop::Merge(target))
+                } else {
+                    Some(tab_groups::Drop::Insert {
+                        target,
+                        after: fraction >= 0.5,
+                    })
+                }
             }
+            Dragged::Group(name) => (target_tab.group.as_deref() != Some(name.as_str())).then_some(
+                tab_groups::Drop::Insert {
+                    target,
+                    after: fraction >= 0.5,
+                },
+            ),
+        };
+        let new = drop.map(|d| (d, rect));
+        if let Some(drag) = &mut self.notebook.drag
+            && drag.drop != new
+        {
+            drag.drop = new;
             cx.notify();
         }
     }
@@ -976,16 +1016,25 @@ impl ChatWindow {
         let Some(drag) = self.notebook.drag.take() else {
             return false;
         };
-        if let (Dragged::Tab(uid), Some(partner)) =
-            (&drag.dragged, drag.hold.armed(std::time::Instant::now()))
+        // Let go over the item the drop was worked out for.
+        if let Some((drop, rect)) = drag.drop
+            && contains(&rect, pos)
         {
-            let tabs = &mut self.window_mut().tabs;
-            let from = tabs.iter().position(|t| t.uid.0 == *uid);
-            let onto = tabs.iter().position(|t| t.uid.0 == partner);
-            if let (Some(from), Some(onto)) = (from, onto)
-                && tab_groups::merge_or_remove(tabs, from, onto)
-            {
+            let dragged = drag.dragged.clone();
+            let changed = self.with_window(drag.window, |this| {
+                let tabs = &mut this.window_mut().tabs;
+                let core_drag = match &dragged {
+                    Dragged::Tab(uid) => match tabs.iter().position(|t| t.uid.0 == *uid) {
+                        Some(i) => tab_groups::Drag::Tab(i),
+                        None => return false,
+                    },
+                    Dragged::Group(name) => tab_groups::Drag::Group(name.clone()),
+                };
+                tab_groups::apply_drop(tabs, &core_drag, drop)
+            });
+            if changed == Some(true) {
                 self.session.save_layout();
+                cx.notify();
             }
         } else if let Dragged::Tab(uid) = drag.dragged
             && self
@@ -1209,4 +1258,15 @@ fn group_name_of(uid: u64, tabs: &[chatterino_core::layout::Tab]) -> Option<Stri
 
 fn contains(r: &Rect, (x, y): (f32, f32)) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// How far the dragged tab's copy sits from the pointer: off the strip's
+/// side, toward the page.
+fn ghost_offset(location: TabLocation, w: f32, h: f32) -> (f32, f32) {
+    match location {
+        TabLocation::Top => (0.0, h * 0.8),
+        TabLocation::Bottom => (0.0, -h * 0.8),
+        TabLocation::Left => (w * 0.6, 0.0),
+        TabLocation::Right => (-w * 0.6, 0.0),
+    }
 }

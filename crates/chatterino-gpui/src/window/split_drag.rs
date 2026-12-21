@@ -136,6 +136,11 @@ impl ChatWindow {
             );
             return;
         }
+        self.tab_drag_moved(
+            uid,
+            (event.position.x.as_f32(), event.position.y.as_f32()),
+            cx,
+        );
         let screen = window.bounds().origin + event.position;
         let page = self.page_origin(uid);
         match &mut self.moving {
