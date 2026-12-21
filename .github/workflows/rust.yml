@@ -10,6 +10,7 @@ on:
         "crates/**",
         "resources/**",
         "rust-toolchain.toml",
+        "scripts/gpui-e2e.sh",
         ".github/workflows/rust.yml",
       ]
   pull_request:
@@ -20,6 +21,7 @@ on:
         "crates/**",
         "resources/**",
         "rust-toolchain.toml",
+        "scripts/gpui-e2e.sh",
         ".github/workflows/rust.yml",
       ]
 
@@ -53,3 +55,28 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # Clicks through the real GPUI app (Xvfb + xdotool, against the fake Twitch
+  # server) and checks what select, copy, double / triple click and the
+  # right-click menu did in the chat, the search popup and the user card.
+  gpui-e2e:
+    name: GPUI interactions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            xvfb xdotool xclip imagemagick mesa-vulkan-drivers
+      - run: cargo build -p chatterino-app -p chatterino-twitch --bins --examples
+      - run: scripts/gpui-e2e.sh
+        env:
+          SHOTS: ${{ runner.temp }}/gpui-e2e-shots
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-e2e-screenshots
+          path: ${{ runner.temp }}/gpui-e2e-shots
+          if-no-files-found: ignore

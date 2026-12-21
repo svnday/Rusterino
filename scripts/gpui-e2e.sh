@@ -1,0 +1,164 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 Rusterino contributors
+# SPDX-License-Identifier: CC0-1.0
+#
+# Clicks through the real GPUI app under Xvfb, against the fake Twitch server,
+# and checks what the interactions did (through the clipboard). It catches
+# the "this view has no select / copy / menu" gaps that unit tests can't,
+# because they need a window and a pointer.
+#
+#   cargo build -p chatterino-app -p chatterino-twitch --bins --examples
+#   scripts/gpui-e2e.sh
+#
+# Needs: Xvfb xdotool xclip (and Vulkan, e.g. mesa-vulkan-drivers).
+set -uo pipefail
+
+cd "$(dirname "$0")/.."
+BIN=${BIN:-target/debug}
+export DISPLAY=${DISPLAY:-:99}
+export HOME=$(mktemp -d)
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
+LOG=${LOG:-$HOME/app.log}
+failures=0
+pids=()
+
+cleanup() { kill "${pids[@]}" 2>/dev/null; }
+trap cleanup EXIT
+
+rm -f "/tmp/.X${DISPLAY#:}-lock"
+Xvfb "$DISPLAY" -screen 0 1280x800x24 >/dev/null 2>&1 &
+pids+=($!)
+sleep 2
+"$BIN/examples/fake_twitch" >"$HOME/fake.log" 2>&1 &
+pids+=($!)
+sleep 1
+CHATTERINO_IRC_URL=ws://127.0.0.1:6680 CHATTERINO_MIRROR=http://127.0.0.1:6681 \
+  CHATTERINO_RENDERER=gpui TWITCH_LOGIN=tester TWITCH_TOKEN=x \
+  TWITCH_USER_ID=1 TWITCH_CLIENT_ID=fake \
+  "$BIN/rusterino" demo >"$LOG" 2>&1 &
+pids+=($!)
+
+# A window by (part of) its title, once it exists.
+wait_window() {
+  local id
+  for _ in $(seq 60); do
+    id=$(xdotool search --onlyvisible --name "$1" 2>/dev/null | tail -1)
+    [ -n "$id" ] && { echo "$id"; return 0; }
+    sleep 0.5
+  done
+  return 1
+}
+
+# x y width height of a window.
+geometry() {
+  eval "$(xdotool getwindowgeometry --shell "$1")"
+  echo "$X $Y $WIDTH $HEIGHT"
+}
+
+# A picture of the screen, for the person reading a failure.
+shot() {
+  [ -n "${SHOTS:-}" ] || return 0
+  mkdir -p "$SHOTS"
+  import -window root "$SHOTS/$(echo "$1" | tr -c 'a-zA-Z0-9' _).png" 2>/dev/null
+}
+
+clear_clipboard() { printf CLEARED | xclip -selection clipboard -i; }
+
+# The clipboard must come to contain $2, within a few seconds.
+expect_clip() {
+  local got=""
+  for _ in $(seq 20); do
+    got=$(xclip -o -selection clipboard 2>/dev/null)
+    case "$got" in *"$2"*) echo "ok   $1"; return 0 ;; esac
+    sleep 0.25
+  done
+  echo "FAIL $1: wanted [$2], the clipboard has [$got]"
+  failures=$((failures + 1))
+  shot "$1"
+}
+
+click() { xdotool mousemove "$1" "$2"; sleep 0.15; xdotool click "${3:-1}"; sleep 0.3; }
+multi_click() { xdotool mousemove "$1" "$2"; sleep 0.15; xdotool click --repeat "$3" --delay 90 1; sleep 0.3; }
+copy() { xdotool key ctrl+c; sleep 0.3; }
+
+main=$(wait_window "Rusterino") || { echo "the app has no window"; cat "$LOG"; exit 1; }
+read -r mx my mw mh <<<"$(geometry "$main")"
+# Wait for the demo chat to play its messages (this is the join loop).
+sleep 25
+
+# The main chat: a triple click picks the last message; Ctrl+C (the input
+# has the keys) copies it, time stamp first.
+clear_clipboard
+multi_click $((mx + mw / 2)) $((my + mh - 60)) 3
+copy
+expect_clip "chat: triple click selects, Ctrl+C copies" ":"
+
+# Search for one sender, so the list is short and sits at the bottom.
+click $((mx + mw / 2)) $((my + mh - 18))
+xdotool key ctrl+f
+search=$(wait_window "Searching in") || { echo "the search didn't open"; exit 1; }
+sleep 1
+xdotool windowfocus --sync "$search" 2>/dev/null
+xdotool type --delay 40 "from:newviewer"
+sleep 1.5
+read -r sx sy sw sh <<<"$(geometry "$search")"
+row_y=$((sy + sh - 14))
+
+# Drag over the last result, then Ctrl+C with the query box focused.
+clear_clipboard
+xdotool mousemove $((sx + 6)) "$row_y"
+xdotool mousedown 1; sleep 0.1
+xdotool mousemove $((sx + 200)) "$row_y"; sleep 0.1
+xdotool mousemove $((sx + 380)) "$row_y"; sleep 0.1
+xdotool mouseup 1; sleep 0.3
+copy
+expect_clip "search: drag selects and Ctrl+C copies" "NewViewer: hello everyone"
+
+# Triple click: the whole message.
+clear_clipboard
+multi_click $((sx + 230)) "$row_y" 3
+copy
+expect_clip "search: triple click selects the message" "NewViewer: hello everyone, first time here"
+
+# Double click: one word ("hello" starts right after the name).
+clear_clipboard
+multi_click $((sx + 150)) "$row_y" 2
+copy
+expect_clip "search: double click selects a word" "hello"
+
+# Ctrl + right click opens the message menu in the search window; its
+# first entry copies the message. A click first drops the selection (which
+# would add a "Copy selection" entry above it).
+click $((sx + sw - 6)) "$row_y"
+clear_clipboard
+xdotool mousemove $((sx + 200)) "$row_y"
+xdotool keydown ctrl; sleep 0.2
+xdotool click 3; sleep 0.2
+xdotool keyup ctrl; sleep 0.6
+# The menu opens at the pointer, kept inside the window: three 24 px entries
+# under a 4 px padding. Pick "Copy message" (the first one).
+menu_top=$row_y
+[ "$menu_top" -gt $((sy + sh - 82)) ] && menu_top=$((sy + sh - 82))
+click $((sx + 230)) $((menu_top + 4 + 12))
+expect_clip "search: the right-click menu opens and copies" "hello everyone, first time here"
+
+# A name opens the user card (also from a dialog); its messages select too.
+click $((sx + 80)) "$row_y"
+card=$(wait_window "NewViewer") || { echo "FAIL the user card didn't open"; failures=$((failures + 1)); shot user_card_open; }
+if [ -n "${card:-}" ]; then
+  sleep 3
+  # No window manager here: the keys go where we say.
+  xdotool windowfocus --sync "$card" 2>/dev/null
+  read -r cx cy cw ch <<<"$(geometry "$card")"
+  clear_clipboard
+  multi_click $((cx + 230)) $((cy + ch - 14)) 3
+  copy
+  expect_clip "user card: triple click selects, Ctrl+C copies" "NewViewer: hello everyone"
+fi
+
+if [ "$failures" -ne 0 ]; then
+  echo "$failures check(s) failed"
+  tail -20 "$LOG"
+  exit 1
+fi
+echo "all GPUI interaction checks passed"

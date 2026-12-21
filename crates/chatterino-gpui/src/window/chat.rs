@@ -225,6 +225,18 @@ impl ChatWindow {
         if self.has_selection() && !matches!(action, ChatAction::Menu { .. }) {
             return;
         }
+        self.run_chat_action(split, action, window, cx);
+    }
+
+    /// What a click does, with no regard for the chat's selection (a
+    /// dialog has its own).
+    pub(super) fn run_chat_action(
+        &mut self,
+        split: SplitId,
+        action: ChatAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             // The unshortened address, when that is on and known.
             ChatAction::OpenLink(url) => open_url(&link_info::open_url(&url)),

@@ -245,6 +245,6 @@ impl ChatWindow {
             self.open_dialog_menu(id, split, seq, link, &images, window, cx);
             return;
         }
-        self.chat_action(split, action, window, cx);
+        self.run_chat_action(split, action, window, cx);
     }
 }
