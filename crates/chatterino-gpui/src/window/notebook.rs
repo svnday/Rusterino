@@ -51,6 +51,8 @@ pub(super) struct Notebook {
     /// Groups whose pinned tabs are hidden for now (by window uid and
     /// group name): the pins stay, the arrow shows them again.
     collapsed: HashSet<(u64, String)>,
+    /// Each window's tab strip and tab rects, for where a drag was let go.
+    bars: std::collections::HashMap<u64, (Rect, Vec<Rect>)>,
     /// Where each window's page (its splits) starts, by window uid.
     pages: HashMap<u64, Point<Pixels>>,
     /// The tab or group being dragged to a new place.
@@ -405,6 +407,9 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let uid = self.window().uid.0;
+        self.notebook
+            .bars
+            .insert(uid, (strip_rect(&view), view.layout.tabs.clone()));
         let theme = &self.theme.tabs;
         let mut root = div()
             .size_full()
@@ -967,7 +972,7 @@ impl ChatWindow {
     }
 
     /// The left button came up: a tab drag ends.
-    pub(super) fn tab_drag_released(&mut self) -> bool {
+    pub(super) fn tab_drag_released(&mut self, pos: (f32, f32), cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.notebook.drag.take() else {
             return false;
         };
@@ -982,6 +987,25 @@ impl ChatWindow {
             {
                 self.session.save_layout();
             }
+        } else if let Dragged::Tab(uid) = drag.dragged
+            && self
+                .notebook
+                .bars
+                .get(&drag.window)
+                .is_some_and(|(strip, tabs)| {
+                    contains(strip, pos) && !tabs.iter().any(|r| contains(r, pos))
+                })
+            && self
+                .with_window(drag.window, |this| {
+                    this.window()
+                        .tabs
+                        .iter()
+                        .any(|t| t.uid.0 == uid && t.group.is_some())
+                })
+                .unwrap_or(false)
+        {
+            // Let go on empty tab bar: the chat leaves its group.
+            self.with_window(drag.window, |this| this.set_tab_group(uid, None, cx));
         }
         true
     }
@@ -1181,4 +1205,8 @@ fn group_name_of(uid: u64, tabs: &[chatterino_core::layout::Tab]) -> Option<Stri
     tab_groups::group_names(tabs)
         .into_iter()
         .find(|name| group_uid_of(name) == uid)
+}
+
+fn contains(r: &Rect, (x, y): (f32, f32)) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }

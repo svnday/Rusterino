@@ -495,7 +495,12 @@ impl ChatWindow {
 
     /// Moves a tab into a group or out of it. A locked layout keeps the
     /// tab where it is.
-    fn set_tab_group(&mut self, uid: u64, group: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn set_tab_group(
+        &mut self,
+        uid: u64,
+        group: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.tab_uid_index(uid) else {
             return;
         };

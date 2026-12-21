@@ -677,6 +677,32 @@ impl ChatterinoApp {
             {
                 tab_groups::merge_or_remove(&mut self.window_mut().tabs, from, onto);
             }
+            // Let go on empty tab bar space: a grouped chat leaves its group.
+            if let Some((Dragged::Tab(uid), _)) = &self.notebook.dragging
+                && self
+                    .notebook
+                    .merge_hold
+                    .armed(std::time::Instant::now())
+                    .is_none()
+                && let Some(p) = ui.input(|i| i.pointer.latest_pos())
+                && let Some(from) = self.tab_index_of(*uid)
+                && self.window().tabs[from].group.is_some()
+                && !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
+            {
+                let rects: Vec<Rect> = layout.tabs.iter().map(|r| to_egui(*r)).collect();
+                let band = rects.iter().fold(Rect::NOTHING, |a, r| a.union(*r));
+                let in_band = match style.location {
+                    TabLocation::Top | TabLocation::Bottom => {
+                        p.y >= band.top() && p.y <= band.bottom()
+                    }
+                    TabLocation::Left | TabLocation::Right => {
+                        p.x >= band.left() && p.x <= band.right()
+                    }
+                };
+                if in_band && !rects.iter().any(|r| r.contains(p)) {
+                    events.push(Event::SetGroup(*uid, None));
+                }
+            }
             self.notebook.merge_hold.reset();
             self.notebook.dragging = None;
             self.notebook.pressed_x = None;
