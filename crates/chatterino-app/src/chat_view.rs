@@ -404,6 +404,8 @@ pub struct ElementOptions {
     /// `collpseMessagesMinLines`: chat messages longer than this many
     /// lines are cut off; 0 never.
     pub collapse_lines: i32,
+    /// `usernameDisplayMode`: how chat names show.
+    pub name_mode: chatterino_core::pinned::NameMode,
 }
 
 impl Default for ElementOptions {
@@ -419,6 +421,7 @@ impl Default for ElementOptions {
             twitch_gif_scale: 1.0,
             wrap_ascii_art: false,
             collapse_lines: 0,
+            name_mode: Default::default(),
         }
     }
 }
@@ -436,6 +439,7 @@ impl ElementOptions {
             twitch_gif_scale: settings.get(&keys::TWITCH_GIF_SCALE),
             wrap_ascii_art: settings.get(&keys::WRAP_ASCII_ART),
             collapse_lines: settings.get(&keys::COLLPSE_MESSAGES_MIN_LINES),
+            name_mode: chatterino_session::pinned::name_mode(settings),
         }
     }
 }
@@ -3810,34 +3814,30 @@ impl LayoutCtx<'_> {
                 }
                 _ => msg.sender.display_name.clone(),
             };
+            let shown = msg.sender.login.as_deref().map_or_else(
+                || msg.sender.display_name.to_string(),
+                |l| {
+                    chatterino_core::pinned::formatted_user(
+                        l,
+                        &msg.sender.display_name,
+                        self.elements.name_mode,
+                    )
+                },
+            );
             if let Some(to) = &msg.rare.whisper_to {
                 // appendUsername for a received whisper: `sender -> me:`,
                 // the sender linked as Link::UserWhisper.
                 let link = Some(ElementLink::UserWhisper(
                     msg.sender.display_name.to_string(),
                 ));
-                self.text_with_link(
-                    &mut lines,
-                    &msg.sender.display_name,
-                    name_color,
-                    true,
-                    link,
-                    &bold,
-                );
+                self.text_with_link(&mut lines, &shown, name_color, true, link, &bold);
                 self.text(&mut lines, "->", colors.system, true);
                 self.text_with_link(&mut lines, &format!("{to}:"), text_color, true, None, &bold);
             } else if msg.is_action {
                 let link = Some(ElementLink::UserInfo(user.to_string()));
-                self.text_with_link(
-                    &mut lines,
-                    &msg.sender.display_name,
-                    name_color,
-                    true,
-                    link,
-                    &bold,
-                );
+                self.text_with_link(&mut lines, &shown, name_color, true, link, &bold);
             } else {
-                let name = format!("{}:", msg.sender.display_name);
+                let name = format!("{shown}:");
                 let link = Some(ElementLink::UserInfo(user.to_string()));
                 self.text_with_link(&mut lines, &name, name_color, true, link, &bold);
             }
@@ -5688,6 +5688,7 @@ mod cost {
         let mut view = ChatView::default();
         view.set_element_options(ElementOptions {
             collapse_lines: 2,
+            name_mode: Default::default(),
             ..ElementOptions::default()
         });
         let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {

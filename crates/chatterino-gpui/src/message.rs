@@ -114,6 +114,8 @@ pub struct Style {
     /// `colorUsernames` and `boldUsernames`, for @mentions.
     pub color_usernames: bool,
     pub bold_usernames: bool,
+    /// `usernameDisplayMode`: how chat names show.
+    pub name_mode: chatterino_core::pinned::NameMode,
 }
 
 /// The moderation buttons of a split in moderation mode
@@ -433,6 +435,7 @@ impl Style {
             gigantified_scale: 4.0,
             color_usernames: true,
             bold_usernames: true,
+            name_mode: Default::default(),
         }
     }
 
@@ -1771,23 +1774,27 @@ fn build<'a, 'b>(
             Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => login,
             _ => &msg.sender.display_name,
         };
+        let shown = msg.sender.login.as_deref().map_or_else(
+            || msg.sender.display_name.to_string(),
+            |l| {
+                chatterino_core::pinned::formatted_user(
+                    l,
+                    &msg.sender.display_name,
+                    style.name_mode,
+                )
+            },
+        );
         let mention = out.sender_right_click(msg, user);
         if let Some(to) = &msg.rare.whisper_to {
             let whisper =
                 RightClick::Always(ChatAction::Whisper(msg.sender.display_name.to_string()));
-            out.name(
-                &msg.sender.display_name,
-                name_color,
-                user,
-                Some(whisper),
-                true,
-            );
+            out.name(&shown, name_color, user, Some(whisper), true);
             out.text("->", style.system);
             out.bold(&format!("{to}:"), style.text);
         } else if msg.is_action {
-            out.name(&msg.sender.display_name, name_color, user, mention, true);
+            out.name(&shown, name_color, user, mention, true);
         } else {
-            let name = format!("{}:", msg.sender.display_name);
+            let name = format!("{shown}:");
             out.name(&name, name_color, user, mention, true);
         }
         if msg.deleted {
