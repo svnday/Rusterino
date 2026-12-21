@@ -10,10 +10,13 @@ use super::widgets::{color, *};
 use crate::input::{ChatInput, InputColors, Submit};
 
 /// `QFont::Weight` names, as the font dialog lists them.
-const WEIGHTS: [(i32, &str); 9] = [
+const WEIGHTS: [(i32, &str); 10] = [
     (100, "Thin"),
     (200, "Extra Light"),
     (300, "Light"),
+    // Segoe UI's Semilight: GPUI's unhinted text looks heavier than Qt's,
+    // and this sits between Light and Normal.
+    (350, "Semi Light"),
     (400, "Normal"),
     (500, "Medium"),
     (600, "Demi Bold"),
