@@ -112,12 +112,31 @@ impl ChatWindow {
             entries
         } else {
             let mut entries = Vec::new();
-            if tab.group.is_some() {
-                entries.push(MenuEntry::item("Remove from Group", move |this, cx| {
-                    this.set_tab_group(uid, None, cx);
-                }));
+            let picks = self.picks_for(uid);
+            let grouped = picks.iter().any(|&p| {
+                let tabs = &self.window().tabs;
+                tabs.iter().any(|t| t.uid.0 == p && t.group.is_some())
+            });
+            let picks = picks.len();
+            if picks > 1 {
+                if grouped {
+                    entries.push(MenuEntry::item(
+                        format!("Remove {picks} Chats from Groups"),
+                        move |this, cx| this.set_picks_group(uid, None, cx),
+                    ));
+                }
+                entries.push(MenuEntry::submenu(
+                    format!("Move {picks} Chats to Group"),
+                    self.group_entries(uid),
+                ));
+            } else {
+                if tab.group.is_some() {
+                    entries.push(MenuEntry::item("Remove from Group", move |this, cx| {
+                        this.set_tab_group(uid, None, cx);
+                    }));
+                }
+                entries.push(MenuEntry::submenu("Move to Group", self.group_entries(uid)));
             }
-            entries.push(MenuEntry::submenu("Move to Group", self.group_entries(uid)));
             entries
         };
         let mut entries = vec![
@@ -146,6 +165,12 @@ impl ChatWindow {
             }),
             MenuEntry::item("Duplicate Tab", move |this, cx| this.duplicate_tab(uid, cx)),
         ]);
+        if self.picks_for(uid).len() > 1 {
+            entries.push(MenuEntry::item(
+                "View Selected Tabs Side by Side",
+                move |this, cx| this.view_picks_together(uid, cx),
+            ));
+        }
         entries.extend(groups);
         entries.extend([
             MenuEntry::item("Mark Tab as Unread on New Messages", move |this, cx| {
@@ -160,20 +185,32 @@ impl ChatWindow {
         entries
     }
 
-    /// "Move to Group": the other groups, then a new one, then out.
+    /// "Move to Group": the other groups, then a new one, then out. When
+    /// the tab is one of several Ctrl+click picks, every pick moves.
     fn group_entries(&self, uid: u64) -> Vec<MenuEntry> {
         let tabs = &self.window().tabs;
-        let current = tabs
+        let picks = self.picks_for(uid);
+        let groups: Vec<Option<String>> = picks
             .iter()
-            .find(|t| t.uid.0 == uid)
-            .and_then(|t| t.group.clone());
+            .map(|&p| {
+                tabs.iter()
+                    .find(|t| t.uid.0 == p)
+                    .and_then(|t| t.group.clone())
+            })
+            .collect();
+        // The one group all of them are already in, if any.
+        let current = match groups.first() {
+            Some(first) if groups.iter().all(|g| g == first) => first.clone(),
+            _ => None,
+        };
+        let any_grouped = groups.iter().any(Option::is_some);
         let names = tab_groups::group_names(tabs);
         let mut entries: Vec<MenuEntry> = names
             .iter()
             .map(|name| {
                 let group = name.clone();
                 MenuEntry::item(name.clone(), move |this, cx| {
-                    this.set_tab_group(uid, Some(group.clone()), cx);
+                    this.set_picks_group(uid, Some(group.clone()), cx);
                 })
                 .enabled(current.as_ref() != Some(name))
             })
@@ -186,9 +223,9 @@ impl ChatWindow {
         }));
         entries.push(
             MenuEntry::item("Remove from Group", move |this, cx| {
-                this.set_tab_group(uid, None, cx);
+                this.set_picks_group(uid, None, cx);
             })
-            .enabled(current.is_some()),
+            .enabled(any_grouped),
         );
         entries
     }
@@ -435,6 +472,20 @@ impl ChatWindow {
         }
     }
 
+    /// "View Selected Tabs Side by Side": a tab with the Ctrl+click picks
+    /// (`uid` among them) side by side.
+    pub(in crate::window) fn view_picks_together(&mut self, uid: u64, cx: &mut Context<Self>) {
+        let picks = self.picks_for(uid);
+        self.notebook.multi = None;
+        let mut tabs = std::mem::take(&mut self.window_mut().tabs);
+        let at = tab_groups::view_picks_together(&mut tabs, &picks, &mut self.session.ids);
+        self.window_mut().tabs = tabs;
+        if let Some(at) = at {
+            self.select_tab(at, cx);
+            self.layout_changed(cx);
+        }
+    }
+
     /// "View Together": a tab with every chat of the group side by side.
     pub(in crate::window) fn view_group_together(&mut self, name: &str, cx: &mut Context<Self>) {
         let mut tabs = std::mem::take(&mut self.window_mut().tabs);
@@ -478,7 +529,33 @@ impl ChatWindow {
             "" => tab_groups::new_group_name(&self.window().tabs),
             name => name.to_owned(),
         };
-        self.set_tab_group(uid, Some(name), cx);
+        self.set_picks_group(uid, Some(name), cx);
+    }
+
+    /// The tabs a menu opened on `uid` acts on: all of this window's
+    /// Ctrl+click picks when `uid` is one of two or more, else just it.
+    pub(in crate::window) fn picks_for(&self, uid: u64) -> Vec<u64> {
+        let window = self.window().uid.0;
+        self.multi_with(window, uid).unwrap_or_else(|| vec![uid])
+    }
+
+    /// `set_tab_group` for the tab and, when it is one of several
+    /// Ctrl+click picks, every other pick too (left to right).
+    pub(in crate::window) fn set_picks_group(
+        &mut self,
+        uid: u64,
+        group: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut picks = self.picks_for(uid);
+        if picks.len() > 1 {
+            let tabs = &self.window().tabs;
+            picks.sort_by_key(|&p| tabs.iter().position(|t| t.uid.0 == p));
+            self.notebook.multi = None;
+        }
+        for pick in picks {
+            self.set_tab_group(pick, group.clone(), cx);
+        }
     }
 
     /// The "Rename Group…" prompt's answer; an open group stays open.
