@@ -506,6 +506,7 @@ impl ChatWindow {
         };
         if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
             self.window_mut().tabs[index].group = group;
+            tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
         } else {
             tab_groups::set_group(&mut self.window_mut().tabs, index, group);
         }
