@@ -183,8 +183,8 @@ pub fn apply_drop(tabs: &mut Vec<Tab>, drag: &Drag, drop: Drop) -> bool {
                 set_group(tabs, dragged, None);
                 changed = true;
                 let (Some(d), Some(t)) = (
-                    tabs.iter().position(|t| t.uid == uid),
-                    tabs.iter().position(|t| t.uid == target_uid),
+                    tabs.iter().position(|t| t.uid.0 == uid.0),
+                    tabs.iter().position(|t| t.uid.0 == target_uid.0),
                 ) else {
                     return changed;
                 };
@@ -268,6 +268,63 @@ pub fn panel_chat_hint(pinned: bool) -> &'static str {
     }
 }
 
+/// Lets go of several tabs dragged together (by uid, in any order; they
+/// keep their order): like [`apply_drop`] for each.
+pub fn apply_drop_many(tabs: &mut Vec<Tab>, uids: &[u64], drop: Drop) -> bool {
+    let pos = |tabs: &[Tab], uid: u64| tabs.iter().position(|t| t.uid.0 == uid);
+    let mut ordered: Vec<u64> = uids.to_vec();
+    ordered.sort_by_key(|&u| pos(tabs, u).unwrap_or(usize::MAX));
+    ordered.retain(|&u| pos(tabs, u).is_some());
+    let (Drop::Merge(target) | Drop::Insert { target, .. }) = drop;
+    let Some(target_uid) = tabs.get(target).map(|t| t.uid.0) else {
+        return false;
+    };
+    if ordered.contains(&target_uid) {
+        return false;
+    }
+    let mut changed = false;
+    let mut anchor = target_uid;
+    for uid in ordered {
+        let (Some(d), Some(t)) = (pos(tabs, uid), pos(tabs, anchor)) else {
+            continue;
+        };
+        changed |= match drop {
+            Drop::Merge(_) => group_onto(tabs, d, t).is_some(),
+            Drop::Insert { after, .. } => {
+                let moved = apply_drop(tabs, &Drag::Tab(d), Drop::Insert { target: t, after });
+                if after {
+                    anchor = uid;
+                }
+                moved
+            }
+        };
+    }
+    changed
+}
+
+/// Puts the tabs (by uid) into one new group; returns its name.
+pub fn group_many(tabs: &mut Vec<Tab>, uids: &[u64]) -> Option<String> {
+    if uids.len() < 2 {
+        return None;
+    }
+    let name = new_group_name(tabs);
+    for &uid in uids {
+        if let Some(i) = tabs.iter().position(|t| t.uid.0 == uid) {
+            set_group(tabs, i, Some(name.clone()));
+        }
+    }
+    Some(name)
+}
+
+/// Takes the tabs (by uid) out of their groups.
+pub fn ungroup_many(tabs: &mut Vec<Tab>, uids: &[u64]) {
+    for &uid in uids {
+        if let Some(i) = tabs.iter().position(|t| t.uid.0 == uid) {
+            set_group(tabs, i, None);
+        }
+    }
+}
+
 /// The strip's items for the shown tabs (`shown[i]` for tab `i`) with
 /// their `groups`.
 pub fn strip_items(groups: &[Option<&str>], shown: &[bool]) -> Vec<StripItem> {
@@ -310,8 +367,8 @@ pub fn merge_or_remove(tabs: &mut Vec<Tab>, dragged: usize, target: usize) -> bo
     }
     let (dragged_uid, target_uid) = (tabs[dragged].uid, tabs[target].uid);
     set_group(tabs, dragged, None);
-    let from = tabs.iter().position(|t| t.uid == dragged_uid);
-    let to = tabs.iter().position(|t| t.uid == target_uid);
+    let from = tabs.iter().position(|t| t.uid.0 == dragged_uid.0);
+    let to = tabs.iter().position(|t| t.uid.0 == target_uid.0);
     if let (Some(from), Some(to)) = (from, to) {
         drag_over(tabs, &Drag::Tab(from), to);
     }
@@ -901,5 +958,53 @@ mod tests {
         assert_eq!(neighbor_in_group(&tabs, 3, true), Some(0));
         assert_eq!(neighbor_in_group(&tabs, 0, false), Some(3));
         assert_eq!(neighbor_in_group(&tabs, 1, true), None);
+    }
+
+    #[test]
+    fn several_tabs_drop_together() {
+        let mut tabs: Vec<Tab> = (0..5)
+            .map(|i| {
+                let mut t = Tab::new(Default::default());
+                t.custom_title = Some(i.to_string());
+                t
+            })
+            .collect();
+        let uid = |tabs: &[Tab], i: usize| tabs[i].uid.0;
+        let (a, b) = (uid(&tabs, 0), uid(&tabs, 2));
+        // Onto tab 4: all three in one group.
+        assert!(apply_drop_many(&mut tabs, &[b, a], Drop::Merge(4)));
+        let g = tabs
+            .iter()
+            .find(|t| t.title() == "4")
+            .unwrap()
+            .group
+            .clone();
+        assert!(g.is_some());
+        assert_eq!(tabs.iter().filter(|t| t.group == g).count(), 3);
+        // After tab "1", in their order, out of the group.
+        let one = tabs.iter().position(|t| t.title() == "1").unwrap();
+        assert!(apply_drop_many(
+            &mut tabs,
+            &[b, a],
+            Drop::Insert {
+                target: one,
+                after: true
+            }
+        ));
+        let titles: Vec<String> = tabs.iter().map(Tab::title).collect();
+        assert_eq!(titles[..3], ["1", "0", "2"]);
+        assert!(tabs[1].group.is_none() && tabs[2].group.is_none());
+    }
+
+    #[test]
+    fn several_tabs_group_and_ungroup() {
+        let mut tabs: Vec<Tab> = (0..3).map(|_| Tab::new(Default::default())).collect();
+        let uids: Vec<u64> = tabs.iter().map(|t| t.uid.0).collect();
+        let name = group_many(&mut tabs, &uids[..2]).unwrap();
+        assert_eq!(tabs[0].group.as_deref(), Some(name.as_str()));
+        assert_eq!(tabs[1].group.as_deref(), Some(name.as_str()));
+        ungroup_many(&mut tabs, &uids[..1]);
+        // The group left with one tab ends.
+        assert!(tabs.iter().all(|t| t.group.is_none()));
     }
 }
