@@ -88,7 +88,13 @@ impl SettingsWindow {
             .parse::<i32>()
             .unwrap_or(10)
             .clamp(1, 99);
-        self.update_settings(cx, |s| general::set_font(s, &family, size, font.weight));
+        self.update_settings(cx, |s| {
+            general::set_font(s, &family, size, font.weight);
+            // A picked saved theme's own font would otherwise win.
+            if !family.is_empty() {
+                chatterino_session::theme_colors::set_font(s, family.clone());
+            }
+        });
     }
 
     /// The font dialog, over the settings.
