@@ -202,6 +202,9 @@ pub fn set_group(tabs: &mut Vec<Tab>, index: usize, group: Option<String>) -> us
         return index;
     }
     let anchor_group = group.clone().or_else(|| tabs[index].group.clone());
+    if tabs[index].group != group {
+        tabs[index].pinned = false;
+    }
     tabs[index].group = group;
     let Some(anchor_group) = anchor_group else {
         return index;
@@ -260,6 +263,7 @@ pub fn rename_group(tabs: &mut [Tab], from: &str, to: &str) -> bool {
 pub fn ungroup(tabs: &mut [Tab], name: &str) {
     for tab in tabs.iter_mut().filter(|t| t.group.as_deref() == Some(name)) {
         tab.group = None;
+        tab.pinned = false;
     }
 }
 

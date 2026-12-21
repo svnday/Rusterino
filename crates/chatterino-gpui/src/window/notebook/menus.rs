@@ -113,14 +113,9 @@ impl ChatWindow {
             if tab.live.live {
                 title.push_str(" ●");
             }
-            let pinned = self
-                .notebook
-                .pinned
-                .get(&self.window().uid.0)
-                .is_some_and(|p| p.contains(&uid));
             entries.push(
                 MenuEntry::submenu(title, self.tab_menu(i, true))
-                    .checked(pinned)
+                    .checked(tab.pinned)
                     .draggable(uid)
                     .on_click(move |this, cx| this.toggle_pin(uid, cx)),
             );
@@ -365,30 +360,27 @@ impl ChatWindow {
     /// A click on a tab in a group's list: pin it beside the group (and
     /// show it), or put it back into the group's item.
     fn toggle_pin(&mut self, uid: u64, cx: &mut Context<Self>) {
-        let window = self.window().uid.0;
-        let pinned = self.notebook.pinned.entry(window).or_default();
-        if !pinned.remove(&uid) {
-            pinned.insert(uid);
-            if let Some(index) = self.tab_uid_index(uid) {
-                self.select_tab(index, cx);
-            }
+        let Some(index) = self.tab_uid_index(uid) else {
+            return;
+        };
+        let tab = &mut self.window_mut().tabs[index];
+        tab.pinned = !tab.pinned;
+        let pinned = tab.pinned;
+        if pinned {
+            self.select_tab(index, cx);
         }
+        self.session.save_layout();
         cx.notify();
     }
 
     /// "Collapse group": every pinned tab of it goes back into its item.
     fn unpin_group(&mut self, name: &str, cx: &mut Context<Self>) {
-        let window = self.window().uid.0;
-        let members: Vec<u64> = self
-            .window()
-            .tabs
-            .iter()
-            .filter(|t| t.group.as_deref() == Some(name))
-            .map(|t| t.uid.0)
-            .collect();
-        if let Some(pinned) = self.notebook.pinned.get_mut(&window) {
-            pinned.retain(|t| !members.contains(t));
+        for tab in &mut self.window_mut().tabs {
+            if tab.group.as_deref() == Some(name) {
+                tab.pinned = false;
+            }
         }
+        self.session.save_layout();
         cx.notify();
     }
 
