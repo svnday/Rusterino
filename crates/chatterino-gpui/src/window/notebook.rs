@@ -588,7 +588,47 @@ impl ChatWindow {
                     w,
                     h,
                 };
+                // What letting go does, under the copy.
+                let pos = d.pointer;
+                let tabs = &self.window().tabs;
+                let hint = match &d.dragged {
+                    Dragged::Tab(dragged) => {
+                        let drop = d
+                            .drop
+                            .filter(|(_, r)| contains(r, pos))
+                            .map(|(drop, _)| drop);
+                        let (on_strip, over_tab) = self.notebook.bars.get(&uid).map_or(
+                            (false, false),
+                            |(strip, rects)| {
+                                (contains(strip, pos), rects.iter().any(|r| contains(r, pos)))
+                            },
+                        );
+                        let loose =
+                            !over_tab && (on_strip || (d.from_panel && !self.on_panel(uid, pos)));
+                        tabs.iter().position(|t| t.uid.0 == *dragged).and_then(|i| {
+                            tab_groups::drop_hint(tabs, &tab_groups::Drag::Tab(i), drop, loose)
+                        })
+                    }
+                    Dragged::Group(_) => None,
+                };
                 let selected = &self.theme.tabs.selected;
+                if let Some(hint) = hint {
+                    let accent = theme_color(selected.line.regular);
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px(ghost.x.min(view.size.0 - 180.0).max(2.0)))
+                            .top(px(ghost.y + ghost.h + 4.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(3.0))
+                            .bg(accent)
+                            .text_color(gpui::white())
+                            .text_size(px(TAB_FONT_SIZE - 1.0))
+                            .whitespace_nowrap()
+                            .child(SharedString::from(hint)),
+                    );
+                }
                 root.child(
                     place(ghost)
                         .flex()
@@ -866,9 +906,22 @@ impl ChatWindow {
         let draw_x = view.show_x && !info.is_group;
         let divider = if view.compact { 1.5 } else { 1.0 };
         let text_offset = (4.0 / divider as f32).floor();
+        // No hints while something is dragged: the drag says its own.
+        let hint = match item {
+            _ if self.notebook.drag.is_some() => None,
+            StripItem::Group { name, members } => {
+                let tabs = &self.window().tabs;
+                let pinned = members
+                    .iter()
+                    .any(|&i| tabs.get(i).is_some_and(|t| t.pinned));
+                Some(tab_groups::group_item_hint(name, members.len(), pinned))
+            }
+            _ => None,
+        };
         let mut tab = place(rect)
             .when(faded, |t| t.opacity(0.35))
             .id(("notebook-tab", info.uid))
+            .when_some(hint, |t, hint| t.tooltip(self.tip(hint)))
             .group(group_name.clone())
             .child(
                 bg.bg(self.glass_fill(theme_color(background)))

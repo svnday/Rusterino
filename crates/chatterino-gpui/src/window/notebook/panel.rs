@@ -311,6 +311,9 @@ impl ChatWindow {
         let ghost_width = chip.ghost_width;
         let mut el = place(local)
             .id(("group-chip", uid))
+            .when(self.notebook.drag.is_none(), |c| {
+                c.tooltip(self.tip(tab_groups::panel_chat_hint(info.pinned)))
+            })
             .rounded(px(3.0))
             .overflow_hidden()
             .bg(theme_color(colors.backgrounds.regular))
