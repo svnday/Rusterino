@@ -551,7 +551,8 @@ try {
         Start-Sleep -Milliseconds 500
     }
     if ($Kind -eq 'installer') {
-        Start-Process -FilePath $File -ArgumentList '/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NOCANCEL', '/NORESTART', '/CLOSEAPPLICATIONS', "/LOG=$($Log).setup.txt" -Wait -ErrorAction Stop
+        $proc = Start-Process -FilePath $File -ArgumentList '/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NOCANCEL', '/NORESTART', '/CLOSEAPPLICATIONS', "/LOG=$($Log).setup.txt" -Wait -PassThru -ErrorAction Stop
+        if ($proc.ExitCode -ne 0) { throw "installer exited with code $($proc.ExitCode), see $($Log).setup.txt" }
     }
     else {
         # Unpack by hand: Expand-Archive chokes on the backslash entry
