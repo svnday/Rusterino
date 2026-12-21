@@ -55,6 +55,18 @@ geometry() {
   echo "$X $Y $WIDTH $HEIGHT"
 }
 
+# The app's window as text (dark to light), for logs that can't show pictures.
+ascii_window() {
+  import -window root -crop "${mw}x${mh}+${mx}+${my}" +repage -resize 110x56! -colorspace Gray \
+    -depth 8 gray:- 2>/dev/null | python3 -I -c '
+import sys
+data = sys.stdin.buffer.read()
+chars = " .:-=+*#%@"
+for y in range(56):
+    print("".join(chars[data[y * 110 + x] * 10 // 256] for x in range(110)))
+'
+}
+
 # What a person reading a failed run needs: the app's log and the windows.
 dump_debug() {
   echo "--- app log (tail)"; tail -40 "$LOG" | cut -c1-240
@@ -62,6 +74,7 @@ dump_debug() {
   echo "--- how many colors the app's window shows (1 = blank)"
   import -window root -crop 420x640+432+80 +repage "$HOME/win.png" 2>/dev/null \
     && identify -format "%k colors\n" "$HOME/win.png" 2>/dev/null
+  echo "--- the window"; ascii_window
   echo "--- fake twitch log (head)"; head -15 "$HOME/fake.log" | cut -c1-200
   echo "--- windows"
   for w in $(xdotool search --name "" 2>/dev/null); do
@@ -200,3 +213,4 @@ if [ "$failures" -ne 0 ]; then
   exit 1
 fi
 echo "all GPUI interaction checks passed"
+if [ -n "${DUMP:-}" ]; then dump_debug; fi
