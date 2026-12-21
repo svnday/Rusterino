@@ -61,6 +61,18 @@ pub fn layout() -> Vec<Item> {
             .tooltip("The mouse wheel glides to where it points, at your monitor's refresh rate. New messages are not animated by this."),
     );
     l.add(
+        Widget::string_dropdown(
+            "Message density",
+            &keys::GPUI_DENSITY,
+            vec![
+                ("Compact".to_owned(), "compact".to_owned()),
+                ("Normal".to_owned(), "normal".to_owned()),
+                ("Comfortable".to_owned(), "comfortable".to_owned()),
+            ],
+        )
+        .tooltip("How much space chat lines get. Compact packs them like Chatterino; Comfortable adds air between messages."),
+    );
+    l.add(
         Widget::checkbox("Animate emotes at their full frame rate", &keys::EMOTES_FULL_FRAME_RATE)
             .tooltip("Animated emotes play every frame their file has (most run at 20 to 50 fps) instead of at most 30 frames a second, like Chatterino. Smoother, but uses a little more CPU in busy chats."),
     );

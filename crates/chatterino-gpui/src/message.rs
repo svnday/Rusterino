@@ -36,6 +36,9 @@ use crate::images::{Images, Loaded, Lookup, PaintSamples};
 /// The colors and sizes messages are drawn with.
 #[derive(Clone)]
 pub struct Style {
+    /// Rusterino's GPUI "Message density": space around and between
+    /// lines.
+    pub density: Density,
     pub text: Rgba,
     pub system: Rgba,
     pub link: Rgba,
@@ -391,10 +394,51 @@ pub struct Assets<'a> {
     pub channel: &'a str,
 }
 
+/// How tightly chat rows are packed (Settings > GPUI > Message density).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    /// Chatterino-like: little space between lines and messages.
+    Compact,
+    #[default]
+    Normal,
+    /// More air between messages and lines.
+    Comfortable,
+}
+
+impl Density {
+    /// From the stored setting; unknown values are `Normal`.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "compact" => Self::Compact,
+            "comfortable" => Self::Comfortable,
+            _ => Self::Normal,
+        }
+    }
+
+    /// Space above and below a message.
+    pub fn row_padding(self) -> f32 {
+        match self {
+            Self::Compact => 1.0,
+            Self::Normal => 3.0,
+            Self::Comfortable => 6.0,
+        }
+    }
+
+    /// A line's height, in font sizes.
+    pub fn line_factor(self) -> f32 {
+        match self {
+            Self::Compact => 1.2,
+            Self::Normal => 1.3,
+            Self::Comfortable => 1.45,
+        }
+    }
+}
+
 impl Style {
     pub fn new(theme: &Theme, font: &str, font_size: f32) -> Self {
         let colors = &theme.messages.text_colors;
         Self {
+            density: Density::Normal,
             text: theme_color(colors.regular),
             system: theme_color(colors.system),
             link: theme_color(colors.link),
@@ -439,6 +483,11 @@ impl Style {
             bold_usernames: true,
             name_mode: Default::default(),
         }
+    }
+
+    /// A text line's height.
+    pub fn line_height(&self) -> Pixels {
+        self.font_size * self.density.line_factor()
     }
 
     /// This style for a channel's rows: without timestamps while the
@@ -1258,7 +1307,7 @@ impl Row<'_, '_> {
                 .flex_none()
                 .size(px(16.0))
                 // Centered on the text line.
-                .mb((style.font_size * 1.3 - px(16.0)).max(px(0.0)) / 2.0);
+                .mb((style.line_height() - px(16.0)).max(px(0.0)) / 2.0);
             button = match image {
                 Some(loaded) => button.child(img(loaded.image).id(("moderation", i)).size_full()),
                 // No icon: two short lines, such as "10" over "m".
@@ -1808,11 +1857,11 @@ fn build<'a, 'b>(
             .items_end()
             .gap_x(space)
             .px(px(8.0))
-            .py(px(3.0))
+            .py(px(style.density.row_padding()))
             .font_family(style.font.clone())
             .font_weight(style.font_weight)
             .text_size(style.font_size)
-            .line_height(style.font_size * 1.3),
+            .line_height(style.line_height()),
         next_image: 0,
         link_hit: Rc::default(),
         image_hit: Rc::default(),
