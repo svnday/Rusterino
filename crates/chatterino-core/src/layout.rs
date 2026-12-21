@@ -1035,7 +1035,6 @@ mod tests {
         plain.pinned = true; // not in a group: not saved
         let layout = WindowLayout {
             windows: vec![Window::main(vec![tab, plain])],
-            ..Default::default()
         };
         let back = WindowLayout::parse(&layout.to_json(), &mut ids).unwrap();
         let tabs = &back.windows[0].tabs;
