@@ -502,8 +502,9 @@ impl ChatWindow {
         }
         // Tabs slide into new places and the selected line glides
         // (tab_motion.rs); clicks still use the real places.
-        let animate =
-            !super::polish::reduce_motion(&self.session.settings) && self.notebook.drag.is_none();
+        // A press on a tab counts as a drag only once it moves.
+        let dragging = self.notebook.drag.as_ref().is_some_and(|d| d.moving());
+        let animate = !super::polish::reduce_motion(&self.session.settings) && !dragging;
         let shown: Vec<(u64, Rect, bool)> = view
             .items
             .iter()
