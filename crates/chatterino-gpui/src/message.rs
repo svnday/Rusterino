@@ -18,7 +18,9 @@ use chatterino_core::threads::Reply;
 use chatterino_core::words::WordAction;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
-use chatterino_providers::paints::{INK_BAND, Paint, PaintKind, Samples, SoftShadow, overlay};
+use chatterino_providers::paints::{
+    Paint, PaintKind, Samples, SoftShadow, overlay, soft_shadow_rects,
+};
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::emotes::Badges;
 use chatterino_session::message_menu::ImageMenu;
@@ -605,9 +607,9 @@ fn painted_name(
             gpui::canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    let width = name_width(&soft_name, window).min(bounds.size.width);
+                    let rects = soft_shadow_boxes(bounds, &soft_name, window);
                     for (band, color) in &soft {
-                        paint_soft_shadow(bounds, width, band, *color, window);
+                        paint_soft_shadow(&rects, band, *color, window);
                     }
                 },
             )
@@ -619,36 +621,55 @@ fn painted_name(
         .child(word)
 }
 
-/// How wide `name` is in the current text style.
-fn name_width(name: &SharedString, window: &mut Window) -> Pixels {
+/// The rectangles a soft shadow of `name`, drawn at the top left of
+/// `bounds`, blurs ([`soft_shadow_rects`]).
+fn soft_shadow_boxes(
+    bounds: Bounds<Pixels>,
+    name: &SharedString,
+    window: &mut Window,
+) -> Vec<Bounds<Pixels>> {
     let text_style = window.text_style();
-    let font_size = text_style.font_size.to_pixels(window.rem_size());
-    window
-        .text_system()
-        .shape_line(
-            name.clone(),
-            font_size,
-            &[text_style.to_run(name.len())],
-            None,
-        )
-        .width
+    let rem = window.rem_size();
+    let font_size = text_style.font_size.to_pixels(rem);
+    let line_height = text_style.line_height_in_pixels(rem);
+    let line = window.text_system().shape_line(
+        name.clone(),
+        font_size,
+        &[text_style.to_run(name.len())],
+        None,
+    );
+    let baseline = (line_height - line.ascent - line.descent) / 2.0 + line.ascent;
+    let starts: Vec<(usize, f32)> = line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|g| (g.index, f32::from(g.position.x)))
+        .collect();
+    let width = f32::from(line.width);
+    let letters = starts.iter().enumerate().filter_map(|(i, &(index, x))| {
+        let c = name.get(index..)?.chars().next()?;
+        let next = starts.get(i + 1).map_or(width, |&(_, x)| x);
+        Some((c, x, next.max(x)))
+    });
+    soft_shadow_rects(letters, f32::from(baseline), f32::from(font_size))
+        .into_iter()
+        .map(|[l, t, r, b]| {
+            Bounds::new(
+                bounds.origin + gpui::point(px(l), px(t)),
+                gpui::size(px(r - l), px(b - t)),
+            )
+        })
+        .collect()
 }
 
-/// A wide-blurred drop shadow ([`SoftShadow`])
-/// as a blurred rounded rectangle over the name's ink.
+/// A wide-blurred drop shadow ([`SoftShadow`]) as blurred rectangles
+/// over the letters' ink.
 fn paint_soft_shadow(
-    bounds: Bounds<Pixels>,
-    width: Pixels,
+    rects: &[Bounds<Pixels>],
     band: &SoftShadow,
     color: Rgba,
     window: &mut Window,
 ) {
-    let [top, bottom] = INK_BAND;
-    let h = f32::from(bounds.size.height);
-    let rect = Bounds::new(
-        gpui::point(bounds.origin.x, bounds.origin.y + px(h * top)),
-        gpui::size(width, px(h * (bottom - top))),
-    );
     let shadow = gpui::BoxShadow {
         color: color.into(),
         offset: gpui::point(px(band.offset[0]), px(band.offset[1])),
@@ -656,7 +677,14 @@ fn paint_soft_shadow(
         spread_radius: px(0.0),
         inset: false,
     };
-    window.paint_drop_shadows(rect, gpui::Corners::all(px(h * 0.3)), &[shadow]);
+    for rect in rects {
+        let radius = rect.size.width.min(rect.size.height) * 0.25;
+        window.paint_drop_shadows(
+            *rect,
+            gpui::Corners::all(radius),
+            std::slice::from_ref(&shadow),
+        );
+    }
 }
 
 /// The most cells a name is cut into (each draws the letters under it
