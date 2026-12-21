@@ -28,6 +28,8 @@ pub struct Toast {
     pub custom_scheme: String,
     /// `notificationPlaySound`: the toast stays silent, the sound is ours.
     pub silent: bool,
+    /// `createShortcutForToasts`: register the app's name for toasts.
+    pub register_app: bool,
 }
 
 /// `performReaction`'s URL, for the reactions that open one.
@@ -125,7 +127,9 @@ fn perform_reaction(toast: &Toast) {
 fn show(toast: &Toast, avatar: Option<PathBuf>) {
     use tauri_winrt_notification::{IconCrop, Toast as WinToast};
 
-    register_app_id();
+    if toast.register_app {
+        register_app_id();
+    }
     let mut win = WinToast::new(APP_USER_MODEL_ID).title(&format!("{} is live!", toast.channel));
     if toast.reaction != ToastReaction::DontOpen {
         let mode = reaction_text(toast.reaction).to_lowercase();

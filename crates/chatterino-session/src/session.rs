@@ -346,7 +346,44 @@ impl Session {
             }
             Err(SendRefused::Quiet) => return,
         }
+        // `Settings::shouldSendHelixChat`: "Chat send protocol: Helix".
+        let helix_room = chatterino_settings::should_send_helix_chat(&self.settings)
+            .then(|| channel.room_state.room_id.clone())
+            .flatten();
         let sent = match reply_to {
+            _ if helix_room.is_some() => {
+                let (helix, me) = (
+                    self.helix.clone(),
+                    self.account.as_ref().map(|a| a.user_id.clone()),
+                );
+                let (room, parent, body) = (
+                    helix_room.unwrap_or_default(),
+                    reply_to.map(str::to_owned),
+                    text.clone(),
+                );
+                if let Some(me) = me {
+                    self.services
+                        .spawn_command_message(channel.name.clone(), async move {
+                            match helix
+                                .send_chat_message(&room, &me, &body, false, parent.as_deref())
+                                .await
+                            {
+                                Ok(sent) if sent.is_sent => None,
+                                Ok(sent) => Some(chatterino_core::Message::system(
+                                    &sent
+                                        .drop_reason
+                                        .map(|r| r.message)
+                                        .unwrap_or_else(|| "Your message was not sent.".to_owned()),
+                                )),
+                                Err(error) => Some(chatterino_core::Message::system(&format!(
+                                    "Failed to send message: {}",
+                                    error.message
+                                ))),
+                            }
+                        });
+                }
+                Ok(())
+            }
             Some(parent) => self.client.reply(&channel.name, parent, &text),
             // Technorino's `fakeWebChat`.
             None if self.settings.get(&keys::FAKE_WEB_CHAT) => {

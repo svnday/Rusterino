@@ -961,7 +961,7 @@ async fn pins_send_the_cpp_requests() {
     .await;
 
     let sent = helix
-        .send_chat_message("1", "2", "hello", true)
+        .send_chat_message("1", "2", "hello", true, None)
         .await
         .unwrap();
     assert!(sent.is_sent);

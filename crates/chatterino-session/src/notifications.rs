@@ -52,6 +52,7 @@ impl Session {
                         reaction: s.get(&keys::OPEN_FROM_TOAST),
                         custom_scheme: s.get(&keys::CUSTOM_URI_SCHEME),
                         silent: s.get(&keys::NOTIFICATION_PLAY_SOUND),
+                        register_app: s.get(&keys::CREATE_SHORTCUT_FOR_TOASTS),
                     },
                 );
             }

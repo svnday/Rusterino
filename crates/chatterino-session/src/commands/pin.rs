@@ -300,7 +300,7 @@ pub fn pin(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
                 }
                 // sendPinnedMessage
                 PinAction::Send { text, duration } => {
-                    match helix.send_chat_message(&room, &me, &text, true).await {
+                    match helix.send_chat_message(&room, &me, &text, true, None).await {
                         Ok(sent) if !sent.is_sent => Message::system(
                             &sent
                                 .drop_reason
