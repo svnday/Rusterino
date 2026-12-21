@@ -133,6 +133,8 @@ enum Event {
     CloseGroup(String),
     /// Show a group's tabs in the strip, or collapse it again.
     Expand(String, bool),
+    /// "View Together": a tab with the group's chats side by side.
+    Together(String),
     Close(u64),
     /// "Close Tab" in the menu closes without asking.
     CloseNow(u64),
@@ -1423,6 +1425,7 @@ impl ChatterinoApp {
                     close: Close::Many(uid, scope),
                 });
             }
+            Event::Together(name) => self.view_group_together(&name),
             Event::Duplicate(uid) => self.duplicate_tab(uid),
             Event::Popup(uid) => self.popup_tab(uid),
             Event::Highlights(uid, on) => {
@@ -1468,6 +1471,17 @@ impl ChatterinoApp {
 
     /// `Notebook::duplicatePage`: a copy right after the tab, not
     /// selected, with the same highlight state.
+    /// "View Together": a tab with every chat of the group side by side.
+    fn view_group_together(&mut self, name: &str) {
+        let mut tabs = std::mem::take(&mut self.window_mut().tabs);
+        let at = tab_groups::view_together(&mut tabs, name, &mut self.session.ids);
+        self.window_mut().tabs = tabs;
+        if let Some(at) = at {
+            self.sync_channels();
+            self.select_tab(at);
+        }
+    }
+
     fn duplicate_tab(&mut self, uid: u64) {
         let Some(index) = self.tab_index_of(uid) else {
             return;
@@ -2170,6 +2184,10 @@ impl ChatterinoApp {
                         {
                             events.push(Event::Unpin(group.name.to_owned()));
                         }
+                        if ui.button("Side by side").clicked() {
+                            events.push(Event::Together(group.name.to_owned()));
+                            ui.close();
+                        }
                         if ui.button("Show tabs in the tab bar").clicked() {
                             events.push(Event::Expand(group.name.to_owned(), true));
                             ui.close();
@@ -2269,6 +2287,10 @@ fn group_menu_ui(
     };
     if ui.button(label).clicked() {
         events.push(Event::Expand(name.to_owned(), open));
+        ui.close();
+    }
+    if ui.button("View Together").clicked() {
+        events.push(Event::Together(name.to_owned()));
         ui.close();
     }
     ui.menu_button("Group Color", |ui| {

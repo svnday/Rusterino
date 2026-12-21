@@ -2,7 +2,7 @@
 //! name collapse into one item in the tab strip, which opens a list of
 //! its tabs. Groups exist only through their tabs' `group` names.
 
-use crate::layout::Tab;
+use crate::layout::{Container, Ids, Node, SplitTree, Tab};
 
 /// One item in the tab strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,6 +323,85 @@ pub fn ungroup_many(tabs: &mut Vec<Tab>, uids: &[u64]) {
             set_group(tabs, i, None);
         }
     }
+}
+
+/// The title of a group's "view together" tab.
+pub fn together_title(group: &str) -> String {
+    format!("{group} (together)")
+}
+
+/// "View together": a tab showing every chat of the group side by side
+/// (copies of its tabs' splits, with new ids), placed after the group.
+/// A "together" tab made before is brought up to date instead. Returns
+/// its index, or `None` for a group with no chats.
+pub fn view_together(tabs: &mut Vec<Tab>, group: &str, ids: &mut Ids) -> Option<usize> {
+    fn renumber(node: &mut Node, ids: &mut Ids) {
+        match node {
+            Node::Split(s) => s.id = ids.next_id(),
+            Node::Container(c) => c.items.iter_mut().for_each(|n| renumber(n, ids)),
+        }
+    }
+    let mut items: Vec<Node> = tabs
+        .iter()
+        .filter(|t| t.group.as_deref() == Some(group))
+        .filter_map(|t| t.splits.root.clone())
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    for node in &mut items {
+        renumber(node, ids);
+        match node {
+            Node::Split(s) => (s.flex_h, s.flex_v) = (1.0, 1.0),
+            Node::Container(c) => (c.flex_h, c.flex_v) = (1.0, 1.0),
+        }
+    }
+    // One row for up to three chats, else a grid about as wide as tall.
+    let row = |items: Vec<Node>| -> Node {
+        if items.len() == 1 {
+            items.into_iter().next().expect("one")
+        } else {
+            Node::Container(Container {
+                vertical: false,
+                flex_h: 1.0,
+                flex_v: 1.0,
+                items,
+            })
+        }
+    };
+    let n = items.len();
+    let root = if n <= 3 {
+        Some(row(items))
+    } else {
+        let columns = (n as f64).sqrt().ceil() as usize;
+        let mut rows = Vec::new();
+        let mut rest = items.into_iter().peekable();
+        while rest.peek().is_some() {
+            rows.push(row(rest.by_ref().take(columns).collect()));
+        }
+        Some(Node::Container(Container {
+            vertical: true,
+            flex_h: 1.0,
+            flex_v: 1.0,
+            items: rows,
+        }))
+    };
+    let title = together_title(group);
+    if let Some(i) = tabs
+        .iter()
+        .position(|t| t.custom_title.as_deref() == Some(title.as_str()))
+    {
+        tabs[i].splits = SplitTree { root };
+        return Some(i);
+    }
+    let mut tab = Tab::new(SplitTree { root });
+    tab.custom_title = Some(title);
+    let at = tabs
+        .iter()
+        .rposition(|t| t.group.as_deref() == Some(group))
+        .map_or(tabs.len(), |i| i + 1);
+    tabs.insert(at, tab);
+    Some(at)
 }
 
 /// The strip's items for the shown tabs (`shown[i]` for tab `i`) with
@@ -1006,5 +1085,75 @@ mod tests {
         ungroup_many(&mut tabs, &uids[..1]);
         // The group left with one tab ends.
         assert!(tabs.iter().all(|t| t.group.is_none()));
+    }
+
+    #[test]
+    fn a_group_viewed_together_gets_one_tab_of_its_chats() {
+        use crate::layout::{Direction, Split};
+        let mut ids = Ids::default();
+        let mut tabs = Vec::new();
+        for channel in ["xqc", "soda", "forsen"] {
+            let mut tree = SplitTree::default();
+            tree.insert(
+                Split::twitch(ids.next_id(), channel),
+                None,
+                Direction::Right,
+            );
+            let mut tab = Tab::new(tree);
+            if channel != "forsen" {
+                tab.group = Some("g".into());
+            }
+            tabs.push(tab);
+        }
+        let at = view_together(&mut tabs, "g", &mut ids).unwrap();
+        assert_eq!(at, 2);
+        assert_eq!(tabs[at].title(), "g (together)");
+        let channels: Vec<String> = tabs[at]
+            .splits
+            .splits()
+            .iter()
+            .map(|s| s.channel.clone())
+            .collect();
+        assert_eq!(channels, ["xqc", "soda"]);
+        assert!(tabs[at].group.is_none());
+        // Its splits are new ones.
+        let first = tabs[0].splits.splits()[0].id;
+        assert!(tabs[at].splits.splits().iter().all(|s| s.id != first));
+        // Again: the same tab, brought up to date.
+        assert_eq!(view_together(&mut tabs, "g", &mut ids), Some(2));
+        assert_eq!(tabs.len(), 4);
+    }
+
+    #[test]
+    fn many_chats_together_make_a_grid() {
+        use crate::layout::{Direction, Split};
+        let mut ids = Ids::default();
+        let mut tabs: Vec<Tab> = (0..5)
+            .map(|i| {
+                let mut tree = SplitTree::default();
+                tree.insert(
+                    Split::twitch(ids.next_id(), &format!("c{i}")),
+                    None,
+                    Direction::Right,
+                );
+                let mut tab = Tab::new(tree);
+                tab.group = Some("g".into());
+                tab
+            })
+            .collect();
+        let at = view_together(&mut tabs, "g", &mut ids).unwrap();
+        let Some(Node::Container(root)) = &tabs[at].splits.root else {
+            panic!("a grid");
+        };
+        assert!(root.vertical);
+        let widths: Vec<usize> = root
+            .items
+            .iter()
+            .map(|r| match r {
+                Node::Container(c) => c.items.len(),
+                Node::Split(_) => 1,
+            })
+            .collect();
+        assert_eq!(widths, [3, 2]);
     }
 }
