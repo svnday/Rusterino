@@ -29,9 +29,11 @@ pub struct NotebookUi {
     confirm: Option<Confirm>,
     /// The tab or group being dragged to a new place, and its size.
     dragging: Option<(Dragged, egui::Vec2)>,
-    /// With Shift held, the tab (uid, target index) a drag would group
-    /// with when let go.
-    group_onto: Option<(u64, usize)>,
+    /// The tab a drag is held over: kept still long enough (or with Shift
+    /// held), letting go groups the two.
+    merge_hold: tab_groups::MergeHold<u64>,
+    /// Groups whose pinned tabs are hidden for now (pins are kept).
+    collapsed: std::collections::HashSet<String>,
     /// Stops a drag from bouncing when a move rewraps the tab rows.
     drag_guard: tab_groups::DragGuard<u64>,
     /// The tab groups shown open in the strip, until the app restarts.
@@ -373,7 +375,15 @@ impl ChatterinoApp {
         let strip = tab_groups::expand_groups(tab_groups::strip_items(&groups, &visible), |n| {
             expanded.contains(n)
         });
-        let strip = tab_groups::pin_items(strip, |i| tabs[i].pinned);
+        self.notebook.collapsed.retain(|n| menu.groups.contains(n));
+        let collapsed = &self.notebook.collapsed;
+        let strip = tab_groups::pin_items(strip, |i| {
+            tabs[i].pinned
+                && !tabs[i]
+                    .group
+                    .as_ref()
+                    .is_some_and(|g| collapsed.contains(g))
+        });
         let items: Vec<(StripItem, TabInfo)> = strip
             .into_iter()
             .map(|item| {
@@ -381,7 +391,8 @@ impl ChatterinoApp {
                     StripItem::Tab(i) => tabs[*i].clone(),
                     StripItem::Group { name, members } => {
                         let pins = members.iter().any(|&i| tabs[i].pinned);
-                        group_info(name, members, &tabs, label, pins)
+                        let hidden = self.notebook.collapsed.contains(name);
+                        group_info(name, members, &tabs, label, pins.then_some(hidden))
                     }
                     StripItem::GroupHeader { name, .. } => header_info(name),
                 };
@@ -622,13 +633,51 @@ impl ChatterinoApp {
         if self.notebook.drag_guard.hover(hovered).is_none() {
             events.retain(|e| !matches!(e, Event::DragOver(..)));
         }
+        // A held drag: the pointer resting over a tab arms the merge, shown
+        // by an outline on both tabs.
+        if self.notebook.dragging.is_some() {
+            let now = std::time::Instant::now();
+            if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+                self.notebook.merge_hold.pointer((p.x, p.y), now);
+            }
+            if self.notebook.merge_hold.waiting(now) {
+                ui.ctx().request_repaint_after(tab_groups::HOLD);
+            }
+            if let (Some((Dragged::Tab(uid), _)), Some(partner)) =
+                (&self.notebook.dragging, self.notebook.merge_hold.armed(now))
+            {
+                let stroke = egui::Stroke::new(2.0, Color32::from_rgb(0x5d, 0x6c, 0xff));
+                for ((item, tab), rect) in items.iter().zip(&layout.tabs) {
+                    let hit = match item {
+                        StripItem::Tab(_) => tab.uid == *uid || tab.uid == partner,
+                        StripItem::Group { members, .. } => {
+                            members.iter().any(|&i| tabs[i].uid == partner)
+                        }
+                        _ => false,
+                    };
+                    if hit {
+                        let r = to_egui(*rect);
+                        let r = if tab.uid == *uid {
+                            r.translate(vec2(0.0, -3.0))
+                        } else {
+                            r
+                        };
+                        ui.painter()
+                            .rect_stroke(r, 3.0, stroke, egui::StrokeKind::Inside);
+                    }
+                }
+            }
+        }
         if !ui.input(|i| i.pointer.primary_down()) {
-            if let Some((uid, onto)) = self.notebook.group_onto.take()
-                && let Some(from) = self.tab_index_of(uid)
+            if let Some((Dragged::Tab(uid), _)) = &self.notebook.dragging
+                && let Some(partner) = self.notebook.merge_hold.armed(std::time::Instant::now())
+                && let Some(from) = self.tab_index_of(*uid)
+                && let Some(onto) = self.tab_index_of(partner)
                 && !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
             {
-                tab_groups::group_onto(&mut self.window_mut().tabs, from, onto);
+                tab_groups::merge_or_remove(&mut self.window_mut().tabs, from, onto);
             }
+            self.notebook.merge_hold.reset();
             self.notebook.dragging = None;
             self.notebook.pressed_x = None;
             self.notebook.drag_guard = Default::default();
@@ -878,6 +927,9 @@ impl ChatterinoApp {
                     let tab = &mut self.window_mut().tabs[index];
                     tab.pinned = !tab.pinned;
                     if tab.pinned {
+                        if let Some(g) = tab.group.clone() {
+                            self.notebook.collapsed.remove(&g);
+                        }
                         self.select_tab(index);
                     }
                 }
@@ -952,12 +1004,21 @@ impl ChatterinoApp {
                     nb::sort_alphabetically(&mut self.window_mut().tabs);
                 }
             }
-            Event::GroupOnto(Dragged::Tab(uid), target) => {
-                self.notebook.group_onto = Some((uid, target));
+            Event::GroupOnto(Dragged::Tab(_), target) => {
+                if let Some(partner) = self.window().tabs.get(target).map(|t| t.uid.0) {
+                    self.notebook
+                        .merge_hold
+                        .arm_now(partner, std::time::Instant::now());
+                }
             }
             Event::GroupOnto(..) => {}
             Event::DragOver(dragged, target) => {
-                self.notebook.group_onto = None;
+                if matches!(dragged, Dragged::Tab(_))
+                    && let Some(partner) = self.window().tabs.get(target).map(|t| t.uid.0)
+                {
+                    let now = std::time::Instant::now();
+                    self.notebook.merge_hold.over(Some(partner), now);
+                }
                 // `Notebook::rearrangePage` does nothing while locked.
                 if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
                     return;
@@ -1312,6 +1373,10 @@ fn tab_menu_ui(
         events.push(Event::Duplicate(tab.uid));
         ui.close();
     }
+    if tab.group.is_some() && ui.button("Remove from Group").clicked() {
+        events.push(Event::SetGroup(tab.uid, None));
+        ui.close();
+    }
     group_submenu_ui(ui, tab, menu, events);
     let mut highlights = tab.highlights_enabled;
     if ui
@@ -1433,16 +1498,19 @@ fn group_info(
     members: &[usize],
     tabs: &[TabInfo],
     label: TabGroupLabel,
-    pinned: bool,
+    pinned: Option<bool>,
 ) -> TabInfo {
     let selected = members.iter().find(|&&i| tabs[i].selected);
     // The selected tab's own state is cleared; the others' still show.
     let live_count = members.iter().filter(|&&i| tabs[i].live.live).count();
     let mut title = label.format(name, members.len(), live_count);
-    // The arrow points back in while members are pinned beside it.
-    if pinned {
-        title = title.replace(" ▾", " ◂");
-    }
+    // The arrow shows only while tabs are pinned: ◂ collapses them, ▸
+    // shows them again.
+    title = match pinned {
+        Some(false) => title.replace(" ▾", " ◂"),
+        Some(true) => title.replace(" ▾", " ▸"),
+        None => title.replace(" ▾", ""),
+    };
     TabInfo {
         uid: group_uid(name),
         title,
@@ -1528,73 +1596,99 @@ impl ChatterinoApp {
         // id when the item is clicked.
         let drag_id = response.id.with("group-drag");
         let popup_id = response.id.with("group-tabs");
-        egui::Popup::menu(&response)
-            .id(popup_id)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_min_width(rect.width().max(160.0));
-                let dragging: Option<u64> = ui.data(|d| d.get_temp(drag_id));
-                for &i in group.members {
-                    let tab = &group.tabs[i];
-                    let mut text = egui::RichText::new(tab.title.as_str());
-                    match tab.highlight {
-                        HighlightState::Highlighted if !tab.selected => {
-                            text = text.color(rgba(theme.highlighted.text));
+        // The arrow (right end) collapses or shows the pinned tabs; the
+        // name opens the list.
+        let has_pins = group.members.iter().any(|&i| group.tabs[i].pinned);
+        let on_arrow = response.clicked()
+            && has_pins
+            && ui
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| p.x > rect.right() - 22.0);
+        if on_arrow {
+            let name = group.name.to_owned();
+            if !self.notebook.collapsed.remove(&name) {
+                self.notebook.collapsed.insert(name);
+            }
+            egui::Popup::close_id(ui.ctx(), popup_id);
+        }
+        if !on_arrow {
+            egui::Popup::menu(&response)
+                .id(popup_id)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_min_width(rect.width().max(160.0));
+                    let dragging: Option<u64> = ui.data(|d| d.get_temp(drag_id));
+                    for &i in group.members {
+                        let tab = &group.tabs[i];
+                        let mut text = egui::RichText::new(tab.title.as_str());
+                        match tab.highlight {
+                            HighlightState::Highlighted if !tab.selected => {
+                                text = text.color(rgba(theme.highlighted.text));
+                            }
+                            HighlightState::NewMessage if !tab.selected => {
+                                text = text.color(rgba(theme.new_message.text));
+                            }
+                            _ => {}
                         }
-                        HighlightState::NewMessage if !tab.selected => {
-                            text = text.color(rgba(theme.new_message.text));
+                        let row = ui.horizontal(|ui| {
+                            let response = ui.selectable_label(tab.pinned, text);
+                            if style.show_live && (tab.live.live || tab.live.rerun) {
+                                let color = if tab.live.live {
+                                    theme.live_indicator
+                                } else {
+                                    theme.rerun_indicator
+                                };
+                                ui.label(egui::RichText::new("●").color(rgba(color)));
+                            }
+                            // The tab's menu as a submenu: a second popup would
+                            // close this one.
+                            ui.menu_button("⋯", |ui| {
+                                tab_menu_ui(ui, tab, i, group.visible, group.menu, events);
+                            })
+                            .response
+                            .on_hover_text("Tab menu");
+                            response
+                        });
+                        let response = row.inner;
+                        // Drag a row to move the tab within the group.
+                        let row_rect = row.response.rect;
+                        let grab =
+                            ui.interact(row_rect, drag_id.with(tab.uid), egui::Sense::drag());
+                        if grab.drag_started() {
+                            ui.data_mut(|d| d.insert_temp(drag_id, tab.uid));
                         }
-                        _ => {}
-                    }
-                    let row = ui.horizontal(|ui| {
-                        let response = ui.selectable_label(tab.pinned, text);
-                        if style.show_live && (tab.live.live || tab.live.rerun) {
-                            let color = if tab.live.live {
-                                theme.live_indicator
-                            } else {
-                                theme.rerun_indicator
-                            };
-                            ui.label(egui::RichText::new("●").color(rgba(color)));
+                        if grab.drag_stopped() {
+                            ui.data_mut(|d| d.remove_temp::<u64>(drag_id));
+                            // Let go outside the list: the chat leaves the group.
+                            let inside = ui
+                                .input(|i| i.pointer.interact_pos())
+                                .is_none_or(|p| ui.min_rect().expand(12.0).contains(p));
+                            if !inside {
+                                events.push(Event::SetGroup(tab.uid, None));
+                                ui.close();
+                            }
                         }
-                        // The tab's menu as a submenu: a second popup would
-                        // close this one.
-                        ui.menu_button("⋯", |ui| {
-                            tab_menu_ui(ui, tab, i, group.visible, group.menu, events);
-                        })
-                        .response
-                        .on_hover_text("Tab menu");
-                        response
-                    });
-                    let response = row.inner;
-                    // Drag a row to move the tab within the group.
-                    let row_rect = row.response.rect;
-                    let grab = ui.interact(row_rect, drag_id.with(tab.uid), egui::Sense::drag());
-                    if grab.drag_started() {
-                        ui.data_mut(|d| d.insert_temp(drag_id, tab.uid));
+                        if let Some(from) = dragging
+                            && from != tab.uid
+                            && ui.rect_contains_pointer(row_rect)
+                        {
+                            events.push(Event::DragOver(Dragged::Tab(from), i));
+                        }
+                        if response.clicked() && !grab.dragged() && !grab.drag_stopped() {
+                            events.push(Event::TogglePin(tab.uid));
+                        }
                     }
-                    if grab.drag_stopped() {
-                        ui.data_mut(|d| d.remove_temp::<u64>(drag_id));
+                    ui.separator();
+                    if ui.button("Collapse group").clicked() {
+                        events.push(Event::Unpin(group.name.to_owned()));
+                        ui.close();
                     }
-                    if let Some(from) = dragging
-                        && from != tab.uid
-                        && ui.rect_contains_pointer(row_rect)
-                    {
-                        events.push(Event::DragOver(Dragged::Tab(from), i));
+                    if ui.button("Show tabs in the tab bar").clicked() {
+                        events.push(Event::Expand(group.name.to_owned(), true));
+                        ui.close();
                     }
-                    if response.clicked() && !grab.dragged() && !grab.drag_stopped() {
-                        events.push(Event::TogglePin(tab.uid));
-                    }
-                }
-                ui.separator();
-                if ui.button("Collapse group").clicked() {
-                    events.push(Event::Unpin(group.name.to_owned()));
-                    ui.close();
-                }
-                if ui.button("Show tabs in the tab bar").clicked() {
-                    events.push(Event::Expand(group.name.to_owned(), true));
-                    ui.close();
-                }
-            });
+                });
+        }
         response.context_menu(|ui| group_menu_ui(ui, group.name, false, group.menu, events));
     }
 

@@ -97,6 +97,8 @@ impl ChatWindow {
                     this.session.save_layout();
                 }
             },
+            // Dragged out of the list: out of the group.
+            |this, uid, cx| this.set_tab_group(uid, None, cx),
         ));
     }
 
@@ -172,7 +174,14 @@ impl ChatWindow {
             entries.push(MenuEntry::Separator);
             entries
         } else {
-            vec![MenuEntry::submenu("Move to Group", self.group_entries(uid))]
+            let mut entries = Vec::new();
+            if tab.group.is_some() {
+                entries.push(MenuEntry::item("Remove from Group", move |this, cx| {
+                    this.set_tab_group(uid, None, cx);
+                }));
+            }
+            entries.push(MenuEntry::submenu("Move to Group", self.group_entries(uid)));
+            entries
         };
         let mut entries = vec![
             MenuEntry::item("Rename Tab…", move |this, cx| {
@@ -367,6 +376,11 @@ impl ChatWindow {
         tab.pinned = !tab.pinned;
         let pinned = tab.pinned;
         if pinned {
+            // Pinning shows the group's pinned tabs again.
+            if let Some(group) = tab.group.clone() {
+                let window = self.window().uid.0;
+                self.notebook.collapsed.remove(&(window, group));
+            }
             self.select_tab(index, cx);
         }
         self.session.save_layout();

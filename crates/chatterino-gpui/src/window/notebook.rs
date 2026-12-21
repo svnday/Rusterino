@@ -48,6 +48,9 @@ pub(super) struct Notebook {
     /// The tab groups shown open in each window's strip (by window uid),
     /// until the app restarts.
     expanded: HashMap<u64, HashSet<String>>,
+    /// Groups whose pinned tabs are hidden for now (by window uid and
+    /// group name): the pins stay, the arrow shows them again.
+    collapsed: HashSet<(u64, String)>,
     /// Where each window's page (its splits) starts, by window uid.
     pages: HashMap<u64, Point<Pixels>>,
     /// The tab or group being dragged to a new place.
@@ -66,9 +69,8 @@ pub(super) struct TabDrag {
     /// (`Notebook::tabAt`), so a small tab over a big one doesn't swap
     /// back and forth.
     size: (f32, f32),
-    /// With Shift held, the tab under the pointer: letting go groups the
-    /// dragged tab with it instead of moving it.
-    group_onto: Option<usize>,
+    /// Holding the dragged tab over another arms a merge into a group.
+    hold: tab_groups::MergeHold<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -321,7 +323,15 @@ impl ChatWindow {
         let strip = tab_groups::expand_groups(tab_groups::strip_items(&groups, &shown), |n| {
             expanded.contains(n)
         });
-        let strip = tab_groups::pin_items(strip, |i| tabs[i].pinned);
+        self.notebook.collapsed.retain(|(_, n)| names.contains(n));
+        let collapsed = self.notebook.collapsed.clone();
+        let strip = tab_groups::pin_items(strip, |i| {
+            tabs[i].pinned
+                && !tabs[i]
+                    .group
+                    .as_ref()
+                    .is_some_and(|g| collapsed.contains(&(uid, g.clone())))
+        });
         let items: Vec<(StripItem, TabInfo)> = strip
             .into_iter()
             .map(|item| {
@@ -329,7 +339,8 @@ impl ChatWindow {
                     StripItem::Tab(i) => tabs[*i].clone(),
                     StripItem::Group { name, members } => {
                         let pins = members.iter().any(|&i| tabs[i].pinned);
-                        group_info(name, members, &tabs, label, pins)
+                        let hidden = collapsed.contains(&(uid, name.clone()));
+                        group_info(name, members, &tabs, label, pins.then_some(hidden))
                     }
                     StripItem::GroupHeader { name, .. } => header_info(name),
                 };
@@ -557,11 +568,41 @@ impl ChatWindow {
             HighlightState::NewMessage if info.is_group => theme.new_message.text,
             _ => colors.text,
         });
+        // While a tab is dragged it lifts; held over another long enough, it
+        // and the one it would merge with light up.
+        let (lifted, merging) = match &self.notebook.drag {
+            Some(d) if d.window == window_uid => {
+                let armed = d.hold.armed(std::time::Instant::now());
+                let lifted = matches!(&d.dragged, Dragged::Tab(u) if *u == info.uid);
+                let partner_group = armed.and_then(|p| {
+                    let tabs = &self.window().tabs;
+                    tabs.iter()
+                        .find(|t| t.uid.0 == p)
+                        .and_then(|t| t.group.clone())
+                });
+                let partner = armed.is_some()
+                    && (Some(info.uid) == armed
+                        || (info.is_group && info.group.is_some() && info.group == partner_group));
+                (lifted, armed.is_some() && (lifted || partner))
+            }
+            _ => (false, false),
+        };
+        let rect = if lifted {
+            Rect {
+                y: rect.y - 3.0,
+                ..rect
+            }
+        } else {
+            rect
+        };
         let group_name = SharedString::from(format!("tab-{window_uid}-{i}"));
         let draw_x = view.show_x && !info.is_group;
         let divider = if view.compact { 1.5 } else { 1.0 };
         let text_offset = (4.0 / divider as f32).floor();
         let mut tab = place(rect)
+            .when(merging, |t| {
+                t.border_2().border_color(gpui::rgb(0x00ff_5d6c))
+            })
             .id(("notebook-tab", info.uid))
             .group(group_name.clone())
             .child(
@@ -677,7 +718,7 @@ impl ChatWindow {
                     window: window_uid,
                     dragged: dragged.clone(),
                     size,
-                    group_onto: None,
+                    hold: tab_groups::MergeHold::default(),
                 });
                 cx.notify();
             }),
@@ -762,7 +803,30 @@ impl ChatWindow {
                     }
                     _ => false,
                 };
-                if !moved {
+                if moved {
+                    return;
+                }
+                // The arrow (the tab's right end) collapses or shows the
+                // pinned tabs; the name opens the list.
+                let on_arrow = match event {
+                    ClickEvent::Mouse(click) => {
+                        click.up.position.x.as_f32() > rect.x + rect.w - 22.0
+                    }
+                    _ => false,
+                };
+                let window = self.window().uid.0;
+                let pinned = self
+                    .window()
+                    .tabs
+                    .iter()
+                    .any(|t| t.group.as_deref() == Some(name.as_str()) && t.pinned);
+                if on_arrow && pinned {
+                    let key = (window, name.clone());
+                    if !self.notebook.collapsed.remove(&key) {
+                        self.notebook.collapsed.insert(key);
+                    }
+                    cx.notify();
+                } else {
                     self.open_group_list(name, point(px(rect.x), px(rect.y + rect.h)), cx);
                 }
                 return;
@@ -807,36 +871,61 @@ impl ChatWindow {
             }
             return;
         }
-        let Some(drag) = &self.notebook.drag else {
+        let locked = self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT);
+        let now = std::time::Instant::now();
+        let Some(drag) = &mut self.notebook.drag else {
             return;
         };
-        if drag.window != window_uid || self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+        if drag.window != window_uid || locked {
             return;
         }
+        drag.hold
+            .pointer((event.position.x.as_f32(), event.position.y.as_f32()), now);
         let x = event.position.x.as_f32() - rect.x;
         let y = event.position.y.as_f32() - rect.y;
         if x < 0.0 || y < 0.0 || x >= drag.size.0.min(rect.w) || y >= drag.size.1.min(rect.h) {
             return;
         }
-        // Shift: pick a tab to group with instead of reordering.
-        if event.modifiers.shift
-            && let Dragged::Tab(dragged_uid) = &drag.dragged
-        {
-            let tabs = &self.window().tabs;
-            let from = tabs.iter().position(|t| t.uid.0 == *dragged_uid);
-            let onto = from.is_some_and(|f| f != target).then_some(target);
-            if let Some(drag) = &mut self.notebook.drag {
-                drag.group_onto = onto;
-            }
-            cx.notify();
-            return;
-        }
-        if let Some(drag) = &mut self.notebook.drag {
-            drag.group_onto = None;
-        }
         let Some(drag) = &self.notebook.drag else {
             return;
         };
+        // Shift: merge with the tab under the pointer at once, no reorder.
+        if event.modifiers.shift
+            && let Dragged::Tab(uid) = &drag.dragged
+        {
+            let uid = *uid;
+            let tabs = &self.window().tabs;
+            if tabs.get(target).is_some_and(|t| t.uid.0 != uid) {
+                let partner = tabs[target].uid.0;
+                if let Some(drag) = &mut self.notebook.drag {
+                    drag.hold.arm_now(partner, now);
+                }
+                cx.notify();
+            }
+            return;
+        }
+        // A grouped tab held over a tab outside any group would leave its
+        // group when let go.
+        if let Dragged::Tab(uid) = &drag.dragged {
+            let tabs = &self.window().tabs;
+            let grouped = tabs.iter().any(|t| t.uid.0 == *uid && t.group.is_some());
+            if grouped && tabs.get(target).is_some_and(|t| t.group.is_none()) {
+                let partner = tabs[target].uid.0;
+                if drag.hold.partner() != Some(&partner)
+                    && let Some(drag) = &mut self.notebook.drag
+                {
+                    drag.hold.over(Some(partner), now);
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(tab_groups::HOLD + std::time::Duration::from_millis(50))
+                            .await;
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
+                }
+                return;
+            }
+        }
         let tabs = &self.window().tabs;
         let core_drag = match &drag.dragged {
             Dragged::Tab(uid) => {
@@ -859,8 +948,20 @@ impl ChatWindow {
                 tab_groups::Drag::Group(name.clone())
             }
         };
+        let partner = matches!(core_drag, tab_groups::Drag::Tab(_)).then(|| tabs[target].uid.0);
         if tab_groups::drag_over(&mut self.window_mut().tabs, &core_drag, target) {
             self.session.save_layout();
+            if let (Some(partner), Some(drag)) = (partner, &mut self.notebook.drag) {
+                // Held here long enough, the two merge into a group.
+                drag.hold.over(Some(partner), now);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(tab_groups::HOLD + std::time::Duration::from_millis(50))
+                        .await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
+            }
             cx.notify();
         }
     }
@@ -870,10 +971,14 @@ impl ChatWindow {
         let Some(drag) = self.notebook.drag.take() else {
             return false;
         };
-        if let (Dragged::Tab(uid), Some(onto)) = (&drag.dragged, drag.group_onto) {
+        if let (Dragged::Tab(uid), Some(partner)) =
+            (&drag.dragged, drag.hold.armed(std::time::Instant::now()))
+        {
             let tabs = &mut self.window_mut().tabs;
-            if let Some(from) = tabs.iter().position(|t| t.uid.0 == *uid)
-                && tab_groups::group_onto(tabs, from, onto).is_some()
+            let from = tabs.iter().position(|t| t.uid.0 == *uid);
+            let onto = tabs.iter().position(|t| t.uid.0 == partner);
+            if let (Some(from), Some(onto)) = (from, onto)
+                && tab_groups::merge_or_remove(tabs, from, onto)
             {
                 self.session.save_layout();
             }
@@ -1015,14 +1120,17 @@ fn group_info(
     members: &[usize],
     tabs: &[TabInfo],
     label: TabGroupLabel,
-    pinned: bool,
+    pinned: Option<bool>,
 ) -> TabInfo {
     let selected = members.iter().find(|&&i| tabs[i].selected);
     let live = members.iter().filter(|&&i| tabs[i].live.live).count();
     let mut title = label.format(name, members.len(), live);
-    // The arrow points back in while members are pinned beside it.
-    if pinned {
-        title = title.replace(" ▾", " ◂");
+    // The arrow: ◂ collapses the pinned tabs, ▸ shows them again.
+    match pinned {
+        Some(false) => title = title.replace(" ▾", " ◂"),
+        Some(true) => title = title.replace(" ▾", " ▸"),
+        // No pinned tabs: nothing to collapse, so no arrow.
+        None => title = title.replace(" ▾", ""),
     }
     TabInfo {
         uid: group_uid_of(name),
