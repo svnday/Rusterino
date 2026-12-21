@@ -292,8 +292,13 @@ impl ChatWindow {
                 .checked(chosen.as_deref() == Some(color)),
             );
         }
+        let n = name.to_owned();
+        let together = MenuEntry::item("View Together", move |this, cx| {
+            this.view_group_together(&n, cx);
+        });
         vec![
             expand,
+            together,
             MenuEntry::submenu("Group Color", colors),
             MenuEntry::item("Rename Group…", move |this, cx| {
                 this.open_prompt(PromptKind::RenameGroup(group), cx);
@@ -427,6 +432,17 @@ impl ChatWindow {
             change(tab);
             self.session.save_layout();
             cx.notify();
+        }
+    }
+
+    /// "View Together": a tab with every chat of the group side by side.
+    pub(in crate::window) fn view_group_together(&mut self, name: &str, cx: &mut Context<Self>) {
+        let mut tabs = std::mem::take(&mut self.window_mut().tabs);
+        let at = tab_groups::view_together(&mut tabs, name, &mut self.session.ids);
+        self.window_mut().tabs = tabs;
+        if let Some(at) = at {
+            self.select_tab(at, cx);
+            self.layout_changed(cx);
         }
     }
 

@@ -52,6 +52,7 @@ struct Chip {
 enum Action {
     Collapse,
     ShowInBar,
+    Together,
 }
 
 /// Stacks `count` rows; returns each row's offset from the panel's
@@ -126,9 +127,10 @@ impl ChatWindow {
             .collect();
         let (win_w, win_h) = (view.size.0, view.size.1 + view.top);
         let actions_width = text_width("Collapse group", window)
+            + text_width("Side by side", window)
             + text_width("Show tabs in the tab bar", window)
-            + 32.0
-            + GAP
+            + 48.0
+            + 2.0 * GAP
             + 2.0 * PAD;
         let widest = members
             .iter()
@@ -182,6 +184,19 @@ impl ChatWindow {
             ));
             ax += w + GAP;
         }
+        let label = "Side by side";
+        let w = text_width(label, window) + 16.0;
+        actions.push((
+            SharedString::from(label),
+            Rect {
+                x: ax,
+                y: ay,
+                w,
+                h: ACTIONS_HEIGHT,
+            },
+            Action::Together,
+        ));
+        ax += w + GAP;
         let label = "Show tabs in the tab bar";
         actions.push((
             SharedString::from(label),
@@ -261,6 +276,10 @@ impl ChatWindow {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| match action {
                     Action::Collapse => this.unpin_group(&name, cx),
+                    Action::Together => {
+                        this.close_group_panel(cx);
+                        this.view_group_together(&name, cx);
+                    }
                     Action::ShowInBar => {
                         this.expand_group(&name, true, cx);
                         this.close_group_panel(cx);
