@@ -129,6 +129,118 @@ fn place_at(rows: &[(u64, &[Bounds<Pixels>])], point: Point<Pixels>) -> Option<P
     })
 }
 
+/// The place at `point` among the rows `layouts` holds for `split`.
+fn place_in_layouts(layouts: &Layouts, split: SplitId, point: Point<Pixels>) -> Option<Place> {
+    let layouts = layouts.borrow();
+    // The rows on screen now, top to bottom.
+    let mut rows: Vec<(u64, &[Bounds<Pixels>])> = layouts
+        .iter()
+        .filter(|((id, _), items)| *id == split && !items.is_empty())
+        .map(|((_, seq), items)| (*seq, items.as_slice()))
+        .collect();
+    rows.sort_by(|a, b| {
+        let top = |items: &[Bounds<Pixels>]| items.first().map(|item| item.top());
+        top(a.1)
+            .partial_cmp(&top(b.1))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    place_at(&rows, point)
+}
+
+/// The selection of a dialog's own list of messages (the reply thread):
+/// the same places and spans as a split's, over the rows it shows.
+#[derive(Default)]
+pub(super) struct LocalSelection {
+    ends: Option<(Place, Place)>,
+    dragging: bool,
+    /// Where the rows report their items.
+    pub(super) layouts: Layouts,
+}
+
+impl LocalSelection {
+    /// Where the rows report their layout.
+    pub(super) fn on_layout(&self) -> OnLayout {
+        let layouts = self.layouts.clone();
+        Rc::new(move |seq, bounds| {
+            layouts.borrow_mut().insert((0, seq), bounds);
+        })
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.ends.is_none_or(|(a, b)| a == b)
+    }
+
+    pub(super) fn press(&mut self, point: Point<Pixels>) {
+        self.ends = place_in_layouts(&self.layouts, 0, point).map(|p| (p, p));
+        self.dragging = true;
+    }
+
+    /// Returns whether the selection changed.
+    pub(super) fn drag(&mut self, point: Point<Pixels>, held: bool) -> bool {
+        if !held {
+            self.release();
+            return false;
+        }
+        let Some(place) = place_in_layouts(&self.layouts, 0, point) else {
+            return false;
+        };
+        match &mut self.ends {
+            Some((_, head)) if self.dragging && *head != place => {
+                *head = place;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn release(&mut self) {
+        self.dragging = false;
+        if self.is_empty() {
+            self.ends = None;
+        }
+    }
+
+    /// The selected items of each of `shown`'s rows, by message number.
+    fn span(&self, shown: &[std::sync::Arc<chatterino_core::Message>]) -> Option<Span> {
+        let (a, b) = self.ends?;
+        let find = |place: Place| (shown.iter().position(|m| m.seq == place.seq), place.item);
+        Span::new(find(a), find(b))
+    }
+
+    /// The selected items of the row at `index` of `shown`.
+    pub(super) fn items(
+        &self,
+        shown: &[std::sync::Arc<chatterino_core::Message>],
+        index: usize,
+    ) -> Option<Range<usize>> {
+        self.span(shown)?.items(index)
+    }
+
+    /// The selected text, one message per line.
+    pub(super) fn text(
+        &self,
+        shown: &[std::sync::Arc<chatterino_core::Message>],
+        style: &crate::message::Style,
+        assets: &mut Assets<'_>,
+    ) -> Option<String> {
+        let span = self.span(shown)?;
+        let mut lines = Vec::new();
+        for (index, message) in shown.iter().enumerate() {
+            let Some(range) = span.items(index) else {
+                continue;
+            };
+            let texts = row_texts(message, style, assets);
+            let end = range.end.min(texts.len());
+            let start = range.start.min(end);
+            let line: Vec<String> = texts[start..end].iter().flatten().cloned().collect();
+            if !line.is_empty() {
+                lines.push(line.join(" "));
+            }
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+}
+
 impl ChatWindow {
     /// Where `split`'s rows report their layout.
     pub(super) fn on_layout(&self, split: SplitId) -> OnLayout {
@@ -174,20 +286,7 @@ impl ChatWindow {
     }
 
     fn place_in(&self, split: SplitId, point: Point<Pixels>) -> Option<Place> {
-        let layouts = self.layouts.borrow();
-        // The rows on screen now, top to bottom.
-        let mut rows: Vec<(u64, &[Bounds<Pixels>])> = layouts
-            .iter()
-            .filter(|((id, _), items)| *id == split && !items.is_empty())
-            .map(|((_, seq), items)| (*seq, items.as_slice()))
-            .collect();
-        rows.sort_by(|a, b| {
-            let top = |items: &[Bounds<Pixels>]| items.first().map(|item| item.top());
-            top(a.1)
-                .partial_cmp(&top(b.1))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        place_at(&rows, point)
+        place_in_layouts(&self.layouts, split, point)
     }
 
     /// The mouse went down in `split`'s chat.
@@ -413,5 +512,26 @@ mod tests {
         assert_eq!(span.items(0), Some(0..usize::MAX));
         assert_eq!(span.items(2), Some(0..1));
         assert_eq!(Span::new((None, 4), (None, 1)), None);
+    }
+
+    #[test]
+    fn a_dialog_selection_follows_a_drag() {
+        let mut selection = LocalSelection::default();
+        selection.layouts.borrow_mut().insert(
+            (0, 7),
+            vec![item(0.0, 0.0, 40.0, 20.0), item(45.0, 0.0, 40.0, 20.0)],
+        );
+        assert!(selection.is_empty());
+        selection.press(point(px(1.0), px(5.0)));
+        assert!(selection.is_empty());
+        assert!(selection.drag(point(px(200.0), px(5.0)), true));
+        assert!(!selection.is_empty());
+        // The button came up unseen: the drag ends and keeps the text.
+        selection.drag(point(px(200.0), px(5.0)), false);
+        assert!(!selection.is_empty());
+        // A plain click clears.
+        selection.press(point(px(1.0), px(5.0)));
+        selection.release();
+        assert!(selection.is_empty());
     }
 }

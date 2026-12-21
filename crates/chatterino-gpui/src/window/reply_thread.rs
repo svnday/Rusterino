@@ -17,6 +17,7 @@ use gpui::{
 
 use super::ChatWindow;
 use super::dialogs::Dialog;
+use super::selection::LocalSelection;
 use super::typing::complete;
 use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::{Assets, message_row, theme_color};
@@ -39,6 +40,7 @@ pub(super) struct ThreadDialog {
     history: InputHistory,
     pinned: bool,
     focus: bool,
+    selection: LocalSelection,
     _events: [Subscription; 3],
 }
 
@@ -125,6 +127,7 @@ impl ChatWindow {
             history: InputHistory::default(),
             pinned: false,
             focus: true,
+            selection: LocalSelection::default(),
             _events: [submitted, cancelled, keys],
         };
         self.open_dialog(id, Dialog::Thread(Box::new(dialog)), THREAD_SIZE, cx);
@@ -164,6 +167,7 @@ impl ChatWindow {
         };
         match event {
             InputEvent::Edited => thread.tab = None,
+            InputEvent::Copy => self.copy_thread_selection(id, cx),
             InputEvent::Complete(forward) => {
                 let Some(channel) = self.session.state.channel(&thread.channel) else {
                     return;
@@ -212,6 +216,43 @@ impl ChatWindow {
         }
     }
 
+    fn thread_selection_end(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(Dialog::Thread(t)) = self.dialogs.get_mut(id) {
+            t.selection.release();
+            cx.notify();
+        }
+    }
+
+    /// Ctrl+C in the thread's box with nothing selected there: the
+    /// thread's selected text.
+    fn copy_thread_selection(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(Dialog::Thread(thread)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
+            return;
+        };
+        if thread.selection.is_empty() {
+            return;
+        }
+        let channel = thread.channel.clone();
+        let on_action = Self::dialog_on_action(Some(thread.split), cx);
+        let mut assets = Assets {
+            on_action: &on_action,
+            on_layout: None,
+            selection: None,
+            can_reply: false,
+            images: &mut self.images,
+            badges: &self.session.emotes.badges,
+            channel: &channel,
+        };
+        let reply_context = std::mem::replace(&mut self.style.reply_context, false);
+        let text = thread
+            .selection
+            .text(&thread.shown, &self.style, &mut assets);
+        self.style.reply_context = reply_context;
+        if let Some(text) = text {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
     /// "Subscribe to thread".
     fn toggle_thread_subscription(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(Dialog::Thread(thread)) = self.dialogs.get_mut(id) else {
@@ -243,12 +284,13 @@ impl ChatWindow {
         };
         let channel = thread.channel.clone();
         let on_action = Self::dialog_on_action(Some(thread.split), cx);
+        let on_layout = thread.selection.on_layout();
+        let selection = thread.selection.items(&thread.shown, index);
         let mut assets = Assets {
             on_action: &on_action,
             can_reply: false,
-            // Dialogs have no text selection.
-            on_layout: None,
-            selection: None,
+            on_layout: Some(&on_layout),
+            selection,
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &channel,
@@ -353,8 +395,37 @@ impl ChatWindow {
         });
         let this = cx.weak_entity();
         let messages = div()
+            .id(("thread-messages", id))
             .flex_1()
             .overflow_hidden()
+            // Dragging selects text.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    if let Some(Dialog::Thread(t)) = this.dialogs.get_mut(id) {
+                        t.selection.press(event.position);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    let held = event.pressed_button == Some(gpui::MouseButton::Left);
+                    if let Some(Dialog::Thread(t)) = this.dialogs.get_mut(id)
+                        && t.selection.drag(event.position, held)
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.thread_selection_end(id, cx)),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.thread_selection_end(id, cx)),
+            )
             .bg(theme_color(self.theme.messages.backgrounds.regular))
             .font_family(self.style.font.clone())
             .text_size(self.style.font_size)
