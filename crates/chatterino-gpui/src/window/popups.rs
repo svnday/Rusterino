@@ -121,7 +121,8 @@ impl ChatWindow {
         // frame per display refresh (120/144 Hz) while one runs.
         let sliding = self.slide_frames();
         let pulsing = self.pulse_frames();
-        if sliding || pulsing {
+        let flashing = self.flash_frames();
+        if sliding || pulsing || flashing {
             window.request_animation_frame();
         }
         self.windows.current = Some(uid.0);
