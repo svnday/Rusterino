@@ -500,8 +500,23 @@ impl ChatWindow {
                     .child(element),
             );
         }
-        for (i, ((item, info), rect)) in view.items.iter().zip(&view.layout.tabs).enumerate() {
-            root = root.child(self.tab_element(i, uid, item, info, *rect, &view, cx));
+        // Tabs slide into new places and the selected line glides
+        // (tab_motion.rs); clicks still use the real places.
+        // A press on a tab counts as a drag only once it moves.
+        let dragging = self.notebook.drag.as_ref().is_some_and(|d| d.moving());
+        let animate = !super::polish::reduce_motion(&self.session.settings) && !dragging;
+        let shown: Vec<(u64, Rect, bool)> = view
+            .items
+            .iter()
+            .zip(&view.layout.tabs)
+            .map(|((_, info), rect)| (info.uid, *rect, info.selected))
+            .collect();
+        let drawn = self.tab_motion.places(uid, &shown, animate);
+        for (i, ((item, info), rect)) in view.items.iter().zip(drawn).enumerate() {
+            root = root.child(self.tab_element(i, uid, item, info, rect, &view, cx));
+        }
+        if let Some(line) = self.gliding_tab_line(uid, &view) {
+            root = root.child(line);
         }
         if let Some(rect) = view.layout.add_button {
             let hover = theme_color(theme.regular.backgrounds.hover);
@@ -1028,8 +1043,12 @@ impl ChatWindow {
         } else {
             (colors.backgrounds.unfocused, colors.line.unfocused)
         };
-        // The pill itself marks the selected tab.
-        let line_color = if shape == TabShape::Pill && info.selected {
+        // The pill itself marks the selected tab, and a line gliding
+        // over from the last selected tab stands in for its own.
+        let gliding = shape == TabShape::Classic
+            && info.selected
+            && self.tab_motion.gliding_line(window_uid).is_some();
+        let line_color = if (shape == TabShape::Pill && info.selected) || gliding {
             [0; 4]
         } else {
             line_color
@@ -1598,6 +1617,41 @@ fn text_width(text: &str, window: &mut Window) -> f32 {
 /// A modern look's tab background (rounded, inset in the tab's box) and
 /// its marker line, which the palettes color only for the selected or
 /// highlighted tab.
+impl ChatWindow {
+    /// The selected tab's line while it glides over from the last
+    /// selected tab (Classic tabs only; tab_motion.rs).
+    fn gliding_tab_line(&self, window_uid: u64, view: &NotebookView) -> Option<Div> {
+        let shape = self
+            .look
+            .tab_shape(self.session.settings.get(&keys::GPUI_SEPARATED_TABS));
+        if shape != TabShape::Classic {
+            return None;
+        }
+        let r = self.tab_motion.gliding_line(window_uid)?;
+        let line = match view.location {
+            TabLocation::Top => Rect { h: 2.0, ..r },
+            TabLocation::Bottom => Rect {
+                y: r.y + r.h - 2.0,
+                h: 2.0,
+                ..r
+            },
+            TabLocation::Left => Rect { w: 2.0, ..r },
+            TabLocation::Right => Rect {
+                x: r.x + r.w - 2.0,
+                w: 2.0,
+                ..r
+            },
+        };
+        let colors = &self.theme.tabs.selected;
+        let color = if view.focused {
+            colors.line.regular
+        } else {
+            colors.line.unfocused
+        };
+        Some(place(line).bg(theme_color(color)))
+    }
+}
+
 fn modern_tab_parts(shape: TabShape) -> (Div, Div) {
     match shape {
         TabShape::Pill => (
