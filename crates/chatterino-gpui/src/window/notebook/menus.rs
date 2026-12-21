@@ -306,14 +306,40 @@ impl ChatWindow {
                 cx,
             );
         });
+        let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
+        let chosen = tab_groups::chosen_color(&saved, name);
+        let mut colors = vec![
+            MenuEntry::item("Automatic", {
+                let n = name.to_owned();
+                move |this, cx| this.set_group_color(&n, None, cx)
+            })
+            .checked(chosen.is_none()),
+        ];
+        for (color, _) in tab_groups::PALETTE {
+            let n = name.to_owned();
+            colors.push(
+                MenuEntry::item(color, move |this, cx| {
+                    this.set_group_color(&n, Some(color), cx)
+                })
+                .checked(chosen.as_deref() == Some(color)),
+            );
+        }
         vec![
             expand,
+            MenuEntry::submenu("Group Color", colors),
             MenuEntry::item("Rename Group…", move |this, cx| {
                 this.open_prompt(PromptKind::RenameGroup(group), cx);
             }),
             ungroup,
             close,
         ]
+    }
+
+    fn set_group_color(&mut self, name: &str, color: Option<&str>, cx: &mut Context<Self>) {
+        let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
+        let new = tab_groups::with_group_color(&saved, name, color);
+        self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
+        cx.notify();
     }
 
     pub(super) fn expand_group(&mut self, name: &str, open: bool, cx: &mut Context<Self>) {
@@ -439,11 +465,15 @@ impl ChatWindow {
             return;
         };
         let window = self.window().uid.0;
-        if tab_groups::rename_group(&mut self.window_mut().tabs, &from, text)
-            && let Some(expanded) = self.notebook.expanded.get_mut(&window)
-            && expanded.remove(&from)
-        {
-            expanded.insert(text.trim().to_owned());
+        if tab_groups::rename_group(&mut self.window_mut().tabs, &from, text) {
+            let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
+            let new = tab_groups::rename_group_color(&saved, &from, text);
+            self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
+            if let Some(expanded) = self.notebook.expanded.get_mut(&window)
+                && expanded.remove(&from)
+            {
+                expanded.insert(text.trim().to_owned());
+            }
         }
     }
 

@@ -185,6 +185,8 @@ settings! {
     /// C++ `tabStyle`.
     /// What a tab group's tab shows next to its name.
     TAB_GROUP_LABEL: TabGroupLabel = "/appearance/tabGroupLabel", TabGroupLabel::Live;
+    /// Colors chosen for tab groups: JSON, group name to palette name.
+    TAB_GROUP_COLORS: String = "/appearance/tabGroupColors", String::new();
     TAB_STYLE: TabStyle = "/appearance/tabStyle", TabStyle::Normal;
     /// C++ `hidePreferencesButton`.
     HIDE_PREFERENCES_BUTTON: bool = "/appearance/hidePreferencesButton", false;
