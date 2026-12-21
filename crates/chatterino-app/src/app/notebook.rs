@@ -1144,6 +1144,8 @@ impl ChatterinoApp {
         let was_selected = self.window().tabs[index].selected;
         let next = nb::selection_after_remove(&visible, index);
         let uid = self.window_mut().tabs.remove(index).uid.0;
+        // A group left with one tab ends.
+        tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
         self.tab_history.remove_page(uid);
         let window = self.window_mut();
         // The Rust layout always keeps one tab.
@@ -1824,6 +1826,7 @@ impl ChatterinoApp {
         // A locked layout keeps the tab where it is.
         if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
             self.window_mut().tabs[index].group = group;
+            tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
             return;
         }
         tab_groups::set_group(&mut self.window_mut().tabs, index, group);
