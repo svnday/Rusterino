@@ -49,6 +49,17 @@ pub enum Drag {
 /// before it, like `Notebook::rearrangePage`. Returns whether anything
 /// moved.
 pub fn drag_over(tabs: &mut Vec<Tab>, drag: &Drag, target: usize) -> bool {
+    move_where(tabs, drag, target, None)
+}
+
+/// Puts the dragged tab or group just before or after the tab at `target`
+/// (its whole group, when the dragged item isn't in it).
+pub fn move_to(tabs: &mut Vec<Tab>, drag: &Drag, target: usize, after: bool) -> bool {
+    move_where(tabs, drag, target, Some(after))
+}
+
+/// `after` `None`: after the target when moving forward, else before.
+fn move_where(tabs: &mut Vec<Tab>, drag: &Drag, target: usize, after: Option<bool>) -> bool {
     if target >= tabs.len() {
         return false;
     }
@@ -80,7 +91,7 @@ pub fn drag_over(tabs: &mut Vec<Tab>, drag: &Drag, target: usize) -> bool {
     if target_span.iter().any(|i| dragged.contains(i)) {
         return false;
     }
-    let forward = dragged[0] < target_span[0];
+    let forward = after.unwrap_or(dragged[0] < target_span[0]);
     let anchor = if forward {
         target_span[target_span.len() - 1]
     } else {
@@ -137,83 +148,52 @@ impl<T: PartialEq + Clone> DragGuard<T> {
     }
 }
 
-/// Tells a held drag from a quick one: after a dragged tab has been moved
-/// over another (its `partner`), keeping the pointer still for [`HOLD`]
-/// arms a merge of the two into a group, which is made when the button
-/// comes up. Moving the pointer on, or over another tab, starts over.
-#[derive(Debug, Clone)]
-pub struct MergeHold<T> {
-    partner: Option<T>,
-    anchor: (f32, f32),
-    since: std::time::Instant,
-}
-
 /// Whether a pointer at `fraction` (0 to 1) along a tab is in its middle,
 /// where a dragged tab groups with it; nearer the ends it moves past.
 pub fn in_middle(fraction: f32) -> bool {
     (0.25..=0.75).contains(&fraction)
 }
 
-/// How long the pointer must stay still before the merge shows.
-pub const HOLD: std::time::Duration = std::time::Duration::from_millis(750);
-/// How far the pointer may drift and still count as held, in points.
-const SLOP: f32 = 8.0;
-
-impl<T> Default for MergeHold<T> {
-    fn default() -> Self {
-        Self {
-            partner: None,
-            anchor: (0.0, 0.0),
-            since: std::time::Instant::now(),
-        }
-    }
+/// Where a dragged tab or group lands when let go, over the tab at
+/// `target` (for a group's item, its first tab).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drop {
+    /// Onto the tab: the dragged tab joins its group, or the two start one.
+    Merge(usize),
+    /// Before or after the tab (its whole group, when the dragged item is
+    /// not in that group).
+    Insert { target: usize, after: bool },
 }
 
-impl<T: Clone> MergeHold<T> {
-    /// The pointer is at `pos`: further than the slop from where it
-    /// rested starts the wait over.
-    pub fn pointer(&mut self, pos: (f32, f32), now: std::time::Instant) {
-        let (dx, dy) = (pos.0 - self.anchor.0, pos.1 - self.anchor.1);
-        if dx * dx + dy * dy > SLOP * SLOP {
-            self.anchor = pos;
-            self.since = now;
+/// Lets go of a drag (see [`Drop`]). A grouped tab put among tabs outside
+/// its group leaves the group. Returns whether anything changed.
+pub fn apply_drop(tabs: &mut Vec<Tab>, drag: &Drag, drop: Drop) -> bool {
+    match (drag, drop) {
+        (Drag::Tab(dragged), Drop::Merge(target)) => group_onto(tabs, *dragged, target).is_some(),
+        (Drag::Group(_), Drop::Merge(_)) => false,
+        (Drag::Tab(dragged), Drop::Insert { target, after }) => {
+            let (dragged, target) = (*dragged, target);
+            if dragged >= tabs.len() || target >= tabs.len() || dragged == target {
+                return false;
+            }
+            let mut changed = false;
+            let mut dragged = dragged;
+            if tabs[dragged].group.is_some() && tabs[dragged].group != tabs[target].group {
+                let (uid, target_uid) = (tabs[dragged].uid, tabs[target].uid);
+                set_group(tabs, dragged, None);
+                changed = true;
+                let (Some(d), Some(t)) = (
+                    tabs.iter().position(|t| t.uid == uid),
+                    tabs.iter().position(|t| t.uid == target_uid),
+                ) else {
+                    return changed;
+                };
+                dragged = d;
+                return move_to(tabs, &Drag::Tab(dragged), t, after) || changed;
+            }
+            move_to(tabs, &Drag::Tab(dragged), target, after) || changed
         }
-    }
-
-    /// The dragged tab has been moved over `partner` (or `None` when it
-    /// is over nothing): the wait starts over.
-    pub fn over(&mut self, partner: Option<T>, now: std::time::Instant) {
-        self.partner = partner;
-        self.since = now;
-    }
-
-    /// Shift held: the merge with `partner` is armed at once.
-    pub fn arm_now(&mut self, partner: T, now: std::time::Instant) {
-        self.partner = Some(partner);
-        self.since = now.checked_sub(HOLD).unwrap_or(now);
-    }
-
-    /// The partner, once the pointer has rested long enough.
-    pub fn armed(&self, now: std::time::Instant) -> Option<T> {
-        if now.duration_since(self.since) >= HOLD {
-            self.partner.clone()
-        } else {
-            None
-        }
-    }
-
-    /// The tab the dragged one is held over.
-    pub fn partner(&self) -> Option<&T> {
-        self.partner.as_ref()
-    }
-
-    /// Whether a partner is waiting for the time to pass.
-    pub fn waiting(&self, now: std::time::Instant) -> bool {
-        self.partner.is_some() && now.duration_since(self.since) < HOLD
-    }
-
-    pub fn reset(&mut self) {
-        self.partner = None;
+        (Drag::Group(_), Drop::Insert { target, after }) => move_to(tabs, drag, target, after),
     }
 }
 
@@ -487,19 +467,52 @@ mod tests {
     }
 
     #[test]
-    fn a_grouped_tab_dropped_on_a_loose_one_leaves_its_group() {
+    fn a_grouped_tab_put_among_loose_ones_leaves_its_group() {
         let mut t = tabs(&[Some("g"), Some("g"), None]);
-        assert!(merge_or_remove(&mut t, 0, 2));
-        let groups: Vec<_> = t.iter().map(|x| x.group.as_deref()).collect();
-        assert_eq!(groups.iter().filter(|g| g.is_none()).count(), 2);
-        assert_eq!(groups.iter().filter(|g| **g == Some("g")).count(), 1);
-        // The two loose tabs sit next to each other.
-        let loose: Vec<_> = (0..3).filter(|&i| t[i].group.is_none()).collect();
-        assert_eq!(loose[1] - loose[0], 1);
-        // Dropped on a grouped tab, it joins that group instead.
+        let uid = t[0].uid;
+        let drop = Drop::Insert {
+            target: 2,
+            after: true,
+        };
+        assert!(apply_drop(&mut t, &Drag::Tab(0), drop));
+        // It left the group and sits after the loose tab, at the end.
+        assert_eq!(t[2].uid, uid);
+        assert_eq!(t[2].group, None);
+        assert_eq!(t[0].group.as_deref(), Some("g"));
+    }
+
+    #[test]
+    fn a_tab_let_go_on_another_groups_them() {
         let mut t = tabs(&[None, Some("g")]);
-        assert!(merge_or_remove(&mut t, 0, 1));
+        assert!(apply_drop(&mut t, &Drag::Tab(0), Drop::Merge(1)));
         assert!(t.iter().all(|x| x.group.as_deref() == Some("g")));
+        let mut t = tabs(&[None, None]);
+        assert!(apply_drop(&mut t, &Drag::Tab(1), Drop::Merge(0)));
+        assert!(t[0].group.is_some() && t[0].group == t[1].group);
+    }
+
+    #[test]
+    fn a_tab_goes_before_or_after_the_target() {
+        let mut t = tabs(&[None, None, None]);
+        let uids: Vec<_> = t.iter().map(|x| x.uid).collect();
+        let before = Drop::Insert {
+            target: 2,
+            after: false,
+        };
+        assert!(apply_drop(&mut t, &Drag::Tab(0), before));
+        assert_eq!(
+            t.iter().map(|x| x.uid).collect::<Vec<_>>(),
+            [uids[1], uids[0], uids[2]]
+        );
+        let after = Drop::Insert {
+            target: 0,
+            after: true,
+        };
+        assert!(apply_drop(&mut t, &Drag::Tab(2), after));
+        assert_eq!(
+            t.iter().map(|x| x.uid).collect::<Vec<_>>(),
+            [uids[1], uids[2], uids[0]]
+        );
     }
 
     #[test]
@@ -507,26 +520,6 @@ mod tests {
         assert!(!in_middle(0.1));
         assert!(in_middle(0.5));
         assert!(!in_middle(0.9));
-    }
-
-    #[test]
-    fn a_held_drag_arms_a_merge() {
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
-        let mut hold = MergeHold::<u64>::default();
-        hold.over(Some(7), t0);
-        assert_eq!(hold.armed(t0 + Duration::from_millis(700)), None);
-        assert_eq!(hold.armed(t0 + HOLD), Some(7));
-        // Drifting a little keeps the wait; moving on starts over.
-        hold.pointer((3.0, 0.0), t0 + Duration::from_millis(100));
-        assert_eq!(hold.armed(t0 + HOLD), Some(7));
-        hold.pointer((60.0, 0.0), t0 + Duration::from_millis(800));
-        assert_eq!(hold.armed(t0 + Duration::from_millis(900)), None);
-        hold.reset();
-        assert_eq!(hold.armed(t0 + Duration::from_secs(5)), None);
-        let later = t0 + Duration::from_secs(10);
-        hold.arm_now(3, later);
-        assert_eq!(hold.armed(later), Some(3));
     }
 
     #[test]

@@ -29,9 +29,9 @@ pub struct NotebookUi {
     confirm: Option<Confirm>,
     /// The tab or group being dragged to a new place, and its size.
     dragging: Option<(Dragged, egui::Vec2)>,
-    /// The tab a drag is held over: kept still long enough (or with Shift
-    /// held), letting go groups the two.
-    merge_hold: tab_groups::MergeHold<u64>,
+    /// Where the dragged tab or group lands if let go now, and the rect of
+    /// the item it is over.
+    drop: Option<(tab_groups::Drop, Rect)>,
     /// Groups whose pinned tabs are hidden for now (pins are kept).
     collapsed: std::collections::HashSet<String>,
     /// Stops a drag from bouncing when a move rewraps the tab rows.
@@ -127,13 +127,6 @@ enum Event {
     Sort,
     /// The dragged tab or group is over the tab at this index.
     DragOver(Dragged, usize),
-    /// A tab dragged over a tab with Shift held: groups on release.
-    GroupOnto(Dragged, usize),
-    /// The dragged tab is over the middle of this tab (uid): held there,
-    /// the two group on release.
-    MergeOver(u64),
-    /// The dragged tab is off any tab's middle.
-    MergeOff,
     Add,
     Settings,
     /// The streamer mode icon opens its settings page.
@@ -578,7 +571,7 @@ impl ChatterinoApp {
                     events.push(Event::Expand(name.clone(), false));
                 }
                 if let Some(&first) = members.first() {
-                    self.drag_over(ui, rect, first, true, &menu, &mut events);
+                    self.drag_over(ui, rect, first, false, &menu);
                 }
                 let response = response.on_hover_text("Collapse group");
                 response.context_menu(|ui| group_menu_ui(ui, name, true, &menu, &mut events));
@@ -606,13 +599,7 @@ impl ChatterinoApp {
                     events.push(Event::Close(tab.uid));
                 }
             }
-            // Inside an open group only its own tabs reorder; a drag from
-            // outside passes the group at its header, so the group's tabs
-            // don't each send it back across the group.
-            let own_group = tab.group.is_none()
-                || matches!(&self.notebook.dragging, Some((Dragged::Tab(uid), _))
-                    if tabs.iter().any(|t| t.uid == *uid && t.group == tab.group));
-            self.drag_over(ui, rect, i, own_group, &menu, &mut events);
+            self.drag_over(ui, rect, i, true, &menu);
             response.context_menu(|ui| {
                 tab_menu_ui(ui, tab, i, &visible, &menu, &mut events);
             });
@@ -636,68 +623,78 @@ impl ChatterinoApp {
         if self.notebook.drag_guard.hover(hovered).is_none() {
             events.retain(|e| !matches!(e, Event::DragOver(..)));
         }
-        // A held drag: the pointer resting over a tab arms the merge, shown
-        // by an outline on both tabs.
-        if self.notebook.dragging.is_some() {
-            let now = std::time::Instant::now();
-            if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
-                self.notebook.merge_hold.pointer((p.x, p.y), now);
+        // The dragged tab follows the pointer; where it would land shows as
+        // an outline (grouping) or a bar (before or after the tab).
+        if let Some((dragged, size)) = &self.notebook.dragging {
+            let pointer = ui.input(|i| i.pointer.latest_pos());
+            let press = ui.input(|i| i.pointer.press_origin());
+            let moving = matches!((pointer, press), (Some(p), Some(o)) if p.distance(o) > 4.0);
+            // Off the item it was worked out for: no drop.
+            if !pointer.is_some_and(|p| self.notebook.drop.is_some_and(|(_, r)| r.contains(p))) {
+                self.notebook.drop = None;
             }
-            if self.notebook.merge_hold.waiting(now) {
-                ui.ctx().request_repaint_after(tab_groups::HOLD);
-            }
-            if let Some((Dragged::Tab(uid), size)) = &self.notebook.dragging {
-                let armed = self.notebook.merge_hold.armed(now).is_some();
-                let partner = self.notebook.merge_hold.partner().copied();
+            if moving {
                 let accent = rgba(self.theme.tabs.selected.line.regular);
-                let partner_group = partner.and_then(|p| {
-                    tabs.iter()
-                        .find(|t| t.uid == p)
-                        .and_then(|t| t.group.clone())
-                });
-                let pointer = ui.input(|i| i.pointer.latest_pos());
-                let press = ui.input(|i| i.pointer.press_origin());
-                let moving = matches!((pointer, press), (Some(p), Some(o)) if p.distance(o) > 4.0);
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    ui.scope_id().with("tab-drag"),
+                ));
+                // The tab's own place fades.
                 for ((item, tab), rect) in items.iter().zip(&layout.tabs) {
-                    let r = to_egui(*rect);
-                    if tab.uid == *uid && moving {
-                        // The tab's own place fades while its copy follows
-                        // the pointer.
+                    let this = match (dragged, item) {
+                        (Dragged::Tab(uid), StripItem::Tab(_)) => tab.uid == *uid,
+                        (Dragged::Group(name), StripItem::Group { name: n, .. }) => n == name,
+                        _ => false,
+                    };
+                    if this {
                         ui.painter().rect_filled(
-                            r,
+                            to_egui(*rect),
                             0.0,
                             rgba(self.theme.window.background).gamma_multiply(0.65),
                         );
-                        continue;
-                    }
-                    let is_partner = match item {
-                        StripItem::Tab(_) => Some(tab.uid) == partner,
-                        StripItem::Group { .. } => {
-                            partner_group.is_some() && tab.group == partner_group
-                        }
-                        _ => false,
-                    };
-                    if is_partner {
-                        // Faint while the hold counts, full once armed.
-                        let stroke = if armed {
-                            egui::Stroke::new(2.0, accent)
-                        } else {
-                            egui::Stroke::new(1.0, accent.gamma_multiply(0.5))
-                        };
-                        ui.painter()
-                            .rect_stroke(r, 3.0, stroke, egui::StrokeKind::Inside);
                     }
                 }
-                // The dragged tab follows the pointer.
-                if moving
-                    && let Some(p) = pointer
-                    && let Some(tab) = tabs.iter().find(|t| t.uid == *uid)
-                {
-                    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-                        egui::Order::Tooltip,
-                        ui.scope_id().with("tab-ghost"),
-                    ));
-                    let ghost = Rect::from_center_size(p, *size);
+                let merge = match self.notebook.drop {
+                    Some((tab_groups::Drop::Merge(_), r)) => {
+                        painter.rect_filled(r, 3.0, accent.gamma_multiply(0.18));
+                        painter.rect_stroke(
+                            r,
+                            3.0,
+                            egui::Stroke::new(2.0, accent),
+                            egui::StrokeKind::Inside,
+                        );
+                        true
+                    }
+                    Some((tab_groups::Drop::Insert { after, .. }, r)) => {
+                        let bar = if r.width() >= r.height() {
+                            let x = if after { r.right() } else { r.left() };
+                            Rect::from_min_max(pos2(x - 1.5, r.top()), pos2(x + 1.5, r.bottom()))
+                        } else {
+                            let y = if after { r.bottom() } else { r.top() };
+                            Rect::from_min_max(pos2(r.left(), y - 1.5), pos2(r.right(), y + 1.5))
+                        };
+                        painter.rect_filled(bar, 1.5, accent);
+                        false
+                    }
+                    None => false,
+                };
+                let title = match dragged {
+                    Dragged::Tab(uid) => tabs.iter().find(|t| t.uid == *uid).map(|t| t.title.clone()),
+                    Dragged::Group(name) => items
+                        .iter()
+                        .find(|(item, _)| matches!(item, StripItem::Group { name: n, .. } if n == name))
+                        .map(|(_, info)| info.title.clone()),
+                };
+                if let (Some(p), Some(title)) = (pointer, title) {
+                    // Hung off the pointer away from the strip, so the strip
+                    // (and the drop marker) stays in view.
+                    let offset = match style.location {
+                        TabLocation::Top => vec2(0.0, size.y * 0.8),
+                        TabLocation::Bottom => vec2(0.0, -size.y * 0.8),
+                        TabLocation::Left => vec2(size.x * 0.6, 0.0),
+                        TabLocation::Right => vec2(-size.x * 0.6, 0.0),
+                    };
+                    let ghost = Rect::from_center_size(p + offset, *size);
                     let selected = &self.theme.tabs.selected;
                     painter.rect_filled(
                         ghost.translate(vec2(2.0, 3.0)),
@@ -707,19 +704,18 @@ impl ChatterinoApp {
                     painter.rect_filled(
                         ghost,
                         4.0,
-                        rgba(selected.backgrounds.regular).gamma_multiply(0.92),
+                        rgba(selected.backgrounds.regular).gamma_multiply(0.85),
                     );
-                    let border = if armed { 2.0 } else { 1.0 };
                     painter.rect_stroke(
                         ghost,
                         4.0,
-                        egui::Stroke::new(border, accent),
+                        egui::Stroke::new(if merge { 2.0 } else { 1.0 }, accent),
                         egui::StrokeKind::Inside,
                     );
                     painter.text(
                         ghost.center(),
                         egui::Align2::CENTER_CENTER,
-                        &tab.title,
+                        title,
                         style.font.clone(),
                         rgba(selected.text),
                     );
@@ -728,24 +724,21 @@ impl ChatterinoApp {
             }
         }
         if !ui.input(|i| i.pointer.primary_down()) {
-            if let Some((Dragged::Tab(uid), _)) = &self.notebook.dragging
-                && let Some(partner) = self.notebook.merge_hold.armed(std::time::Instant::now())
-                && ui
-                    .input(|i| i.pointer.latest_pos())
-                    .is_some_and(|p| layout.tabs.iter().any(|r| to_egui(*r).contains(p)))
-                && let Some(from) = self.tab_index_of(*uid)
-                && let Some(onto) = self.tab_index_of(partner)
+            let dropped = self.notebook.drop.take();
+            if let (Some((dragged, _)), Some((drop, _))) = (&self.notebook.dragging, dropped)
                 && !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
             {
-                tab_groups::merge_or_remove(&mut self.window_mut().tabs, from, onto);
+                let core_drag = match dragged {
+                    Dragged::Tab(uid) => self.tab_index_of(*uid).map(Drag::Tab),
+                    Dragged::Group(name) => Some(Drag::Group(name.clone())),
+                };
+                if let Some(core_drag) = core_drag {
+                    tab_groups::apply_drop(&mut self.window_mut().tabs, &core_drag, drop);
+                }
             }
             // Let go on empty tab bar space: a grouped chat leaves its group.
             if let Some((Dragged::Tab(uid), _)) = &self.notebook.dragging
-                && self
-                    .notebook
-                    .merge_hold
-                    .armed(std::time::Instant::now())
-                    .is_none()
+                && dropped.is_none()
                 && let Some(p) = ui.input(|i| i.pointer.latest_pos())
                 && let Some(from) = self.tab_index_of(*uid)
                 && self.window().tabs[from].group.is_some()
@@ -765,7 +758,6 @@ impl ChatterinoApp {
                     events.push(Event::SetGroup(*uid, None));
                 }
             }
-            self.notebook.merge_hold.reset();
             self.notebook.dragging = None;
             self.notebook.pressed_x = None;
             self.notebook.drag_guard = Default::default();
@@ -1090,26 +1082,6 @@ impl ChatterinoApp {
                 // The menu entry is disabled while the layout is locked.
                 if !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
                     nb::sort_alphabetically(&mut self.window_mut().tabs);
-                }
-            }
-            Event::GroupOnto(Dragged::Tab(_), target) => {
-                if let Some(partner) = self.window().tabs.get(target).map(|t| t.uid.0) {
-                    self.notebook
-                        .merge_hold
-                        .arm_now(partner, std::time::Instant::now());
-                }
-            }
-            Event::GroupOnto(..) => {}
-            Event::MergeOver(partner) => {
-                if self.notebook.merge_hold.partner() != Some(&partner) {
-                    let now = std::time::Instant::now();
-                    self.notebook.merge_hold.over(Some(partner), now);
-                }
-            }
-            Event::MergeOff => {
-                if self.notebook.merge_hold.partner().is_some() {
-                    let now = std::time::Instant::now();
-                    self.notebook.merge_hold.over(None, now);
                 }
             }
             Event::DragOver(dragged, target) => {
@@ -1683,7 +1655,7 @@ impl ChatterinoApp {
         }
         // A tab or group dragged over a group passes the whole group.
         if let Some(&first) = group.members.first() {
-            self.drag_over(ui, rect, first, true, group.menu, events);
+            self.drag_over(ui, rect, first, false, group.menu);
         }
         let theme = &self.theme.tabs;
         // Its own id: the context menu below closes popups with the default
@@ -1786,22 +1758,18 @@ impl ChatterinoApp {
         response.context_menu(|ui| group_menu_ui(ui, group.name, false, group.menu, events));
     }
 
-    /// `NotebookTab::mouseMoveEvent`: the dragged tab or group takes the
-    /// place of the item under the mouse (`target` is a tab of it). Only
-    /// the dragged item's size of the target counts (`Notebook::tabAt`), so
-    /// a small tab over a big one doesn't swap back and forth.
+    /// `NotebookTab::mouseMoveEvent`: works out where the dragged tab or
+    /// group lands if let go over this item (`target` is a tab of it); the
+    /// tabs stay put until then.
     fn drag_over(
-        &self,
+        &mut self,
         ui: &egui::Ui,
         rect: Rect,
         target: usize,
-        // Whether a drag may move past the target (not a tab of another
-        // open group, which is passed at its header).
-        can_move: bool,
+        is_tab: bool,
         menu: &MenuInfo,
-        events: &mut Vec<Event>,
     ) {
-        let Some((dragged, size)) = &self.notebook.dragging else {
+        let Some((dragged, _)) = &self.notebook.dragging else {
             return;
         };
         let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
@@ -1810,38 +1778,42 @@ impl ChatterinoApp {
         if menu.locked || !rect.contains(p) {
             return;
         }
-        // The middle of a tab (or group) is for grouping, its ends for
-        // moving past it.
-        let middle = if rect.width() >= rect.height() {
-            tab_groups::in_middle((p.x - rect.left()) / rect.width())
+        // Along the strip: left/right on a top or bottom bar, else up/down.
+        let fraction = if rect.width() >= rect.height() {
+            (p.x - rect.left()) / rect.width()
         } else {
-            tab_groups::in_middle((p.y - rect.top()) / rect.height())
+            (p.y - rect.top()) / rect.height()
         };
-        if let Dragged::Tab(uid) = dragged {
-            let tabs = &self.window().tabs;
-            let Some(target_tab) = tabs.get(target).filter(|t| t.uid.0 != *uid) else {
-                return;
-            };
-            if ui.input(|i| i.modifiers.shift) {
-                events.push(Event::GroupOnto(dragged.clone(), target));
-                return;
+        let tabs = &self.window().tabs;
+        let Some(target_tab) = tabs.get(target) else {
+            return;
+        };
+        let insert = tab_groups::Drop::Insert {
+            target,
+            after: fraction >= 0.5,
+        };
+        let drop = match dragged {
+            Dragged::Tab(uid) => {
+                let same_group = tabs
+                    .iter()
+                    .find(|t| t.uid.0 == *uid)
+                    .is_some_and(|d| d.group.is_some() && d.group == target_tab.group);
+                let shift = ui.input(|i| i.modifiers.shift);
+                if target_tab.uid.0 == *uid {
+                    None
+                } else if (shift || tab_groups::in_middle(fraction)) && !(same_group && !is_tab) {
+                    // The middle of a tab or group (or anywhere with Shift)
+                    // groups; a tab's own group item doesn't.
+                    (!same_group).then_some(tab_groups::Drop::Merge(target))
+                } else {
+                    Some(insert)
+                }
             }
-            if middle {
-                events.push(Event::MergeOver(target_tab.uid.0));
-                return;
+            Dragged::Group(name) => {
+                (target_tab.group.as_deref() != Some(name.as_str())).then_some(insert)
             }
-            // A grouped tab never moves among loose tabs; it leaves its
-            // group from their middle.
-            let grouped = tabs.iter().any(|t| t.uid.0 == *uid && t.group.is_some());
-            if grouped && target_tab.group.is_none() {
-                events.push(Event::MergeOff);
-                return;
-            }
-        }
-        events.push(Event::MergeOff);
-        if can_move && Rect::from_min_size(rect.min, rect.size().min(*size)).contains(p) {
-            events.push(Event::DragOver(dragged.clone(), target));
-        }
+        };
+        self.notebook.drop = drop.map(|d| (d, rect));
     }
 
     /// Moves a tab into a group or out of it, keeping it selected.
