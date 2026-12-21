@@ -129,6 +129,11 @@ enum Event {
     DragOver(Dragged, usize),
     /// A tab dragged over a tab with Shift held: groups on release.
     GroupOnto(Dragged, usize),
+    /// The dragged tab is over the middle of this tab (uid): held there,
+    /// the two group on release.
+    MergeOver(u64),
+    /// The dragged tab is off any tab's middle.
+    MergeOff,
     Add,
     Settings,
     /// The streamer mode icon opens its settings page.
@@ -573,7 +578,7 @@ impl ChatterinoApp {
                     events.push(Event::Expand(name.clone(), false));
                 }
                 if let Some(&first) = members.first() {
-                    self.drag_over(ui, rect, first, &menu, &mut events);
+                    self.drag_over(ui, rect, first, true, &menu, &mut events);
                 }
                 let response = response.on_hover_text("Collapse group");
                 response.context_menu(|ui| group_menu_ui(ui, name, true, &menu, &mut events));
@@ -607,9 +612,7 @@ impl ChatterinoApp {
             let own_group = tab.group.is_none()
                 || matches!(&self.notebook.dragging, Some((Dragged::Tab(uid), _))
                     if tabs.iter().any(|t| t.uid == *uid && t.group == tab.group));
-            if own_group {
-                self.drag_over(ui, rect, i, &menu, &mut events);
-            }
+            self.drag_over(ui, rect, i, own_group, &menu, &mut events);
             response.context_menu(|ui| {
                 tab_menu_ui(ui, tab, i, &visible, &menu, &mut events);
             });
@@ -643,34 +646,93 @@ impl ChatterinoApp {
             if self.notebook.merge_hold.waiting(now) {
                 ui.ctx().request_repaint_after(tab_groups::HOLD);
             }
-            if let (Some((Dragged::Tab(uid), _)), Some(partner)) =
-                (&self.notebook.dragging, self.notebook.merge_hold.armed(now))
-            {
-                let stroke = egui::Stroke::new(2.0, Color32::from_rgb(0x5d, 0x6c, 0xff));
+            if let Some((Dragged::Tab(uid), size)) = &self.notebook.dragging {
+                let armed = self.notebook.merge_hold.armed(now).is_some();
+                let partner = self.notebook.merge_hold.partner().copied();
+                let accent = rgba(self.theme.tabs.selected.line.regular);
+                let partner_group = partner.and_then(|p| {
+                    tabs.iter()
+                        .find(|t| t.uid == p)
+                        .and_then(|t| t.group.clone())
+                });
+                let pointer = ui.input(|i| i.pointer.latest_pos());
+                let press = ui.input(|i| i.pointer.press_origin());
+                let moving = matches!((pointer, press), (Some(p), Some(o)) if p.distance(o) > 4.0);
                 for ((item, tab), rect) in items.iter().zip(&layout.tabs) {
-                    let hit = match item {
-                        StripItem::Tab(_) => tab.uid == *uid || tab.uid == partner,
-                        StripItem::Group { members, .. } => {
-                            members.iter().any(|&i| tabs[i].uid == partner)
+                    let r = to_egui(*rect);
+                    if tab.uid == *uid && moving {
+                        // The tab's own place fades while its copy follows
+                        // the pointer.
+                        ui.painter().rect_filled(
+                            r,
+                            0.0,
+                            rgba(self.theme.window.background).gamma_multiply(0.65),
+                        );
+                        continue;
+                    }
+                    let is_partner = match item {
+                        StripItem::Tab(_) => Some(tab.uid) == partner,
+                        StripItem::Group { .. } => {
+                            partner_group.is_some() && tab.group == partner_group
                         }
                         _ => false,
                     };
-                    if hit {
-                        let r = to_egui(*rect);
-                        let r = if tab.uid == *uid {
-                            r.translate(vec2(0.0, -3.0))
+                    if is_partner {
+                        // Faint while the hold counts, full once armed.
+                        let stroke = if armed {
+                            egui::Stroke::new(2.0, accent)
                         } else {
-                            r
+                            egui::Stroke::new(1.0, accent.gamma_multiply(0.5))
                         };
                         ui.painter()
                             .rect_stroke(r, 3.0, stroke, egui::StrokeKind::Inside);
                     }
                 }
+                // The dragged tab follows the pointer.
+                if moving
+                    && let Some(p) = pointer
+                    && let Some(tab) = tabs.iter().find(|t| t.uid == *uid)
+                {
+                    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        ui.scope_id().with("tab-ghost"),
+                    ));
+                    let ghost = Rect::from_center_size(p, *size);
+                    let selected = &self.theme.tabs.selected;
+                    painter.rect_filled(
+                        ghost.translate(vec2(2.0, 3.0)),
+                        4.0,
+                        Color32::from_black_alpha(60),
+                    );
+                    painter.rect_filled(
+                        ghost,
+                        4.0,
+                        rgba(selected.backgrounds.regular).gamma_multiply(0.92),
+                    );
+                    let border = if armed { 2.0 } else { 1.0 };
+                    painter.rect_stroke(
+                        ghost,
+                        4.0,
+                        egui::Stroke::new(border, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        ghost.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &tab.title,
+                        style.font.clone(),
+                        rgba(selected.text),
+                    );
+                }
+                ui.ctx().request_repaint();
             }
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             if let Some((Dragged::Tab(uid), _)) = &self.notebook.dragging
                 && let Some(partner) = self.notebook.merge_hold.armed(std::time::Instant::now())
+                && ui
+                    .input(|i| i.pointer.latest_pos())
+                    .is_some_and(|p| layout.tabs.iter().any(|r| to_egui(*r).contains(p)))
                 && let Some(from) = self.tab_index_of(*uid)
                 && let Some(onto) = self.tab_index_of(partner)
                 && !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
@@ -1038,13 +1100,19 @@ impl ChatterinoApp {
                 }
             }
             Event::GroupOnto(..) => {}
-            Event::DragOver(dragged, target) => {
-                if matches!(dragged, Dragged::Tab(_))
-                    && let Some(partner) = self.window().tabs.get(target).map(|t| t.uid.0)
-                {
+            Event::MergeOver(partner) => {
+                if self.notebook.merge_hold.partner() != Some(&partner) {
                     let now = std::time::Instant::now();
                     self.notebook.merge_hold.over(Some(partner), now);
                 }
+            }
+            Event::MergeOff => {
+                if self.notebook.merge_hold.partner().is_some() {
+                    let now = std::time::Instant::now();
+                    self.notebook.merge_hold.over(None, now);
+                }
+            }
+            Event::DragOver(dragged, target) => {
                 // `Notebook::rearrangePage` does nothing while locked.
                 if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
                     return;
@@ -1615,7 +1683,7 @@ impl ChatterinoApp {
         }
         // A tab or group dragged over a group passes the whole group.
         if let Some(&first) = group.members.first() {
-            self.drag_over(ui, rect, first, group.menu, events);
+            self.drag_over(ui, rect, first, true, group.menu, events);
         }
         let theme = &self.theme.tabs;
         // Its own id: the context menu below closes popups with the default
@@ -1727,20 +1795,52 @@ impl ChatterinoApp {
         ui: &egui::Ui,
         rect: Rect,
         target: usize,
+        // Whether a drag may move past the target (not a tab of another
+        // open group, which is passed at its header).
+        can_move: bool,
         menu: &MenuInfo,
         events: &mut Vec<Event>,
     ) {
-        if let Some((dragged, size)) = &self.notebook.dragging
-            && !menu.locked
-            && ui
-                .input(|i| i.pointer.hover_pos())
-                .is_some_and(|p| Rect::from_min_size(rect.min, rect.size().min(*size)).contains(p))
-        {
-            if ui.input(|i| i.modifiers.shift) && matches!(dragged, Dragged::Tab(_)) {
+        let Some((dragged, size)) = &self.notebook.dragging else {
+            return;
+        };
+        let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
+        if menu.locked || !rect.contains(p) {
+            return;
+        }
+        // The middle of a tab (or group) is for grouping, its ends for
+        // moving past it.
+        let middle = if rect.width() >= rect.height() {
+            tab_groups::in_middle((p.x - rect.left()) / rect.width())
+        } else {
+            tab_groups::in_middle((p.y - rect.top()) / rect.height())
+        };
+        if let Dragged::Tab(uid) = dragged {
+            let tabs = &self.window().tabs;
+            let Some(target_tab) = tabs.get(target).filter(|t| t.uid.0 != *uid) else {
+                return;
+            };
+            if ui.input(|i| i.modifiers.shift) {
                 events.push(Event::GroupOnto(dragged.clone(), target));
-            } else {
-                events.push(Event::DragOver(dragged.clone(), target));
+                return;
             }
+            if middle {
+                events.push(Event::MergeOver(target_tab.uid.0));
+                return;
+            }
+            // A grouped tab never moves among loose tabs; it leaves its
+            // group from their middle.
+            let grouped = tabs.iter().any(|t| t.uid.0 == *uid && t.group.is_some());
+            if grouped && target_tab.group.is_none() {
+                events.push(Event::MergeOff);
+                return;
+            }
+        }
+        events.push(Event::MergeOff);
+        if can_move && Rect::from_min_size(rect.min, rect.size().min(*size)).contains(p) {
+            events.push(Event::DragOver(dragged.clone(), target));
         }
     }
 

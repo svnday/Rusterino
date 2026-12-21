@@ -148,6 +148,12 @@ pub struct MergeHold<T> {
     since: std::time::Instant,
 }
 
+/// Whether a pointer at `fraction` (0 to 1) along a tab is in its middle,
+/// where a dragged tab groups with it; nearer the ends it moves past.
+pub fn in_middle(fraction: f32) -> bool {
+    (0.25..=0.75).contains(&fraction)
+}
+
 /// How long the pointer must stay still before the merge shows.
 pub const HOLD: std::time::Duration = std::time::Duration::from_millis(750);
 /// How far the pointer may drift and still count as held, in points.
@@ -494,6 +500,13 @@ mod tests {
         let mut t = tabs(&[None, Some("g")]);
         assert!(merge_or_remove(&mut t, 0, 1));
         assert!(t.iter().all(|x| x.group.as_deref() == Some("g")));
+    }
+
+    #[test]
+    fn only_the_middle_of_a_tab_groups() {
+        assert!(!in_middle(0.1));
+        assert!(in_middle(0.5));
+        assert!(!in_middle(0.9));
     }
 
     #[test]
