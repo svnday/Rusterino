@@ -194,6 +194,8 @@ impl SplitView {
                 }
             }
             None => {
+                // The marks are found again for what is shown now.
+                *self.bar.borrow_mut() = Default::default();
                 self.list.reset(len);
                 if let Some((seq, offset_in_item)) = top
                     && let Some(item_ix) = self.index.find(seq)

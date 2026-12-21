@@ -24,8 +24,11 @@ const MIN_THUMB: f32 = 20.0;
 /// when the shown messages change.
 #[derive(Default)]
 pub(super) struct BarMarks {
-    /// The index's length and a sum of its seqs.
-    key: (usize, u64),
+    /// The index's length, how much of it is on disk, and its first and
+    /// last seqs: messages only leave at the front and come at the back,
+    /// so these change whenever what is shown does, and cost nothing to
+    /// read (summing every seq was O(n) per frame at 100K lines).
+    key: (usize, usize, u64, u64),
     /// Positions in the index and colors.
     positions: Vec<(usize, Rgba)>,
 }
@@ -35,13 +38,14 @@ impl BarMarks {
     /// at; ones kept on disk get no mark.
     fn scan(&mut self, index: &MessageIndex, channel: &Channel) {
         let len = index.len();
-        let sum = index
-            .seqs()
-            .fold(0u64, |sum, seq| sum.wrapping_mul(31).wrapping_add(seq));
-        if self.key == (len, sum) {
+        let key = match len {
+            0 => (0, 0, 0, 0),
+            _ => (len, index.cold_len(), index.seq(0), index.seq(len - 1)),
+        };
+        if self.key == key {
             return;
         }
-        self.key = (len, sum);
+        self.key = key;
         self.positions.clear();
         for i in index.cold_len()..len {
             if let Some(msg) = index.message(channel, i)
