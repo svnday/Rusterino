@@ -4627,7 +4627,9 @@ mod paint {
             for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
                 let [r, g, b, a] = shadow.color;
                 // A wide blur melts the letters into a soft band: one
-                // blurred rectangle, not ghost copies of the name.
+                // blurred rectangle, not ghost copies of the name. It
+                // fades out past the name's box: clipped to it, the band
+                // filled the box with a hard-edged rectangle.
                 if let Some(band) = shadow.soft(options.large_paint_shadows) {
                     let [top, bottom] = chatterino_providers::paints::INK_BAND;
                     let rect = Rect::from_min_max(
@@ -4636,7 +4638,7 @@ mod paint {
                     )
                     .translate(vec2(band.offset[0], band.offset[1]));
                     let alpha = (f32::from(a) * band.alpha).round() as u8;
-                    shadows.add(
+                    painter.add(
                         RectShape::filled(
                             rect,
                             h * 0.3,

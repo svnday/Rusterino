@@ -539,8 +539,9 @@ fn painted_name(
     // Wide blurs, drawn in the canvas below as soft bands.
     let mut soft = Vec::new();
     if style.badges.paint_shadows {
-        // Each shadow lies under the name and the shadows before it,
-        // inside the name's box (the word clips them).
+        // Each shadow lies under the name and the shadows before it;
+        // narrow ones inside the name's box (the word clips them), soft
+        // bands fading out around it.
         for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
             let [r, g, b, a] = shadow.color;
             if let Some(band) = shadow.soft(style.badges.large_paint_shadows) {
@@ -570,37 +571,83 @@ fn painted_name(
             }
         }
     }
-    word.child(
-        div()
-            .relative()
-            .child(gpui::StyledText::new(label).with_highlights(highlights)),
-    )
-    .child(
-        gpui::canvas(
-            |_, _, _| {},
-            move |bounds, (), window, cx| {
-                for (band, color) in &soft {
-                    paint_soft_shadow(bounds, band, *color, window);
-                }
-                let samples = samples.as_deref().map(|s| s.now(window, cx));
-                paint_cells(bounds, &name, &paint, samples, user, window);
-            },
+    let soft_name = name.clone();
+    let word = word
+        .child(
+            div()
+                .relative()
+                .child(gpui::StyledText::new(label).with_highlights(highlights)),
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full(),
-    )
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, (), window, cx| {
+                    let samples = samples.as_deref().map(|s| s.now(window, cx));
+                    paint_cells(bounds, &name, &paint, samples, user, window);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+    if soft.is_empty() {
+        return word;
+    }
+    // Soft bands fade out past the name's box, so they are drawn outside
+    // the word (which clips): clipped to the box, a band filled it with a
+    // hard-edged rectangle (Lewwy's "elis" paint).
+    div()
+        .flex_none()
+        .max_w_full()
+        .relative()
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| {
+                    let width = name_width(&soft_name, window).min(bounds.size.width);
+                    for (band, color) in &soft {
+                        paint_soft_shadow(bounds, width, band, *color, window);
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .child(word)
+}
+
+/// How wide `name` is in the current text style.
+fn name_width(name: &SharedString, window: &mut Window) -> Pixels {
+    let text_style = window.text_style();
+    let font_size = text_style.font_size.to_pixels(window.rem_size());
+    window
+        .text_system()
+        .shape_line(
+            name.clone(),
+            font_size,
+            &[text_style.to_run(name.len())],
+            None,
+        )
+        .width
 }
 
 /// A wide-blurred drop shadow ([`SoftShadow`])
 /// as a blurred rounded rectangle over the name's ink.
-fn paint_soft_shadow(bounds: Bounds<Pixels>, band: &SoftShadow, color: Rgba, window: &mut Window) {
+fn paint_soft_shadow(
+    bounds: Bounds<Pixels>,
+    width: Pixels,
+    band: &SoftShadow,
+    color: Rgba,
+    window: &mut Window,
+) {
     let [top, bottom] = INK_BAND;
     let h = f32::from(bounds.size.height);
     let rect = Bounds::new(
         gpui::point(bounds.origin.x, bounds.origin.y + px(h * top)),
-        gpui::size(bounds.size.width, px(h * (bottom - top))),
+        gpui::size(width, px(h * (bottom - top))),
     );
     let shadow = gpui::BoxShadow {
         color: color.into(),
