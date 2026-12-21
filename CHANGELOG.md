@@ -10,7 +10,30 @@ in the next stable release.
 
 ## Unreleased
 
-- GPUI: new option "Rounded popup windows" (Settings > GPUI Customization, off by default). User cards, search and chatter lists open without the Windows frame: rounded corners, a soft shadow, their own header and close button.
+## 0.2.1
+
+- **Smooth at 120 and 144 Hz** (GPUI): the new-message slide and the input
+  pulse now follow your monitor's refresh rate instead of stopping near 60.
+- **Rounded popup windows** (GPUI): Settings > GPUI Customization >
+  "Rounded popup windows" (off by default). User cards, search and chatter
+  lists open without the Windows frame, with rounded corners, a soft shadow,
+  their own header and a close button.
+- **Transparency is simpler**: one Amount slider plus a "Blur what's behind"
+  checkbox. The old frosted (acrylic) look tinted the whole window blue while
+  focused, so it is gone; old frosted settings now read as blur. Turn blur
+  off to see the desktop clearly.
+- **Third-party badges are off by default** on new installs (FFZ:AP, Homies,
+  Bluzyrino, JilChat, BadgeHQ, Wydios). Turn them on in Settings > General.
+  Your existing choice is kept.
+- **Username style now works**: the setting changes how chat names are
+  written (as sent, lowercase or localized) in both renderers.
+- **More settings now do something**: the Helix chat send protocol, long
+  alerts and the toast app registration, plus a sweep of other settings that
+  were saved but not used.
+- **GPUI input**: Ctrl+Backspace deletes the previous word and Ctrl+Delete
+  the next one.
+- The renderer switch moved: GPUI's tab bar no longer has "Switch to egui"
+  (use Settings > GPUI > Renderer); the egui title bar has "Switch to GPUI".
 
 ## 0.2.0
 
