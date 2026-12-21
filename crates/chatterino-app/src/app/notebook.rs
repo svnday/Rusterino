@@ -659,7 +659,13 @@ impl ChatterinoApp {
                         true
                     }
                     Some((tab_groups::Drop::Insert { after, .. }, r)) => {
-                        let bar = if r.width() >= r.height() {
+                        // Across a row of the group panel; beside a tab
+                        // of a strip along the top or bottom.
+                        let row = self
+                            .notebook
+                            .panel
+                            .is_some_and(|(_, panel)| panel.contains(r.center()));
+                        let bar = if r.width() >= r.height() && !row {
                             let x = if after { r.right() } else { r.left() };
                             Rect::from_min_max(pos2(x - 1.5, r.top()), pos2(x + 1.5, r.bottom()))
                         } else {
@@ -1681,9 +1687,25 @@ impl ChatterinoApp {
                 .id(popup_id)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
-                    // The chats as small tabs, in rows.
-                    ui.set_max_width(rect.width().max(300.0));
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    // The chats as rows styled like tabs.
+                    let widest = group
+                        .members
+                        .iter()
+                        .map(|&i| {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    group.tabs[i].title.clone(),
+                                    style.font.clone(),
+                                    Color32::PLACEHOLDER,
+                                )
+                                .size()
+                                .x
+                                + 40.0
+                        })
+                        .fold(0.0, f32::max);
+                    let row_width = rect.width().max(260.0).max(widest.min(320.0));
+                    ui.set_min_width(row_width);
+                    ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
                     let pointer = ui.input(|i| i.pointer.latest_pos());
                     let press = ui.input(|i| i.pointer.press_origin());
                     let moving =
@@ -1692,7 +1714,7 @@ impl ChatterinoApp {
                         Some((Dragged::Tab(uid), _)) => Some(*uid),
                         _ => None,
                     };
-                    ui.horizontal_wrapped(|ui| {
+                    ui.vertical(|ui| {
                         for &i in group.members {
                             let tab = &group.tabs[i];
                             let colors = if tab.pinned {
@@ -1709,9 +1731,12 @@ impl ChatterinoApp {
                                 style.font.clone(),
                                 rgba(colors.text),
                             );
-                            let width = (galley.size().x + 26.0).clamp(48.0, 180.0);
-                            let (chip, chip_response) =
-                                ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+                            // The ghost is tab sized, not row wide.
+                            let ghost = vec2((galley.size().x + 26.0).clamp(48.0, 180.0), 26.0);
+                            let (chip, chip_response) = ui.allocate_exact_size(
+                                vec2(row_width, 26.0),
+                                Sense::click_and_drag(),
+                            );
                             let painter = ui.painter();
                             let bg = if chip_response.hovered() && !tab.pinned {
                                 colors.backgrounds.hover
@@ -1725,8 +1750,8 @@ impl ChatterinoApp {
                                 colors.line.regular
                             };
                             painter.rect_filled(chip.with_max_y(chip.top() + 2.0), 0.0, rgba(line));
-                            painter.with_clip_rect(chip.shrink2(vec2(6.0, 0.0))).galley(
-                                pos2(chip.left() + 8.0, chip.center().y - galley.size().y / 2.0),
+                            painter.with_clip_rect(chip.shrink2(vec2(8.0, 0.0))).galley(
+                                pos2(chip.left() + 10.0, chip.center().y - galley.size().y / 2.0),
                                 galley,
                                 Color32::PLACEHOLDER,
                             );
@@ -1737,8 +1762,8 @@ impl ChatterinoApp {
                                     theme.rerun_indicator
                                 };
                                 painter.circle_filled(
-                                    pos2(chip.right() - 7.0, chip.top() + 7.0),
-                                    2.0,
+                                    pos2(chip.right() - 11.0, chip.center().y),
+                                    3.0,
                                     rgba(color),
                                 );
                             }
@@ -1747,14 +1772,14 @@ impl ChatterinoApp {
                                 painter.rect_filled(chip, 3.0, window_bg.gamma_multiply(0.65));
                             }
                             if chip_response.drag_started_by(egui::PointerButton::Primary) {
-                                self.notebook.dragging = Some((Dragged::Tab(tab.uid), chip.size()));
+                                self.notebook.dragging = Some((Dragged::Tab(tab.uid), ghost));
                                 self.notebook.from_panel = true;
                             }
                             if chip_response.clicked() {
                                 events.push(Event::TogglePin(tab.uid));
                             }
                             // Where a drag over this chat lands: within its
-                            // own group before or after it, from elsewhere
+                            // own group above or below it, from elsewhere
                             // into the group.
                             if let (Some(from), Some(p)) = (dragged, pointer)
                                 && from != tab.uid
@@ -1767,7 +1792,7 @@ impl ChatterinoApp {
                                 let drop = if same {
                                     tab_groups::Drop::Insert {
                                         target: i,
-                                        after: p.x >= chip.center().x,
+                                        after: p.y >= chip.center().y,
                                     }
                                 } else {
                                     tab_groups::Drop::Merge(i)

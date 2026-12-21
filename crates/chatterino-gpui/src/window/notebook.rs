@@ -528,7 +528,11 @@ impl ChatWindow {
                                 .border_color(accent)
                                 .bg(accent.opacity(0.18)),
                             tab_groups::Drop::Insert { after, .. } => {
-                                let bar = if rect.w >= rect.h {
+                                // Across a row of the group panel; beside
+                                // a tab of a strip along the top or bottom.
+                                let centre = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                                let row = self.on_panel(uid, centre);
+                                let bar = if rect.w >= rect.h && !row {
                                     let x = if after { rect.x + rect.w } else { rect.x };
                                     Rect {
                                         x: x - 1.5,

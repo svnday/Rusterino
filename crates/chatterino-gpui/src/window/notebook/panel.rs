@@ -1,4 +1,5 @@
-//! A tab group's panel: its chats as small tabs under the group's item. A
+//! A tab group's panel: its chats as rows styled like tabs, under the
+//! group's item. A
 //! click pins a chat beside the group (or puts it back); a drag moves it
 //! within the group, or out onto the tab bar like any other tab.
 
@@ -17,10 +18,10 @@ use super::super::ChatWindow;
 use super::{Dragged, NotebookView, TAB_FONT_SIZE, TabDrag, TabInfo, place, text_width};
 use crate::message::theme_color;
 
-/// A chat's small tab: its height, and the space around and between them.
-const CHIP_HEIGHT: f32 = 24.0;
+/// A chat's row: its height, and the space around and between rows.
+const CHIP_HEIGHT: f32 = 26.0;
 const PAD: f32 = 6.0;
-const GAP: f32 = 4.0;
+const GAP: f32 = 3.0;
 /// The row of actions under the chats.
 const ACTIONS_HEIGHT: f32 = 24.0;
 
@@ -43,6 +44,8 @@ struct Chip {
     index: usize,
     info: TabInfo,
     rect: Rect,
+    /// The width of the tab that follows the pointer when it is dragged.
+    ghost_width: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -51,24 +54,16 @@ enum Action {
     ShowInBar,
 }
 
-/// Lays chips of these widths out in rows across `inner` points; returns
-/// each chip's offset from the panel's corner and the panel's height.
-fn flow(widths: &[f32], inner: f32) -> (Vec<(f32, f32)>, f32) {
-    let mut out = Vec::with_capacity(widths.len());
-    let (mut x, mut y) = (0.0, 0.0);
-    for &w in widths {
-        let w = w.min(inner);
-        if x > 0.0 && x + w > inner {
-            x = 0.0;
-            y += CHIP_HEIGHT + GAP;
-        }
-        out.push((PAD + x, PAD + y));
-        x += w + GAP;
-    }
-    let rows_height = if widths.is_empty() {
+/// Stacks `count` rows; returns each row's offset from the panel's
+/// corner and the panel's height.
+fn stack(count: usize) -> (Vec<(f32, f32)>, f32) {
+    let out: Vec<(f32, f32)> = (0..count)
+        .map(|i| (PAD, PAD + i as f32 * (CHIP_HEIGHT + GAP)))
+        .collect();
+    let rows_height = if count == 0 {
         0.0
     } else {
-        y + CHIP_HEIGHT
+        count as f32 * (CHIP_HEIGHT + GAP) - GAP
     };
     (out, PAD + rows_height + GAP + ACTIONS_HEIGHT + PAD)
 }
@@ -130,13 +125,22 @@ impl ChatWindow {
             .filter(|&i| tabs[i].group.as_deref() == Some(name.as_str()))
             .collect();
         let (win_w, win_h) = (view.size.0, view.size.1 + view.top);
-        let width = anchor.w.max(300.0).min((win_w - 8.0).max(120.0));
-        let inner = width - 2.0 * PAD;
-        let widths: Vec<f32> = members
+        let actions_width = text_width("Collapse group", window)
+            + text_width("Show tabs in the tab bar", window)
+            + 32.0
+            + GAP
+            + 2.0 * PAD;
+        let widest = members
             .iter()
-            .map(|&i| (text_width(&tabs[i].title, window) + 26.0).clamp(48.0, 180.0))
-            .collect();
-        let (offsets, height) = flow(&widths, inner);
+            .map(|&i| text_width(&tabs[i].title, window) + 40.0 + 2.0 * PAD)
+            .fold(0.0, f32::max);
+        let width = anchor
+            .w
+            .max(actions_width)
+            .max(widest.min(320.0))
+            .min((win_w - 8.0).max(120.0));
+        let inner = width - 2.0 * PAD;
+        let (offsets, height) = stack(members.len());
         let (x, y) = match view.location {
             TabLocation::Top => (anchor.x, anchor.y + anchor.h + 2.0),
             TabLocation::Bottom => (anchor.x, anchor.y - height - 2.0),
@@ -148,14 +152,14 @@ impl ChatWindow {
         let chips = members
             .iter()
             .zip(&offsets)
-            .zip(&widths)
-            .map(|((&index, &(dx, dy)), &w)| Chip {
+            .map(|(&index, &(dx, dy))| Chip {
                 index,
                 info: tabs[index].clone(),
+                ghost_width: (text_width(&tabs[index].title, window) + 26.0).clamp(48.0, 180.0),
                 rect: Rect {
                     x: x + dx,
                     y: y + dy,
-                    w: w.min(inner),
+                    w: inner,
                     h: CHIP_HEIGHT,
                 },
             })
@@ -268,7 +272,7 @@ impl ChatWindow {
         vec![backdrop.into_any_element(), boxed.into_any_element()]
     }
 
-    /// One chat of the panel, drawn like a small tab: pinned ones like the
+    /// One chat of the panel, a row drawn like a tab: pinned ones like the
     /// selected tab.
     fn chip_element(
         &self,
@@ -304,6 +308,7 @@ impl ChatWindow {
         let window_uid = self.window().uid.0;
         let (uid, index) = (info.uid, chip.index);
         let title = SharedString::from(info.title.clone());
+        let ghost_width = chip.ghost_width;
         let mut el = place(local)
             .id(("group-chip", uid))
             .rounded(px(3.0))
@@ -326,8 +331,8 @@ impl ChatWindow {
                     .inset_0()
                     .flex()
                     .items_center()
-                    .pl(px(8.0))
-                    .pr(px(14.0))
+                    .pl(px(10.0))
+                    .pr(px(18.0))
                     .text_size(px(TAB_FONT_SIZE))
                     .text_color(theme_color(colors.text))
                     .whitespace_nowrap()
@@ -343,9 +348,9 @@ impl ChatWindow {
             el = el.child(
                 div()
                     .absolute()
-                    .top(px(5.0))
-                    .right(px(5.0))
-                    .size(px(4.0))
+                    .top(px((CHIP_HEIGHT - 6.0) / 2.0))
+                    .right(px(8.0))
+                    .size(px(6.0))
                     .rounded_full()
                     .bg(theme_color(color)),
             );
@@ -355,10 +360,12 @@ impl ChatWindow {
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 let at = (event.position.x.as_f32(), event.position.y.as_f32());
+                // The ghost is tab sized, not row wide.
+                let w = (ghost_width).min(rect.w);
                 this.notebook.drag = Some(TabDrag {
                     window: window_uid,
                     dragged: Dragged::Tab(uid),
-                    size: (rect.w, rect.h),
+                    size: (w, rect.h),
                     drop: None,
                     start: at,
                     pointer: at,
@@ -382,7 +389,7 @@ impl ChatWindow {
     }
 
     /// A drag over a chat of the panel: within its own group it goes
-    /// before or after the chat; from elsewhere it joins the group.
+    /// above or below the chat; from elsewhere it joins the group.
     fn chip_dragged_over(
         &mut self,
         window_uid: u64,
@@ -419,7 +426,7 @@ impl ChatWindow {
                 Some(if same {
                     tab_groups::Drop::Insert {
                         target,
-                        after: x >= rect.w / 2.0,
+                        after: y >= rect.h / 2.0,
                     }
                 } else {
                     tab_groups::Drop::Merge(target)
@@ -454,11 +461,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chips_wrap_into_rows() {
-        let (at, height) = flow(&[100.0, 100.0, 100.0], 210.0);
+    fn chats_stack_as_rows() {
+        let (at, height) = stack(3);
         assert_eq!(at[0], (PAD, PAD));
-        assert_eq!(at[1], (PAD + 104.0, PAD));
-        assert_eq!(at[2], (PAD, PAD + CHIP_HEIGHT + GAP));
-        assert!(height > 2.0 * CHIP_HEIGHT);
+        assert_eq!(at[1], (PAD, PAD + CHIP_HEIGHT + GAP));
+        assert_eq!(at[2], (PAD, PAD + 2.0 * (CHIP_HEIGHT + GAP)));
+        assert!(height > 3.0 * CHIP_HEIGHT + ACTIONS_HEIGHT);
     }
 }
