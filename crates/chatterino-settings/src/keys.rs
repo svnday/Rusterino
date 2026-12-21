@@ -81,6 +81,9 @@ settings! {
     /// rate their file asks for (most GIFs run at 20 to 50 fps) instead
     /// of at most 30 redraws a second.
     EMOTES_FULL_FRAME_RATE: bool = "/appearance/emotesFullFrameRate", false;
+    /// Rusterino (GPUI only): space around chat lines: "compact",
+    /// "normal" or "comfortable".
+    GPUI_DENSITY: String = "/appearance/gpuiDensity", "normal".to_owned();
     /// Rusterino (GPUI only): the window's look: "classic" (the chosen
     /// theme, Chatterino's shapes), "ember", "obsidian" or "studio".
     GPUI_LOOK: String = "/appearance/gpuiLook", "classic".to_owned();

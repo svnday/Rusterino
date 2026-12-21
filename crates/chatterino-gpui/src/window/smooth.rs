@@ -71,7 +71,7 @@ impl ChatWindow {
             return;
         }
         // One line and the row's padding.
-        let line = f32::from(self.style.font_size) * 1.3 + 6.0;
+        let line = f32::from(self.style.line_height()) + 2.0 * self.style.density.row_padding();
         let mut started = false;
         for view in self.splits.values_mut() {
             let appended = std::mem::take(&mut view.appended);
