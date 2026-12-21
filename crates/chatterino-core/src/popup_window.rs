@@ -46,6 +46,10 @@ pub fn from_tab(tab: &Tab, ids: &mut Ids) -> Window {
     let mut copy = notebook::duplicate(tab, ids);
     copy.highlights_enabled = tab.highlights_enabled;
     copy.always_show = tab.always_show;
+    // A popped-out tab is alone in its window: it shows its own name,
+    // not the name of the tab group it came from.
+    copy.group = None;
+    copy.pinned = false;
     popup_with(copy)
 }
 
@@ -156,6 +160,23 @@ mod tests {
         assert_eq!(copy.filters, ["f1"]);
         assert_eq!(copy.check_spelling, None);
         assert_eq!(copy.flex_h, 1.0);
+    }
+
+    #[test]
+    fn tab_popup_leaves_its_group() {
+        let mut ids = Ids::default();
+        let mut tree = SplitTree::default();
+        tree.insert(
+            Split::twitch(ids.next_id(), "boxbox"),
+            None,
+            Direction::Right,
+        );
+        let mut tab = Tab::new(tree);
+        tab.group = Some("others".to_owned());
+        tab.pinned = true;
+        let window = from_tab(&tab, &mut ids);
+        assert_eq!(window.tabs[0].group, None);
+        assert!(!window.tabs[0].pinned);
     }
 
     #[test]
