@@ -54,26 +54,10 @@ pub struct NotebookUi {
     pub(super) update_popup: bool,
     /// The "You've just hidden your tabs." message is open.
     hidden_info: bool,
-    /// Each window's tab changes that Ctrl+Z can undo, by window uid.
-    undo: std::collections::HashMap<u64, chatterino_core::tab_undo::TabUndo>,
-    /// The note under the tabs saying what just changed.
-    toast: Option<TabToast>,
     /// Tabs picked with Ctrl+click (by window uid, tab uids), to group,
     /// move or ungroup together.
     multi: Option<(u64, Vec<u64>)>,
 }
-
-/// "Grouped xqc and soda · Undo": shown for a few seconds after a tab
-/// change (or an undo), while Ctrl+Z undoes.
-struct TabToast {
-    window: u64,
-    text: String,
-    can_undo: bool,
-    until: std::time::Instant,
-}
-
-/// How long the toast shows.
-const TOAST_TIME: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// What is being dragged in the strip.
 #[derive(Clone, PartialEq)]
@@ -906,15 +890,6 @@ impl ChatterinoApp {
             self.tab_event(event);
         }
 
-        self.observe_tab_changes();
-        // Ctrl+Z while the toast shows undoes the tab change (taken before
-        // the message input sees it).
-        if self.tab_undo_ready()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
-        {
-            self.undo_tab_change();
-        }
-
         self.perf.part("tabs");
         ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
             self.split_container(ui);
@@ -924,9 +899,7 @@ impl ChatterinoApp {
         {
             self.notebook.multi = None;
         }
-        if !self.multi_bar_ui(ui, page) {
-            self.tab_toast_ui(ui, page);
-        }
+        self.multi_bar_ui(ui, page);
         self.perf.part("chats");
     }
 
@@ -989,9 +962,8 @@ impl ChatterinoApp {
     }
 
     /// "3 chats picked · Group them · Remove from groups · Clear", at the
-    /// bottom of the page while two or more tabs are picked. Returns
-    /// whether it showed.
-    fn multi_bar_ui(&mut self, ui: &egui::Ui, page: Rect) -> bool {
+    /// bottom of the page while two or more tabs are picked.
+    fn multi_bar_ui(&mut self, ui: &egui::Ui, page: Rect) {
         let window = self.window().uid.0;
         let open: Vec<u64> = self.window().tabs.iter().map(|t| t.uid.0).collect();
         if let Some((w, picks)) = &mut self.notebook.multi
@@ -1001,7 +973,7 @@ impl ChatterinoApp {
         }
         let picks = match &self.notebook.multi {
             Some((w, picks)) if *w == window && picks.len() > 1 => picks.clone(),
-            _ => return false,
+            _ => return,
         };
         let grouped = self
             .window()
@@ -1063,107 +1035,6 @@ impl ChatterinoApp {
         }
         if group || ungroup || clear {
             self.notebook.multi = None;
-        }
-        true
-    }
-
-    /// Notes this window's tabs for undo; a change shows the toast.
-    fn observe_tab_changes(&mut self) {
-        let uid = self.window().uid.0;
-        let colors = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-        let mut undo = self.notebook.undo.remove(&uid).unwrap_or_default();
-        let what = undo.observe(&self.window().tabs, &colors);
-        self.notebook.undo.insert(uid, undo);
-        if let Some(what) = what {
-            self.show_tab_toast(uid, what, true);
-        }
-    }
-
-    fn show_tab_toast(&mut self, window: u64, text: String, can_undo: bool) {
-        self.notebook.toast = Some(TabToast {
-            window,
-            text,
-            can_undo,
-            until: std::time::Instant::now() + TOAST_TIME,
-        });
-    }
-
-    fn tab_undo_ready(&self) -> bool {
-        let uid = self.window().uid.0;
-        self.notebook
-            .toast
-            .as_ref()
-            .is_some_and(|t| t.window == uid && t.can_undo && t.until > std::time::Instant::now())
-    }
-
-    /// Undoes the window's last tab change.
-    fn undo_tab_change(&mut self) {
-        let uid = self.window().uid.0;
-        let Some(mut undo) = self.notebook.undo.remove(&uid) else {
-            return;
-        };
-        let undone = undo.undo(&mut self.window_mut().tabs);
-        let more = undo.can_undo();
-        self.notebook.undo.insert(uid, undo);
-        let Some(undone) = undone else {
-            return;
-        };
-        self.session
-            .settings
-            .set(&keys::TAB_GROUP_COLORS, undone.colors);
-        self.session.save_layout();
-        self.show_tab_toast(uid, format!("Undid: {}", undone.what), more);
-    }
-
-    /// The toast, centred at the bottom of the page.
-    fn tab_toast_ui(&mut self, ui: &egui::Ui, page: Rect) {
-        let uid = self.window().uid.0;
-        let Some(toast) = self.notebook.toast.as_ref().filter(|t| t.window == uid) else {
-            return;
-        };
-        let left = toast
-            .until
-            .saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            self.notebook.toast = None;
-            return;
-        }
-        ui.ctx().request_repaint_after(left);
-        let (text, can_undo) = (toast.text.clone(), toast.can_undo);
-        let theme = self.theme.tabs;
-        let accent = rgba(theme.selected.line.regular);
-        let mut undo = false;
-        egui::Area::new(ui.scope_id().with(("tab-toast", uid)))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::CENTER_BOTTOM)
-            .fixed_pos(pos2(page.center().x, page.bottom() - 52.0))
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style())
-                    .fill(rgba(self.theme.window.background))
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&text).color(rgba(theme.regular.text)));
-                            if can_undo {
-                                ui.add_space(6.0);
-                                undo = ui
-                                    .add(
-                                        egui::Label::new(egui::RichText::new("Undo").color(accent))
-                                            .sense(Sense::click()),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked();
-                                ui.label(
-                                    egui::RichText::new("Ctrl+Z")
-                                        .color(rgba(theme.regular.text).gamma_multiply(0.5)),
-                                );
-                            }
-                        });
-                    });
-            });
-        if undo {
-            self.undo_tab_change();
         }
     }
 

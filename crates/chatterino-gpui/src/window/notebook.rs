@@ -15,7 +15,6 @@ use chatterino_core::notebook::{self as nb, LiveStatus, Visibility};
 use chatterino_core::notebook_layout::{self as nl, NotebookLayout, TAB_HEIGHT, TabLocation};
 use chatterino_core::tab_groups::{self, StripItem};
 use chatterino_core::tab_highlight::HighlightState;
-use chatterino_core::tab_undo;
 use chatterino_core::theme::TabColors;
 use chatterino_settings::enums::{
     NotebookTabLocation, NotebookTabVisibility, TabGroupLabel, TabStyle,
@@ -70,26 +69,10 @@ pub(super) struct Notebook {
     panel_closed: Option<(String, std::time::Instant)>,
     /// Where the open panel was drawn, by window.
     panel_rect: Option<(u64, Rect)>,
-    /// Each window's tab changes that Ctrl+Z can undo.
-    undo: HashMap<u64, tab_undo::TabUndo>,
-    /// The note under the tabs saying what just changed.
-    toast: Option<TabToast>,
     /// Tabs picked with Ctrl+click (by window uid, tab uids), to group,
     /// move or ungroup together.
     multi: Option<(u64, Vec<u64>)>,
 }
-
-/// "Grouped xqc and soda · Undo": shown for a few seconds after a tab
-/// change (or an undo), while Ctrl+Z undoes.
-pub(super) struct TabToast {
-    window: u64,
-    text: SharedString,
-    can_undo: bool,
-    until: std::time::Instant,
-}
-
-/// How long the toast shows.
-const TOAST_TIME: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// A tab or group being dragged in its window's strip.
 pub(super) struct TabDrag {
@@ -458,7 +441,6 @@ impl ChatWindow {
         self.notebook
             .bars
             .insert(uid, (strip_rect(&view), view.layout.tabs.clone()));
-        self.observe_tab_changes(cx);
         let theme = &self.theme.tabs;
         let mut root = div()
             .size_full()
@@ -552,8 +534,6 @@ impl ChatWindow {
         }
         if let Some(bar) = self.multi_bar(view.layout.page, cx) {
             root = root.child(bar);
-        } else if let Some(toast) = self.toast_element(view.layout.page, cx) {
-            root = root.child(toast);
         }
         // The dragged tab follows the pointer; where it would land shows
         // as an outline (grouping) or a bar (before or after the tab).
@@ -833,136 +813,6 @@ impl ChatWindow {
                 .flex()
                 .justify_center()
                 .child(row)
-                .into_any_element(),
-        )
-    }
-
-    /// Notes this window's tabs for undo; a change shows the toast.
-    fn observe_tab_changes(&mut self, cx: &mut Context<Self>) {
-        let uid = self.window().uid.0;
-        let colors = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-        let mut undo = self.notebook.undo.remove(&uid).unwrap_or_default();
-        let what = undo.observe(&self.window().tabs, &colors);
-        self.notebook.undo.insert(uid, undo);
-        if let Some(what) = what {
-            self.show_tab_toast(uid, what, true, cx);
-        }
-    }
-
-    fn show_tab_toast(
-        &mut self,
-        window: u64,
-        text: String,
-        can_undo: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let until = std::time::Instant::now() + TOAST_TIME;
-        self.notebook.toast = Some(TabToast {
-            window,
-            text: text.into(),
-            can_undo,
-            until,
-        });
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOAST_TIME).await;
-            this.update(cx, |this, cx| {
-                if this
-                    .notebook
-                    .toast
-                    .as_ref()
-                    .is_some_and(|t| t.until == until)
-                {
-                    this.notebook.toast = None;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Whether Ctrl+Z undoes a tab change now: while the toast shows.
-    pub(super) fn tab_undo_ready(&self) -> bool {
-        let uid = self.window().uid.0;
-        self.notebook
-            .toast
-            .as_ref()
-            .is_some_and(|t| t.window == uid && t.can_undo && t.until > std::time::Instant::now())
-    }
-
-    /// Undoes the window's last tab change.
-    pub(super) fn undo_tab_change(&mut self, cx: &mut Context<Self>) {
-        let uid = self.window().uid.0;
-        if !self.notebook.undo.contains_key(&uid) {
-            return;
-        }
-        let mut tabs = std::mem::take(&mut self.window_mut().tabs);
-        let undo = self.notebook.undo.get_mut(&uid).expect("checked above");
-        let undone = undo.undo(&mut tabs);
-        let more = undo.can_undo();
-        self.window_mut().tabs = tabs;
-        let Some(undone) = undone else {
-            return;
-        };
-        self.session
-            .settings
-            .set(&keys::TAB_GROUP_COLORS, undone.colors);
-        self.session.save_layout();
-        self.show_tab_toast(uid, format!("Undid: {}", undone.what), more, cx);
-    }
-
-    /// The toast, centred at the bottom of the page.
-    fn toast_element(&self, page: Rect, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let uid = self.window().uid.0;
-        let toast = self
-            .notebook
-            .toast
-            .as_ref()
-            .filter(|t| t.window == uid && t.until > std::time::Instant::now())?;
-        let theme = &self.theme.tabs;
-        let accent = theme_color(theme.selected.line.regular);
-        let text = theme_color(theme.regular.text);
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .px(px(12.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme_color(theme.divider_line))
-            .bg(theme_color(self.theme.window.background))
-            .shadow_lg()
-            .text_size(px(TAB_FONT_SIZE))
-            .text_color(text)
-            .whitespace_nowrap()
-            .child(toast.text.clone());
-        if toast.can_undo {
-            row = row
-                .child(
-                    div()
-                        .id("tab-undo")
-                        .px(px(6.0))
-                        .rounded(px(3.0))
-                        .text_color(accent)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(accent.opacity(0.15)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| this.undo_tab_change(cx)))
-                        .child("Undo"),
-                )
-                .child(div().opacity(0.5).child("Ctrl+Z"));
-        }
-        Some(
-            div()
-                .absolute()
-                .left(px(page.x))
-                .top(px(page.y + page.h - 82.0))
-                .w(px(page.w))
-                .flex()
-                .justify_center()
-                .child(row.occlude())
                 .into_any_element(),
         )
     }
