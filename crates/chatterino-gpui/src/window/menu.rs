@@ -301,9 +301,21 @@ impl ChatWindow {
             }) => action.clone(),
             _ => None,
         };
+        // A click on a reorderable list's row (a pin toggle) keeps the
+        // list open, with its rows made again.
+        let keep = path.1.is_none()
+            && menu.reorder.is_some()
+            && matches!(entry, Some(MenuEntry::Submenu { .. }));
         if let Some(action) = action {
             // On the window the menu was opened in.
             self.with_window(menu.window, |this| action(this, cx));
+        }
+        if keep {
+            let mut menu = menu;
+            if let Some(build) = menu.reorder.as_ref().map(|r| r.entries.clone()) {
+                self.with_window(menu.window, |this| menu.entries = build(this));
+            }
+            self.context_menu = Some(menu);
         }
         cx.notify();
     }

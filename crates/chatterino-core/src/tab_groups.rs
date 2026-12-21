@@ -165,6 +165,23 @@ pub fn strip_items(groups: &[Option<&str>], shown: &[bool]) -> Vec<StripItem> {
     items
 }
 
+/// A group that has pinned members: after its item come those members as
+/// tabs of their own, still in the group (`pinned` says by tab index).
+pub fn pin_items(items: Vec<StripItem>, pinned: impl Fn(usize) -> bool) -> Vec<StripItem> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let tabs: Vec<usize> = match &item {
+            StripItem::Group { members, .. } => {
+                members.iter().copied().filter(|&i| pinned(i)).collect()
+            }
+            _ => Vec::new(),
+        };
+        out.push(item);
+        out.extend(tabs.into_iter().map(StripItem::Tab));
+    }
+    out
+}
+
 /// The group names in use, in tab order.
 pub fn group_names(tabs: &[Tab]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -361,6 +378,24 @@ mod tests {
         assert_eq!(group_color(&s, "B"), PALETTE[4].1);
         assert_eq!(with_group_color(&s, "B", None), "");
         assert_eq!(group_color("not json", "A"), auto_group_color("A"));
+    }
+
+    #[test]
+    fn pinned_members_follow_their_group_item() {
+        let items = strip_items(&[Some("g"), None, Some("g"), Some("g")], &[true; 4]);
+        let out = pin_items(items, |i| i == 2 || i == 3);
+        assert_eq!(
+            out,
+            [
+                StripItem::Group {
+                    name: "g".into(),
+                    members: vec![0, 2, 3]
+                },
+                StripItem::Tab(2),
+                StripItem::Tab(3),
+                StripItem::Tab(1),
+            ]
+        );
     }
 
     #[test]

@@ -113,19 +113,24 @@ impl ChatWindow {
             if tab.live.live {
                 title.push_str(" ●");
             }
+            let pinned = self
+                .notebook
+                .pinned
+                .get(&self.window().uid.0)
+                .is_some_and(|p| p.contains(&uid));
             entries.push(
                 MenuEntry::submenu(title, self.tab_menu(i, true))
-                    .checked(tab.selected)
+                    .checked(pinned)
                     .draggable(uid)
-                    .on_click(move |this, cx| {
-                        if let Some(index) = this.tab_uid_index(uid) {
-                            this.select_tab(index, cx);
-                        }
-                    }),
+                    .on_click(move |this, cx| this.toggle_pin(uid, cx)),
             );
         }
         let name = name.to_owned();
         entries.push(MenuEntry::Separator);
+        let unpin = name.clone();
+        entries.push(MenuEntry::item("Collapse group", move |this, cx| {
+            this.unpin_group(&unpin, cx);
+        }));
         entries.push(MenuEntry::item(
             "Show tabs in the tab bar",
             move |this, cx| {
@@ -355,6 +360,36 @@ impl ChatWindow {
             ungroup,
             close,
         ]
+    }
+
+    /// A click on a tab in a group's list: pin it beside the group (and
+    /// show it), or put it back into the group's item.
+    fn toggle_pin(&mut self, uid: u64, cx: &mut Context<Self>) {
+        let window = self.window().uid.0;
+        let pinned = self.notebook.pinned.entry(window).or_default();
+        if !pinned.remove(&uid) {
+            pinned.insert(uid);
+            if let Some(index) = self.tab_uid_index(uid) {
+                self.select_tab(index, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Collapse group": every pinned tab of it goes back into its item.
+    fn unpin_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        let window = self.window().uid.0;
+        let members: Vec<u64> = self
+            .window()
+            .tabs
+            .iter()
+            .filter(|t| t.group.as_deref() == Some(name))
+            .map(|t| t.uid.0)
+            .collect();
+        if let Some(pinned) = self.notebook.pinned.get_mut(&window) {
+            pinned.retain(|t| !members.contains(t));
+        }
+        cx.notify();
     }
 
     fn set_group_color(&mut self, name: &str, color: Option<&str>, cx: &mut Context<Self>) {
