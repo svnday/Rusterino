@@ -16,7 +16,9 @@ use chatterino_core::notebook_layout::{self as nl, NotebookLayout, TAB_HEIGHT, T
 use chatterino_core::tab_groups::{self, StripItem};
 use chatterino_core::tab_highlight::HighlightState;
 use chatterino_core::theme::TabColors;
-use chatterino_settings::enums::{NotebookTabLocation, NotebookTabVisibility, TabStyle};
+use chatterino_settings::enums::{
+    NotebookTabLocation, NotebookTabVisibility, TabGroupLabel, TabStyle,
+};
 use chatterino_settings::keys;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
@@ -64,6 +66,9 @@ pub(super) struct TabDrag {
     /// (`Notebook::tabAt`), so a small tab over a big one doesn't swap
     /// back and forth.
     size: (f32, f32),
+    /// With Shift held, the tab under the pointer: letting go groups the
+    /// dragged tab with it instead of moving it.
+    group_onto: Option<usize>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -298,6 +303,7 @@ impl ChatWindow {
         let visibility = self.filter_visibility();
         let uid = self.window().uid.0;
         let tabs = self.tab_infos();
+        let label = self.session.settings.get(&keys::TAB_GROUP_LABEL);
         let shown: Vec<bool> = tabs
             .iter()
             .map(|t| nb::is_tab_shown(visibility, t.selected, t.always_show, t.live.live))
@@ -317,7 +323,7 @@ impl ChatWindow {
             .map(|item| {
                 let info = match &item {
                     StripItem::Tab(i) => tabs[*i].clone(),
-                    StripItem::Group { name, members } => group_info(name, members, &tabs),
+                    StripItem::Group { name, members } => group_info(name, members, &tabs, label),
                     StripItem::GroupHeader { name, .. } => header_info(name),
                 };
                 (item, info)
@@ -530,6 +536,13 @@ impl ChatWindow {
         } else {
             line_color
         };
+        // Each group has its own color: its item and its tabs carry it.
+        let line_color = match &info.group {
+            Some(name) if !(shape == TabShape::Pill && info.selected) => {
+                tab_groups::group_color(name)
+            }
+            _ => line_color,
+        };
         // A group holding the selected tab still shows its other tabs'
         // unread state in its text.
         let text_color = theme_color(match info.highlight {
@@ -657,6 +670,7 @@ impl ChatWindow {
                     window: window_uid,
                     dragged: dragged.clone(),
                     size,
+                    group_onto: None,
                 });
                 cx.notify();
             }),
@@ -784,6 +798,25 @@ impl ChatWindow {
         if x < 0.0 || y < 0.0 || x >= drag.size.0.min(rect.w) || y >= drag.size.1.min(rect.h) {
             return;
         }
+        // Shift: pick a tab to group with instead of reordering.
+        if event.modifiers.shift
+            && let Dragged::Tab(dragged_uid) = &drag.dragged
+        {
+            let tabs = &self.window().tabs;
+            let from = tabs.iter().position(|t| t.uid.0 == *dragged_uid);
+            let onto = from.is_some_and(|f| f != target).then_some(target);
+            if let Some(drag) = &mut self.notebook.drag {
+                drag.group_onto = onto;
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(drag) = &mut self.notebook.drag {
+            drag.group_onto = None;
+        }
+        let Some(drag) = &self.notebook.drag else {
+            return;
+        };
         let tabs = &self.window().tabs;
         let core_drag = match &drag.dragged {
             Dragged::Tab(uid) => {
@@ -814,7 +847,18 @@ impl ChatWindow {
 
     /// The left button came up: a tab drag ends.
     pub(super) fn tab_drag_released(&mut self) -> bool {
-        self.notebook.drag.take().is_some()
+        let Some(drag) = self.notebook.drag.take() else {
+            return false;
+        };
+        if let (Dragged::Tab(uid), Some(onto)) = (&drag.dragged, drag.group_onto) {
+            let tabs = &mut self.window_mut().tabs;
+            if let Some(from) = tabs.iter().position(|t| t.uid.0 == *uid)
+                && tab_groups::group_onto(tabs, from, onto).is_some()
+            {
+                self.session.save_layout();
+            }
+        }
+        true
     }
 
     /// Whether a tab is being dragged.
@@ -946,12 +990,15 @@ pub(super) fn split_channels(split: &Split) -> Vec<String> {
 
 /// The strip item of a tab group: its name (and the selected tab's title
 /// when it holds the selected tab), and live when one of its tabs is.
-fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
+fn group_info(name: &str, members: &[usize], tabs: &[TabInfo], label: TabGroupLabel) -> TabInfo {
     let selected = members.iter().find(|&&i| tabs[i].selected);
-    let title = match selected {
-        Some(&i) => format!("{name}: {} ▾", tabs[i].title),
-        None => format!("{name} ({}) ▾", members.len()),
-    };
+    let live = members.iter().filter(|&&i| tabs[i].live.live).count();
+    let title = label.format(
+        name,
+        selected.map(|&i| tabs[i].title.as_str()),
+        members.len(),
+        live,
+    );
     TabInfo {
         uid: group_uid_of(name),
         title,
@@ -963,10 +1010,8 @@ fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
             .map(|&i| tabs[i].highlight)
             .max()
             .unwrap_or_default(),
-        live: LiveStatus {
-            live: members.iter().any(|&i| tabs[i].live.live),
-            rerun: members.iter().any(|&i| tabs[i].live.rerun),
-        },
+        // No live dot on a group: a big one almost always has a streamer live.
+        live: LiveStatus::default(),
         always_show: false,
         group: Some(name.to_owned()),
         is_group: true,

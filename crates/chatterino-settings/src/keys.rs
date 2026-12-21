@@ -183,6 +183,8 @@ settings! {
     /// C++ `showTabLive`.
     SHOW_TAB_LIVE: bool = "/appearance/showTabLiveButton", true;
     /// C++ `tabStyle`.
+    /// What a tab group's tab shows next to its name.
+    TAB_GROUP_LABEL: TabGroupLabel = "/appearance/tabGroupLabel", TabGroupLabel::Live;
     TAB_STYLE: TabStyle = "/appearance/tabStyle", TabStyle::Normal;
     /// C++ `hidePreferencesButton`.
     HIDE_PREFERENCES_BUTTON: bool = "/appearance/hidePreferencesButton", false;
