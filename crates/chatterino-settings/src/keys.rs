@@ -84,6 +84,9 @@ settings! {
     /// Rusterino (GPUI only): space around chat lines: "compact",
     /// "normal" or "comfortable".
     GPUI_DENSITY: String = "/appearance/gpuiDensity", "normal".to_owned();
+    /// Rusterino (GPUI only): emoji in chat are drawn with the system's
+    /// color emoji font (Segoe UI Emoji on Windows) instead of images.
+    GPUI_SYSTEM_EMOJI: bool = "/appearance/gpuiSystemEmoji", false;
     /// Rusterino (GPUI only): the window's look: "classic" (the chosen
     /// theme, Chatterino's shapes), "ember", "obsidian" or "studio".
     GPUI_LOOK: String = "/appearance/gpuiLook", "classic".to_owned();
