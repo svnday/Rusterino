@@ -34,6 +34,9 @@ pub(super) struct Selection {
     head: Place,
     /// The button is still held.
     dragging: bool,
+    /// A double or triple click picked a word or a message: dragging
+    /// leaves it as it is.
+    multi: bool,
     /// Its ends as places in the split's list, found once per frame.
     span: Option<Span>,
 }
@@ -80,6 +83,56 @@ impl Span {
 impl Selection {
     fn is_empty(&self) -> bool {
         self.anchor == self.head
+    }
+
+    /// Whether the click that ends this selection is not a click on
+    /// what it hits: a drag selected, so it does nothing else. With
+    /// "double click to open links" a double click selects a word and
+    /// still opens a link.
+    fn blocks_click(&self) -> bool {
+        !self.is_empty()
+            && !(self.multi && chatterino_session::link_info::options().double_click_only)
+    }
+}
+
+/// What a double click (a word: the item under `point`) or a triple
+/// click (the message there) selects: the places before and after it.
+fn click_places(
+    layouts: &Layouts,
+    split: SplitId,
+    point: Point<Pixels>,
+    clicks: usize,
+) -> Option<(Place, Place)> {
+    match clicks {
+        0 | 1 => None,
+        2 => layouts
+            .borrow()
+            .iter()
+            .filter(|((id, _), _)| *id == split)
+            .find_map(|((_, seq), items)| {
+                let item = items.iter().position(|b| b.contains(&point))?;
+                Some((
+                    Place { seq: *seq, item },
+                    Place {
+                        seq: *seq,
+                        item: item + 1,
+                    },
+                ))
+            }),
+        _ => {
+            let row = place_in_layouts(layouts, split, point)?;
+            let len = layouts.borrow().get(&(split, row.seq))?.len();
+            Some((
+                Place {
+                    seq: row.seq,
+                    item: 0,
+                },
+                Place {
+                    seq: row.seq,
+                    item: len,
+                },
+            ))
+        }
     }
 }
 
@@ -153,6 +206,8 @@ fn place_in_layouts(layouts: &Layouts, split: SplitId, point: Point<Pixels>) -> 
 pub(super) struct LocalSelection {
     ends: Option<(Place, Place)>,
     dragging: bool,
+    /// Picked by a double or triple click: a drag leaves it as it is.
+    multi: bool,
     /// Where the rows report their items.
     pub(super) layouts: Layouts,
 }
@@ -170,8 +225,18 @@ impl LocalSelection {
         self.ends.is_none_or(|(a, b)| a == b)
     }
 
-    pub(super) fn press(&mut self, point: Point<Pixels>) {
-        self.ends = place_in_layouts(&self.layouts, 0, point).map(|p| (p, p));
+    /// Whether the click that ends this selection does nothing else.
+    pub(super) fn blocks_click(&self) -> bool {
+        !self.is_empty()
+            && !(self.multi && chatterino_session::link_info::options().double_click_only)
+    }
+
+    /// The button went down over the rows, for the `clicks`th time in a
+    /// row.
+    pub(super) fn press(&mut self, point: Point<Pixels>, clicks: usize) {
+        let picked = click_places(&self.layouts, 0, point, clicks);
+        self.multi = picked.is_some();
+        self.ends = picked.or_else(|| place_in_layouts(&self.layouts, 0, point).map(|p| (p, p)));
         self.dragging = true;
     }
 
@@ -185,7 +250,7 @@ impl LocalSelection {
             return false;
         };
         match &mut self.ends {
-            Some((_, head)) if self.dragging && *head != place => {
+            Some((_, head)) if self.dragging && !self.multi && *head != place => {
                 *head = place;
                 true
             }
@@ -294,18 +359,21 @@ impl ChatWindow {
         &mut self,
         split: SplitId,
         point: Point<Pixels>,
+        clicks: usize,
         cx: &mut Context<Self>,
     ) {
         let channel = self.split_channel(split).map(|c| c.name.clone());
-        self.selection = self
-            .place_in(split, point)
+        let picked = click_places(&self.layouts, split, point, clicks);
+        let ends = picked.or_else(|| self.place_in(split, point).map(|p| (p, p)));
+        self.selection = ends
             .zip(channel)
-            .map(|(place, channel)| Selection {
+            .map(|((anchor, head), channel)| Selection {
                 split,
                 channel,
-                anchor: place,
-                head: place,
+                anchor,
+                head,
                 dragging: true,
+                multi: picked.is_some(),
                 span: None,
             });
         cx.notify();
@@ -330,6 +398,7 @@ impl ChatWindow {
         if let Some(selection) = &mut self.selection
             && selection.split == split
             && selection.dragging
+            && !selection.multi
             && let Some(place) = place
             && selection.head != place
         {
@@ -374,7 +443,7 @@ impl ChatWindow {
     /// Whether chat text is selected: a click that ends a drag over a
     /// link or a name selects it and does nothing else.
     pub(super) fn has_selection(&self) -> bool {
-        self.selection.as_ref().is_some_and(|s| !s.is_empty())
+        self.selection.as_ref().is_some_and(Selection::blocks_click)
     }
 
     /// The selected text: the items of a message joined by spaces, one
@@ -522,7 +591,7 @@ mod tests {
             vec![item(0.0, 0.0, 40.0, 20.0), item(45.0, 0.0, 40.0, 20.0)],
         );
         assert!(selection.is_empty());
-        selection.press(point(px(1.0), px(5.0)));
+        selection.press(point(px(1.0), px(5.0)), 1);
         assert!(selection.is_empty());
         assert!(selection.drag(point(px(200.0), px(5.0)), true));
         assert!(!selection.is_empty());
@@ -530,8 +599,57 @@ mod tests {
         selection.drag(point(px(200.0), px(5.0)), false);
         assert!(!selection.is_empty());
         // A plain click clears.
-        selection.press(point(px(1.0), px(5.0)));
+        selection.press(point(px(1.0), px(5.0)), 1);
         selection.release();
         assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn double_click_picks_a_word_and_triple_click_the_message() {
+        let layouts = Layouts::default();
+        layouts.borrow_mut().insert(
+            (0, 7),
+            vec![
+                item(0.0, 0.0, 40.0, 20.0),
+                item(45.0, 0.0, 40.0, 20.0),
+                item(90.0, 0.0, 40.0, 20.0),
+            ],
+        );
+        layouts
+            .borrow_mut()
+            .insert((0, 9), vec![item(0.0, 25.0, 40.0, 20.0)]);
+        let at = |x: f32, y: f32, clicks| click_places(&layouts, 0, point(px(x), px(y)), clicks);
+        assert_eq!(at(50.0, 10.0, 1), None);
+        let (from, to) = at(50.0, 10.0, 2).unwrap();
+        assert_eq!(
+            (from, to),
+            (Place { seq: 7, item: 1 }, Place { seq: 7, item: 2 })
+        );
+        // Between two words: nothing under the pointer.
+        assert_eq!(at(42.0, 10.0, 2), None);
+        let (from, to) = at(50.0, 10.0, 3).unwrap();
+        assert_eq!(
+            (from, to),
+            (Place { seq: 7, item: 0 }, Place { seq: 7, item: 3 })
+        );
+        let (from, to) = at(5.0, 30.0, 3).unwrap();
+        assert_eq!(
+            (from, to),
+            (Place { seq: 9, item: 0 }, Place { seq: 9, item: 1 })
+        );
+    }
+
+    #[test]
+    fn a_double_click_selection_stays_while_dragging() {
+        let mut selection = LocalSelection::default();
+        selection.layouts.borrow_mut().insert(
+            (0, 7),
+            vec![item(0.0, 0.0, 40.0, 20.0), item(45.0, 0.0, 40.0, 20.0)],
+        );
+        selection.press(point(px(50.0), px(5.0)), 2);
+        assert!(!selection.is_empty());
+        // A jittering pointer doesn't shrink the word.
+        assert!(!selection.drag(point(px(46.0), px(5.0)), true));
+        assert!(!selection.is_empty());
     }
 }

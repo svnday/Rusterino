@@ -10,6 +10,12 @@ in the next stable release.
 
 ## Unreleased
 
+- **Select, copy and right-click in every GPUI chat list**: search
+  results, a user card's messages and the reply thread now select text
+  by dragging, copy with Ctrl+C, open the message menu with Ctrl or Alt +
+  right click, and send mentions, replies and jumps to the split. In all
+  chat lists, double click selects a word and triple click a message.
+
 ## 0.2.1
 
 - **Smooth at 120 and 144 Hz** (GPUI): the new-message slide and the input

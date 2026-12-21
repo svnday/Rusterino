@@ -7,8 +7,7 @@ use std::rc::Rc;
 use chatterino_core::layout::SplitId;
 use chatterino_core::{Channel, Message, threads};
 use gpui::{
-    ClipboardItem, Context, Focusable, MouseButton, Pixels, Point, SharedString, Window, div,
-    prelude::*, px,
+    ClipboardItem, Context, MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px,
 };
 
 use chatterino_core::commands::Command;
@@ -23,6 +22,8 @@ use crate::message::{ChatAction, OnAction, theme_color};
 /// The open right-click menu.
 pub(super) struct Menu {
     split: SplitId,
+    /// The dialog whose window it is in; the main window's when `None`.
+    pub(super) dialog: Option<u64>,
     at: Point<Pixels>,
     /// Label, what it does, and whether it can be picked.
     items: Vec<(SharedString, Item, bool)>,
@@ -280,7 +281,7 @@ impl ChatWindow {
                         let text = add_mention(input.text(), &user);
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
-                    window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                    self.focus_split_input(split, window, cx);
                     self.update_popup(split, cx);
                 }
             }
@@ -290,7 +291,7 @@ impl ChatWindow {
                         let text = format!("{}/w {user} ", input.text());
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
-                    window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                    self.focus_split_input(split, window, cx);
                     self.update_popup(split, cx);
                 }
             }
@@ -310,6 +311,7 @@ impl ChatWindow {
                 if !items.is_empty() {
                     self.menu = Some(Menu {
                         split,
+                        dialog: None,
                         at: window.mouse_position(),
                         items,
                     });
@@ -330,6 +332,58 @@ impl ChatWindow {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> Vec<(SharedString, Item, bool)> {
+        let selection = self.selected_text(cx);
+        let msg = self.split_message(split, seq);
+        self.message_items(split, seq, link, shift, msg, selection, false)
+    }
+
+    /// Opens the right-click menu of message `seq` of dialog `id`, in
+    /// the dialog's own window.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_dialog_menu(
+        &mut self,
+        id: u64,
+        split: SplitId,
+        seq: u64,
+        link: Option<String>,
+        images: &[ImageMenu],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let msg = self
+            .dialogs
+            .open
+            .get(&id)
+            .and_then(|o| o.dialog.messages())
+            .and_then(|m| m.shown.iter().find(|m| m.seq == seq).cloned());
+        let selection = self.dialog_selected_text(id, cx);
+        let shift = window.modifiers().shift;
+        let mut items = image_items(images);
+        items.extend(self.message_items(split, seq, link, shift, msg, selection, true));
+        if !items.is_empty() {
+            self.menu = Some(Menu {
+                split,
+                dialog: Some(id),
+                at: window.mouse_position(),
+                items,
+            });
+            cx.notify();
+        }
+    }
+
+    /// The entries for `msg` (message `seq`), with the text selected
+    /// around it; `in_dialog` leaves out what only a split's feed has.
+    #[allow(clippy::too_many_arguments)]
+    fn message_items(
+        &mut self,
+        split: SplitId,
+        seq: u64,
+        link: Option<String>,
+        shift: bool,
+        msg: Option<std::sync::Arc<Message>>,
+        selection: Option<String>,
+        in_dialog: bool,
+    ) -> Vec<(SharedString, Item, bool)> {
         let mut items = Vec::new();
         // addLinkContextMenuItems
         if let Some(link) = &link {
@@ -345,11 +399,9 @@ impl ChatWindow {
         }
         // addMessageContextMenuItems: "Copy selection", shown only with
         // a selection.
-        let selection = self.selected_text(cx);
         if let Some(text) = &selection {
             items.push(("Copy selection".into(), Item::Copy(text.clone()), true));
         }
-        let msg = self.split_message(split, seq);
         let channel_name = self.split_channel_name(split).unwrap_or_default();
         if let Some(msg) = &msg {
             let time = self
@@ -406,7 +458,12 @@ impl ChatWindow {
                 };
                 items.push(("Go to message".into(), item, true));
             }
-            if let Some(channel) = self.session.state.channel(&channel_name) {
+            if let Some(channel) = self
+                .session
+                .state
+                .channel(&channel_name)
+                .filter(|_| !in_dialog)
+            {
                 for (label, hide) in chatterino_session::activity::menu_entries(channel, seq, msg) {
                     items.push((label.into(), Item::HideActivity(hide), true));
                 }
@@ -533,6 +590,7 @@ impl ChatWindow {
         };
         self.menu = Some(Menu {
             split,
+            dialog: None,
             at: window.mouse_position(),
             items: vec![(label.into(), Item::Favourite(name.to_owned()), true)],
         });
@@ -542,10 +600,11 @@ impl ChatWindow {
     /// The open menu over everything else; a click anywhere closes it.
     pub(super) fn menu_overlay(
         &self,
+        dialog: Option<u64>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let menu = self.menu.as_ref()?;
+        let menu = self.menu.as_ref().filter(|m| m.dialog == dialog)?;
         let split = Some(menu.split);
         let splits = &self.theme.splits;
         let hover = theme_color(splits.input.background);

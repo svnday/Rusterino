@@ -28,9 +28,10 @@ use gpui::{
 
 use super::ChatWindow;
 use super::dialogs::Dialog;
+use super::selection::LocalSelection;
 use crate::images::Lookup;
 use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
-use crate::message::{Assets, message_row, theme_color};
+use crate::message::theme_color;
 
 const AVATAR_SIZE: f32 = 100.0;
 const CARD_SIZE: (f32, f32) = (420.0, 600.0);
@@ -57,6 +58,8 @@ pub(super) struct CardDialog {
     /// The logs view's line count as last drawn: it scrolls to the
     /// bottom when that changes.
     logs_lines: usize,
+    /// Text selected in the messages.
+    selection: LocalSelection,
 }
 
 struct NotesEditor {
@@ -68,6 +71,20 @@ struct NotesEditor {
 impl CardDialog {
     pub(super) fn title(&self) -> String {
         self.info.title.clone()
+    }
+
+    pub(super) fn messages(&self) -> super::dialog_messages::Messages<'_> {
+        super::dialog_messages::Messages {
+            selection: &self.selection,
+            shown: &self.shown,
+            split: Some(self.info.split),
+            channel: Some(&self.info.channel),
+            hide_reply_context: false,
+        }
+    }
+
+    pub(super) fn selection_mut(&mut self) -> &mut LocalSelection {
+        &mut self.selection
     }
 
     /// Escape closes the notes editor, the block confirmation or the
@@ -142,6 +159,7 @@ impl ChatWindow {
             logs_periods_menu: false,
             logs_scroll: UniformListScrollHandle::new(),
             logs_lines: 0,
+            selection: LocalSelection::default(),
         };
         let size = self.dialogs.card_size.unwrap_or(CARD_SIZE);
         self.open_dialog(id, Dialog::UserCard(Box::new(card)), size, cx);
@@ -267,29 +285,6 @@ impl ChatWindow {
             self.card_action(action, cx);
         }
         cx.notify();
-    }
-
-    /// The card's message at `index`.
-    fn card_message(&mut self, id: u64, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Dialog::UserCard(card)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
-            return div().into_any_element();
-        };
-        let Some(message) = card.shown.get(index).cloned() else {
-            return div().into_any_element();
-        };
-        let channel = card.info.channel.clone();
-        let on_action = Self::dialog_on_action(Some(card.info.split), cx);
-        let mut assets = Assets {
-            on_action: &on_action,
-            // Dialogs have no text selection.
-            on_layout: None,
-            selection: None,
-            can_reply: false,
-            images: &mut self.images,
-            badges: &self.session.emotes.badges,
-            channel: &channel,
-        };
-        message_row(message.seq, &message, &self.style, &mut assets)
     }
 
     pub(super) fn render_user_card(
@@ -758,7 +753,7 @@ impl ChatWindow {
         // logs.
         let logs_shown = logs_view && info.logs.shown;
         let messages = if logs_shown {
-            div()
+            div().into_any_element()
         } else if card.shown.is_empty() {
             div()
                 .flex_1()
@@ -767,24 +762,31 @@ impl ChatWindow {
                 .pt(px(8.0))
                 .text_color(dim)
                 .child("No recent messages")
+                .into_any_element()
         } else {
             let this = cx.weak_entity();
-            div()
-                .flex_1()
-                .min_h(px(120.0))
-                .overflow_hidden()
-                .bg(theme_color(self.theme.messages.backgrounds.regular))
-                .font_family(self.style.font.clone())
-                .text_size(self.style.font_size)
-                .child(
-                    list(card.list.clone(), move |index, _, cx| {
-                        this.upgrade().map_or_else(
-                            || div().into_any_element(),
-                            |this| this.update(cx, |this, cx| this.card_message(id, index, cx)),
-                        )
-                    })
-                    .size_full(),
-                )
+            self.selectable_messages(
+                id,
+                div()
+                    .id(("card-messages", id))
+                    .flex_1()
+                    .min_h(px(120.0))
+                    .overflow_hidden(),
+                cx,
+            )
+            .bg(theme_color(self.theme.messages.backgrounds.regular))
+            .font_family(self.style.font.clone())
+            .text_size(self.style.font_size)
+            .child(
+                list(card.list.clone(), move |index, _, cx| {
+                    this.upgrade().map_or_else(
+                        || div().into_any_element(),
+                        |this| this.update(cx, |this, cx| this.dialog_row(id, index, cx)),
+                    )
+                })
+                .size_full(),
+            )
+            .into_any_element()
         };
 
         let overlay = self.card_overlay(id, card, &shown_avatar, tip_bg, border, cx);

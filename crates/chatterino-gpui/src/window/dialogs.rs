@@ -24,11 +24,7 @@ use super::followed::FollowedDialog;
 use super::reply_thread::ThreadDialog;
 use super::search::SearchDialog;
 use super::user_card::CardDialog;
-use std::rc::Rc;
-
-use chatterino_session::commands::CommandHost;
-
-use crate::message::{ChatAction, OnAction, theme_color};
+use crate::message::theme_color;
 
 /// What a dialog window shows.
 pub(super) enum Dialog {
@@ -53,7 +49,7 @@ impl Dialog {
 
 /// An open dialog: its window once it is open, and its state.
 pub(super) struct OpenDialog {
-    window: Option<AnyWindowHandle>,
+    pub(super) window: Option<AnyWindowHandle>,
     /// The title its window was last given.
     title: String,
     /// Opened as a borderless rounded window (`ROUNDED_POPUPS`).
@@ -170,10 +166,27 @@ impl Render for DialogRoot {
             .ok()
             .flatten()
             .unwrap_or_else(|| div().into_any_element());
+        let id = self.id;
+        let menu = self
+            .main
+            .update(cx, |main, cx| main.menu_overlay(Some(id), window, cx))
+            .ok()
+            .flatten();
         div()
             .size_full()
+            .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // Ctrl+C with no box focused: the selected messages.
+                if event.keystroke.key == "c"
+                    && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                {
+                    let id = this.id;
+                    let _ = this
+                        .main
+                        .update(cx, |main, cx| main.copy_dialog_selection(id, cx));
+                    return;
+                }
                 if event.keystroke.key != "escape" {
                     return;
                 }
@@ -187,35 +200,11 @@ impl Render for DialogRoot {
                 }
             }))
             .child(content)
+            .children(menu)
     }
 }
 
 impl ChatWindow {
-    /// Where clicks in a dialog's messages go: links open, names open a
-    /// user card and reply lines their thread, for `split` (else the
-    /// selected split). The rest needs the split's own window.
-    pub(super) fn dialog_on_action(split: Option<SplitId>, cx: &mut Context<Self>) -> OnAction {
-        let this = cx.weak_entity();
-        Rc::new(move |action, window, cx| {
-            if !matches!(
-                action,
-                ChatAction::OpenLink(_)
-                    | ChatAction::UserCard { .. }
-                    | ChatAction::ViewThread { .. }
-            ) {
-                return;
-            }
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| {
-                    let split = split.or_else(|| CommandHost::main_selected_split(this));
-                    if let Some(split) = split {
-                        this.chat_action(split, action, window, cx);
-                    }
-                });
-            }
-        })
-    }
-
     /// Opens the dialogs commands asked for.
     pub(super) fn open_requested_dialogs(&mut self, cx: &mut Context<Self>) {
         for request in std::mem::take(&mut self.dialogs.requested) {
@@ -373,6 +362,12 @@ impl ChatWindow {
     /// Escape in a dialog: `true` closes it, unless something inside it
     /// takes the key first.
     fn dialog_escape(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        // A message's menu closes first.
+        if self.menu.as_ref().is_some_and(|m| m.dialog == Some(id)) {
+            self.menu = None;
+            cx.notify();
+            return false;
+        }
         match self.dialogs.get_mut(id) {
             Some(Dialog::UserCard(card)) => {
                 let close = card.escape();

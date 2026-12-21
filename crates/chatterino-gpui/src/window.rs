@@ -8,6 +8,7 @@ mod chat_list;
 mod chatter_list;
 mod collapse;
 mod confirm;
+mod dialog_messages;
 mod dialogs;
 mod emote_picker;
 mod followed;
@@ -925,7 +926,7 @@ impl ChatWindow {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     this.chat_pressed(id, cx);
-                    this.selection_start(id, event.position, cx);
+                    this.selection_start(id, event.position, event.click_count, cx);
                 }),
             )
             .on_mouse_move(
@@ -1253,7 +1254,7 @@ impl ChatWindow {
             )
             .children(
                 self.drawing_selected()
-                    .then(|| self.menu_overlay(window, cx))
+                    .then(|| self.menu_overlay(None, window, cx))
                     .flatten(),
             )
             // The account popup and login open from the main window.
