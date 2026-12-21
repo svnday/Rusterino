@@ -26,6 +26,11 @@ pub type Redraw = Rc<dyn Fn(&mut App, &[u64])>;
 /// No more redraws than this for animations.
 const MIN_REDRAW: Duration = Duration::from_millis(30);
 
+/// With "full frame rate" on: just enough to skip a second redraw within
+/// one frame of a 120 Hz monitor. Frames are never shorter than 20 ms
+/// (`frame_delay`), so every frame of an animation gets drawn.
+const MIN_REDRAW_FULL: Duration = Duration::from_millis(7);
+
 /// A frame that changes this soon counts as changed: the window shows
 /// what is drawn a little later.
 const AHEAD: Duration = Duration::from_millis(4);
@@ -39,6 +44,8 @@ struct State {
     enabled: bool,
     /// `animationsWhenFocused`.
     when_focused: bool,
+    /// `emotesFullFrameRate`: no 30 fps cap.
+    full_rate: bool,
     /// The shared clock.
     epoch: Instant,
     /// When the first animation each view drew shows its next frame.
@@ -63,6 +70,7 @@ pub fn init(redraw: Redraw) {
             redraw,
             enabled: true,
             when_focused: false,
+            full_rate: false,
             epoch: Instant::now(),
             changes: HashMap::new(),
             last_redraw: Instant::now(),
@@ -72,12 +80,14 @@ pub fn init(redraw: Redraw) {
     });
 }
 
-/// The settings: `animateEmotes` and `animationsWhenFocused`.
-pub fn set_playing(enabled: bool, when_focused: bool) {
+/// The settings: `animateEmotes`, `animationsWhenFocused` and
+/// `emotesFullFrameRate`.
+pub fn set_playing(enabled: bool, when_focused: bool, full_rate: bool) {
     STATE.with_borrow_mut(|state| {
         if let Some(state) = state {
             state.enabled = enabled;
             state.when_focused = when_focused;
+            state.full_rate = full_rate;
         }
     });
 }
@@ -100,7 +110,12 @@ fn on_frame(state: &mut State, now: Instant) -> OnFrame {
         .filter(|(_, at)| **at <= now + AHEAD)
         .map(|(view, _)| *view)
         .collect();
-    if !due.is_empty() && now >= state.last_redraw + MIN_REDRAW {
+    let min_redraw = if state.full_rate {
+        MIN_REDRAW_FULL
+    } else {
+        MIN_REDRAW
+    };
+    if !due.is_empty() && now >= state.last_redraw + min_redraw {
         // Drawing them again says when their next frames are.
         for view in &due {
             state.changes.remove(view);
@@ -262,6 +277,7 @@ mod tests {
             redraw: Rc::new(|_, _| {}),
             enabled: true,
             when_focused: false,
+            full_rate: false,
             epoch: t0,
             changes: HashMap::from([(1, t0 + ms(10))]),
             last_redraw: t0,
@@ -276,6 +292,27 @@ mod tests {
         // Nothing drawn since: stops after a while.
         let stops = (0..IDLE_FRAMES).map(|i| on_frame(&mut state, t0 + ms(40 + u64::from(i))));
         assert_eq!(stops.last(), Some(OnFrame::Stop));
+    }
+
+    #[test]
+    fn full_frame_rate_redraws_every_due_frame() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut state = State {
+            redraw: Rc::new(|_, _| {}),
+            enabled: true,
+            when_focused: false,
+            full_rate: true,
+            epoch: t0,
+            changes: HashMap::from([(1, t0 + ms(20))]),
+            last_redraw: t0,
+            watching: None,
+            idle: 0,
+        };
+        // A 20 ms frame is drawn on the first window frame after it is due
+        // (a 60 Hz frame at 17 ms counts: it shows a little later), not
+        // held back to 30 ms.
+        assert_eq!(on_frame(&mut state, t0 + ms(17)), OnFrame::Redraw(vec![1]));
     }
 
     #[test]

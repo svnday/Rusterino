@@ -614,6 +614,7 @@ impl ChatWindow {
         crate::animation::set_playing(
             s.get(&keys::ANIMATE_EMOTES),
             s.get(&keys::ANIMATIONS_WHEN_FOCUSED),
+            s.get(&keys::EMOTES_FULL_FRAME_RATE),
         );
         self.style.hide_timestamps_when_live = s.get(&keys::HIDE_MESSAGE_TIMESTAMPS_WHEN_LIVE);
         self.style.timestamp_format = s.get(&keys::TIMESTAMP_FORMAT).into();
