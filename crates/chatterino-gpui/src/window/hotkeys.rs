@@ -9,7 +9,7 @@ use chatterino_session::split_menu::{change_multichannel_context, split_channel_
 use chatterino_session::streamer_mode;
 use chatterino_settings::hotkeys::{Hotkey, Hotkeys};
 use chatterino_settings::keys;
-use gpui::{Context, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, point, px};
+use gpui::{Context, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, px};
 
 use super::ChatWindow;
 use super::manage::PromptKind;
@@ -363,15 +363,11 @@ impl ChatWindow {
             // `ChannelView::scrollUpdateRequested`: a page minus a line.
             "scrollPage" => {
                 if let Some(view) = self.splits.get(&id) {
-                    let list = &view.list;
-                    let page = list.viewport_bounds().size.height - px(20.0);
+                    let page = f32::from(view.list.viewport_bounds().size.height) - 20.0;
                     let page = if arg == Some("up") { -page } else { page };
-                    // As the scrollbar would: this leaves the bottom, or
-                    // follows new messages again once there.
-                    let max = list.max_offset_for_scrollbar().y;
-                    let top = (-list.scroll_px_offset_for_scrollbar().y).min(max);
-                    let top = (top + page).clamp(px(0.0), max);
-                    list.set_offset_from_scrollbar(point(px(0.0), -top));
+                    // Glides with smooth scrolling on (wheel.rs).
+                    self.glide_split(id, page);
+                    cx.notify();
                 }
             }
             "scrollToBottom" => {

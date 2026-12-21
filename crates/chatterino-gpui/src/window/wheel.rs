@@ -6,6 +6,8 @@
 //! list is still moving; at rest nothing is scheduled.
 //!
 //! With smooth scrolling off or "Reduce motion" on, the wheel jumps.
+//!
+//! The Page Up / Page Down hotkeys (`scrollPage`) glide the same way.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -204,6 +206,37 @@ impl ChatWindow {
     }
 }
 
+impl ChatWindow {
+    /// Moves `split`'s chat by `delta` pixels (down when positive): it
+    /// glides like the wheel when smooth scrolling is on, else jumps.
+    /// Reaching the bottom follows new messages again, as the scrollbar
+    /// does.
+    pub(super) fn glide_split(&self, split: SplitId, delta: f32) {
+        let Some(view) = self.splits.get(&split) else {
+            return;
+        };
+        let list = &view.list;
+        let max = f32::from(list.max_offset_for_scrollbar().y);
+        let settings = &self.session.settings;
+        let smooth = settings.get(&keys::SMOOTH_WHEEL) && !super::polish::reduce_motion(settings);
+        let mut s = view.wheel.state.borrow_mut();
+        if !smooth {
+            let from = if s.target.is_some() { s.pos } else { top(list) };
+            s.target = None;
+            set_top(list, (from + delta).clamp(0.0, max));
+            return;
+        }
+        if s.target.is_none() {
+            s.pos = top(list);
+            s.last = None;
+            s.frames_in_run = 0;
+        }
+        // Presses in a row add up, like wheel notches.
+        let base = s.target.unwrap_or(s.pos);
+        s.target = Some((base + delta).clamp(0.0, max));
+    }
+}
+
 fn wheel(
     list: ListState,
     state: Rc<RefCell<WheelState>>,
@@ -215,6 +248,18 @@ fn wheel(
     canvas(
         |_, _, _| (),
         move |_, _, window, _| {
+            // A glide a hotkey asked for (`glide_split`) starts here,
+            // where a window is at hand.
+            let start = {
+                let mut s = state.borrow_mut();
+                let start = s.target.is_some() && !s.running;
+                s.running |= start;
+                start
+            };
+            if start {
+                let (list, state) = (list.clone(), state.clone());
+                window.on_next_frame(move |window, cx| step(state, list, view, window, cx));
+            }
             let (list, state) = (list.clone(), state.clone());
             window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture
