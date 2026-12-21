@@ -114,7 +114,26 @@ impl SettingsWindow {
                     field.update(cx, |f, cx| f.set_text_and_cursor("", 0, cx));
                 }
                 self.refresh_look_list(cx);
-                format!("Imported \"{name}\". It's now your theme and in the Theme dropdown.")
+                let mut notice =
+                    format!("Imported \"{name}\". It's now your theme and in the Theme dropdown.");
+                // The code carries the font's name, not the font itself.
+                let font = self
+                    .settings(cx)
+                    .and_then(|s| model::saved_looks(s).remove(&name).and_then(|l| l.font));
+                if let Some(font) = font.filter(|f| !f.trim().is_empty()) {
+                    let installed = cx
+                        .text_system()
+                        .all_font_names()
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(&font));
+                    if !installed {
+                        notice.push_str(&format!(
+                            " This theme uses the font \"{font}\", which isn't installed, \
+                             so chat uses a fallback font. Everything else applied."
+                        ));
+                    }
+                }
+                notice
             }
             Err(error) => error.to_owned(),
         });
