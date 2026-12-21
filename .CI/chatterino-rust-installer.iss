@@ -46,6 +46,8 @@ UsePreviousTasks=no
 UninstallDisplayIcon={app}\{#MyAppExeName}
 SetupIconFile=..\resources\icon.ico
 RestartIfNeededByRun=no
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

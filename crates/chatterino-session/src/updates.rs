@@ -541,9 +541,18 @@ const UPDATE_SCRIPT: &str = r#"param(
 try {
     $p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
     if ($p -and -not $p.WaitForExit(60000)) { $p.Kill(); $p.WaitForExit(10000) | Out-Null }
-    Start-Sleep -Milliseconds 500
+    # Other copies of the exe (the browser extension's native host, a second
+    # window process) lock the files and make the installer roll back.
+    $leaf = [System.IO.Path]::GetFileNameWithoutExtension($Exe)
+    for ($i = 0; $i -lt 3; $i++) {
+        Get-Process -Name $leaf -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -ne $PID } |
+            ForEach-Object { try { $_.Kill(); $_.WaitForExit(5000) | Out-Null } catch {} }
+        Start-Sleep -Milliseconds 500
+    }
     if ($Kind -eq 'installer') {
-        Start-Process -FilePath $File -ArgumentList '/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NOCANCEL', '/NORESTART' -Wait -ErrorAction Stop
+        $proc = Start-Process -FilePath $File -ArgumentList '/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NOCANCEL', '/NORESTART', '/CLOSEAPPLICATIONS', "/LOG=$($Log).setup.txt" -Wait -PassThru -ErrorAction Stop
+        if ($proc.ExitCode -ne 0) { throw "installer exited with code $($proc.ExitCode), see $($Log).setup.txt" }
     }
     else {
         # Unpack by hand: Expand-Archive chokes on the backslash entry
