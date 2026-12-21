@@ -1524,10 +1524,14 @@ impl ChatterinoApp {
 
     /// `WindowManager::sendAlert`.
     fn send_alert(&self) {
+        // "Long alerts": flash until the window has the focus.
+        let kind = if self.session.settings.get(&keys::LONG_ALERTS) {
+            egui::UserAttentionType::Critical
+        } else {
+            egui::UserAttentionType::Informational
+        };
         self.ctx
-            .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                egui::UserAttentionType::Informational,
-            ));
+            .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(kind));
     }
 
     /// `Split::showSearch`: `Some(split)` searches that split, `None` every

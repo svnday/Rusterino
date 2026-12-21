@@ -1740,7 +1740,7 @@ impl Helix {
         first_or_not_found(response.json::<Data<Prediction>>()?.data)
     }
 
-    /// `Helix::sendChatMessage`, here only for `/pin <text>`.
+    /// `Helix::sendChatMessage`: `/pin <text>` and the "Helix" chat send protocol.
     /// <https://dev.twitch.tv/docs/api/reference#send-chat-message>
     ///
     /// Errors: `UserMissingScope`, `Forbidden`, `MessageTooLarge`,
@@ -1751,6 +1751,7 @@ impl Helix {
         sender_id: &str,
         message: &str,
         pin: bool,
+        reply_parent_message_id: Option<&str>,
     ) -> Result<SentMessage, Error> {
         let mut body = serde_json::json!({
             "broadcaster_id": broadcaster_id,
@@ -1759,6 +1760,9 @@ impl Helix {
         });
         if pin {
             body["pin"] = serde_json::Value::Bool(true);
+        }
+        if let Some(parent) = reply_parent_message_id {
+            body["reply_parent_message_id"] = parent.into();
         }
         let response = self
             .send(self.request(Method::POST, "chat/messages", &[]).json(&body))
