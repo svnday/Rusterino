@@ -10,11 +10,38 @@ in the next stable release.
 
 ## Unreleased
 
+## 0.2.2
+
+- **Tab groups, redesigned** (both renderers):
+  - Make a group by dragging a tab onto another and holding it there for a
+    moment (or Shift-drag to group right away). Dragged tabs now follow the
+    pointer freely; drop on the middle of a tab to group, on its edge to
+    reorder.
+  - Click a group's name to open its panel: its chats as tab-styled rows,
+    with unread colors and live dots. Drag rows to reorder them, or drag one
+    out onto another tab.
+  - Pick a chat in the panel to **pin** it as its own tab next to the group.
+    Pinned tabs are remembered across restarts; the group's arrow (shown
+    only when something is pinned) collapses them.
+  - Each group gets its own color, which you can change from its right-click
+    menu. A new General setting, "Tab group label", shows the total, the
+    live count or both.
+  - "Remove from Group" in the tab menu, or drag a tab out. A group left with
+    one chat goes back to a plain tab.
+- **Updates no longer roll back**: an update could undo itself when a file
+  was in use (for example by the browser extension helper). The updater now
+  closes every Rusterino process before installing.
+- **Nicer 7TV paint glows**: strong name-paint glows now blur around each
+  letter and fade out softly, instead of showing as a dark box behind the
+  name.
 - **Select, copy and right-click in every GPUI chat list**: search
   results, a user card's messages and the reply thread now select text
   by dragging, copy with Ctrl+C, open the message menu with Ctrl or Alt +
   right click, and send mentions, replies and jumps to the split. In all
   chat lists, double click selects a word and triple click a message.
+- **GPUI fonts and themes**: a new Semi Light font weight, the font dialog
+  now also updates the saved theme you are using, and importing a theme
+  tells you when its font isn't installed.
 
 ## 0.2.1
 
