@@ -32,22 +32,67 @@ pub struct Stop {
 /// From this blur (the Gaussian's sigma, in pixels) on, a shadow is a
 /// [`SoftShadow`].
 const SOFT_SHADOW_MIN_SIGMA: f32 = 1.5;
-/// How much of its color a blurred name leaves behind its middle: the
-/// share of the name's box the ink covers.
+/// How much of its color a blurred letter leaves behind its middle: the
+/// share of the letter's box its ink covers.
 const SOFT_SHADOW_ALPHA: f32 = 0.45;
-/// Where the ink of a name lies in the height of its box, as fractions
-/// of it (ascenders to descenders).
-pub const INK_BAND: [f32; 2] = [0.16, 0.86];
+/// A letter's ink, in ems: how far it reaches above the baseline and
+/// below it (`None` for a blank). A guess from the letter's shape (GPUI
+/// can't measure glyphs), close enough under a wide blur.
+pub fn ink_extent(c: char) -> Option<(f32, f32)> {
+    const ASCENDER: f32 = 0.74;
+    const CAP: f32 = 0.71;
+    const X_HEIGHT: f32 = 0.53;
+    const DESCENDER: f32 = 0.22;
+    if c.is_whitespace() {
+        return None;
+    }
+    Some(match c {
+        'b' | 'd' | 'f' | 'h' | 'k' | 'l' | 't' | 'i' => (ASCENDER, 0.0),
+        'j' => (ASCENDER, DESCENDER),
+        'g' | 'p' | 'q' | 'y' => (X_HEIGHT, DESCENDER),
+        c if c.is_ascii_lowercase() => (X_HEIGHT, 0.0),
+        '_' => (-0.06, 0.14),
+        '-' | '~' => (0.36, -0.24),
+        '.' | ',' => (0.14, 0.1),
+        _ => (CAP, 0.0),
+    })
+}
 
-/// A blurred rectangle standing for a wide-blurred name (see
-/// [`DropShadow::soft`]): over the name's box, from [`INK_BAND`] of its
-/// height, shifted by `offset`.
+/// The rectangles a wide-blurred shadow ([`SoftShadow`]) blurs: one over
+/// each letter's ink, so the glow follows the name like a real blur, not
+/// a slab under all of it. `letters` gives each letter with where it
+/// starts and ends; `baseline` and the result are in the same units as
+/// them, `em` is the font size. Each rectangle is `[left, top, right,
+/// bottom]`.
+pub fn soft_shadow_rects(
+    letters: impl IntoIterator<Item = (char, f32, f32)>,
+    baseline: f32,
+    em: f32,
+) -> Vec<[f32; 4]> {
+    // Side bearings: letters' ink doesn't fill their advance.
+    let inset = 0.05 * em;
+    letters
+        .into_iter()
+        .filter_map(|(c, from, to)| {
+            let (up, down) = ink_extent(c)?;
+            let (left, right) = if to - from > 3.0 * inset {
+                (from + inset, to - inset)
+            } else {
+                (from, to)
+            };
+            (right > left).then_some([left, baseline - up * em, right, baseline + down * em])
+        })
+        .collect()
+}
+
+/// A wide-blurred name (see [`DropShadow::soft`]): the rectangles of
+/// [`soft_shadow_rects`] blurred, shifted by `offset`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoftShadow {
     pub offset: [f32; 2],
     /// The blur's sigma in pixels.
     pub sigma: f32,
-    /// Share of the shadow color's alpha, at the middle of the band.
+    /// Share of the shadow color's alpha, at the middle of a letter.
     pub alpha: f32,
 }
 
@@ -68,7 +113,7 @@ impl DropShadow {
 
     /// A shadow whose blur is so wide that the letters melt into one soft
     /// band (what Qt's blur makes of `radius` 9, the "Emiru" glow): drawn
-    /// as a blurred rectangle over the name's ink (`SoftShadow`), which is
+    /// as blurred rectangles over the letters' ink (`SoftShadow`), which is
     /// smooth, where copies of the text show ghost letters beside the
     /// name. `None` for a narrow blur, which [`Self::blur_copies`] does.
     pub fn soft(&self, large: bool) -> Option<SoftShadow> {
@@ -455,6 +500,21 @@ impl Paints {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn soft_shadow_rects_follow_the_letters() {
+        let rects = soft_shadow_rects(
+            [('a', 0.0, 10.0), (' ', 10.0, 14.0), ('y', 14.0, 22.0)],
+            20.0,
+            20.0,
+        );
+        assert_eq!(rects.len(), 2);
+        let [l, t, r, b] = rects[0];
+        assert!(l > 0.0 && r < 10.0);
+        assert!(t > 20.0 - 0.6 * 20.0 && b == 20.0);
+        // A descender reaches below the baseline.
+        assert!(rects[1][3] > 20.0);
+    }
     use super::*;
     use serde_json::json;
 

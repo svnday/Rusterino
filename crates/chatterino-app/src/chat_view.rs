@@ -4623,29 +4623,49 @@ mod paint {
             // and before the colon.
             let clip = Rect::from_min_size(at, vec2(w, h)).intersect(painter.clip_rect());
             let shadows = painter.with_clip_rect(clip);
+            // Soft shadows blur a rectangle over each letter (not the colon).
+            let em = galley
+                .job
+                .sections
+                .first()
+                .map_or(h, |s| s.format.font_id.size);
+            let soft_rects: Vec<[f32; 4]> = galley
+                .rows
+                .iter()
+                .flat_map(|placed| {
+                    let origin = at + placed.pos.to_vec2();
+                    let baseline = origin.y + placed.row.glyphs.first().map_or(0.0, |g| g.pos.y);
+                    let letters = placed
+                        .row
+                        .glyphs
+                        .iter()
+                        .filter(|g| placed.pos.x + g.pos.x < colon_x)
+                        .map(|g| {
+                            let x = origin.x + g.pos.x;
+                            (g.chr, x, x + g.advance_width)
+                        });
+                    chatterino_providers::paints::soft_shadow_rects(letters, baseline, em)
+                })
+                .collect();
             // Each shadow is drawn under the text and the shadows before it.
             for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
                 let [r, g, b, a] = shadow.color;
-                // A wide blur melts the letters into a soft band: one
-                // blurred rectangle, not ghost copies of the name. It
-                // fades out past the name's box: clipped to it, the band
-                // filled the box with a hard-edged rectangle.
+                // A wide blur melts the letters into a soft glow: a
+                // blurred rectangle over each letter, not ghost copies of
+                // the name. It fades out past the name's box (clipped to
+                // it, the glow showed as a hard-edged rectangle).
                 if let Some(band) = shadow.soft(options.large_paint_shadows) {
-                    let [top, bottom] = chatterino_providers::paints::INK_BAND;
-                    let rect = Rect::from_min_max(
-                        pos2(at.x, at.y + h * top),
-                        pos2(at.x + w, at.y + h * bottom),
-                    )
-                    .translate(vec2(band.offset[0], band.offset[1]));
                     let alpha = (f32::from(a) * band.alpha).round() as u8;
-                    painter.add(
-                        RectShape::filled(
-                            rect,
-                            h * 0.3,
-                            Color32::from_rgba_unmultiplied(r, g, b, alpha),
-                        )
-                        .with_blur_width(band.sigma * 4.0),
-                    );
+                    let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
+                    for [left, top, right, bottom] in &soft_rects {
+                        let rect = Rect::from_min_max(pos2(*left, *top), pos2(*right, *bottom))
+                            .translate(vec2(band.offset[0], band.offset[1]));
+                        let rounding = rect.width().min(rect.height()) * 0.25;
+                        painter.add(
+                            RectShape::filled(rect, rounding, color)
+                                .with_blur_width(band.sigma * 4.0),
+                        );
+                    }
                     continue;
                 }
                 for ([dx, dy], share) in shadow.blur_copies(options.large_paint_shadows) {
