@@ -32,9 +32,6 @@ pub struct NotebookUi {
     /// With Shift held, the tab (uid, target index) a drag would group
     /// with when let go.
     group_onto: Option<(u64, usize)>,
-    /// The tabs (uids) of groups pinned open next to their group's item,
-    /// until the app restarts.
-    pinned: std::collections::HashSet<u64>,
     /// Stops a drag from bouncing when a move rewraps the tab rows.
     drag_guard: tab_groups::DragGuard<u64>,
     /// The tab groups shown open in the strip, until the app restarts.
@@ -146,6 +143,8 @@ struct TabInfo {
     live: LiveStatus,
     highlights_enabled: bool,
     always_show: bool,
+    /// Pinned beside its group's item.
+    pinned: bool,
     group: Option<String>,
     /// Set for a tab group's item in the strip.
     is_group: bool,
@@ -310,6 +309,7 @@ impl ChatterinoApp {
                     live,
                     highlights_enabled: tab.highlights_enabled,
                     always_show: tab.always_show,
+                    pinned: tab.pinned,
                     group: tab.group.clone(),
                     is_group: false,
                 }
@@ -373,17 +373,14 @@ impl ChatterinoApp {
         let strip = tab_groups::expand_groups(tab_groups::strip_items(&groups, &visible), |n| {
             expanded.contains(n)
         });
-        let all: std::collections::HashSet<u64> = tabs.iter().map(|t| t.uid).collect();
-        self.notebook.pinned.retain(|t| all.contains(t));
-        let pinned = &self.notebook.pinned;
-        let strip = tab_groups::pin_items(strip, |i| pinned.contains(&tabs[i].uid));
+        let strip = tab_groups::pin_items(strip, |i| tabs[i].pinned);
         let items: Vec<(StripItem, TabInfo)> = strip
             .into_iter()
             .map(|item| {
                 let info = match &item {
                     StripItem::Tab(i) => tabs[*i].clone(),
                     StripItem::Group { name, members } => {
-                        let pins = members.iter().any(|&i| pinned.contains(&tabs[i].uid));
+                        let pins = members.iter().any(|&i| tabs[i].pinned);
                         group_info(name, members, &tabs, label, pins)
                     }
                     StripItem::GroupHeader { name, .. } => header_info(name),
@@ -587,7 +584,7 @@ impl ChatterinoApp {
             }
             if response.middle_clicked() {
                 // A pinned tab goes back into its group; others close.
-                if self.notebook.pinned.contains(&tab.uid) {
+                if tab.pinned {
                     events.push(Event::TogglePin(tab.uid));
                 } else {
                     events.push(Event::Close(tab.uid));
@@ -877,22 +874,20 @@ impl ChatterinoApp {
                 self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
             }
             Event::TogglePin(uid) => {
-                if !self.notebook.pinned.remove(&uid) {
-                    self.notebook.pinned.insert(uid);
-                    if let Some(index) = self.tab_index_of(uid) {
+                if let Some(index) = self.tab_index_of(uid) {
+                    let tab = &mut self.window_mut().tabs[index];
+                    tab.pinned = !tab.pinned;
+                    if tab.pinned {
                         self.select_tab(index);
                     }
                 }
             }
             Event::Unpin(name) => {
-                let members: Vec<u64> = self
-                    .window()
-                    .tabs
-                    .iter()
-                    .filter(|t| t.group.as_deref() == Some(name.as_str()))
-                    .map(|t| t.uid.0)
-                    .collect();
-                self.notebook.pinned.retain(|t| !members.contains(t));
+                for tab in &mut self.window_mut().tabs {
+                    if tab.group.as_deref() == Some(name.as_str()) {
+                        tab.pinned = false;
+                    }
+                }
             }
             Event::Ungroup(name) => {
                 tab_groups::ungroup(&mut self.window_mut().tabs, &name);
@@ -1462,6 +1457,7 @@ fn group_info(
         live: LiveStatus::default(),
         highlights_enabled: true,
         always_show: false,
+        pinned: false,
         group: Some(name.to_owned()),
         is_group: true,
     }
@@ -1477,6 +1473,7 @@ fn header_info(name: &str) -> TabInfo {
         live: LiveStatus::default(),
         highlights_enabled: true,
         always_show: false,
+        pinned: false,
         group: Some(name.to_owned()),
         is_group: true,
     }
@@ -1527,7 +1524,6 @@ impl ChatterinoApp {
             self.drag_over(ui, rect, first, group.menu, events);
         }
         let theme = &self.theme.tabs;
-        let pinned = self.notebook.pinned.clone();
         // Its own id: the context menu below closes popups with the default
         // id when the item is clicked.
         let drag_id = response.id.with("group-drag");
@@ -1551,7 +1547,7 @@ impl ChatterinoApp {
                         _ => {}
                     }
                     let row = ui.horizontal(|ui| {
-                        let response = ui.selectable_label(pinned.contains(&tab.uid), text);
+                        let response = ui.selectable_label(tab.pinned, text);
                         if style.show_live && (tab.live.live || tab.live.rerun) {
                             let color = if tab.live.live {
                                 theme.live_indicator

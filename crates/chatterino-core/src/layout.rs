@@ -620,6 +620,9 @@ pub struct Tab {
     /// The tab group it is in (a Rust addition, saved as `group`; the
     /// C++ ignores the key).
     pub group: Option<String>,
+    /// Shown as a tab of its own beside its group's item (a Rust
+    /// addition, saved as `pinned`).
+    pub pinned: bool,
     pub splits: SplitTree,
 }
 
@@ -632,6 +635,7 @@ impl Tab {
             highlights_enabled: true,
             always_show: false,
             group: None,
+            pinned: false,
             splits,
         }
     }
@@ -832,6 +836,7 @@ fn parse_tab(value: &Value, ids: &mut Ids) -> Tab {
             .map(str::trim)
             .filter(|g| !g.is_empty())
             .map(str::to_owned),
+        pinned: get("pinned").and_then(Value::as_bool).unwrap_or(false),
         splits: SplitTree { root },
     }
 }
@@ -943,6 +948,9 @@ fn encode_tab(tab: &Tab) -> Value {
     obj.insert("alwaysShow".into(), json!(tab.always_show));
     if let Some(group) = &tab.group {
         obj.insert("group".into(), json!(group));
+        if tab.pinned {
+            obj.insert("pinned".into(), json!(true));
+        }
     }
     // buildDescriptor of an empty tab is a container with no items.
     let root = match &tab.splits.root {
@@ -1015,6 +1023,22 @@ mod tests {
                 c.items.iter().map(channels).collect::<Vec<_>>().join(" ")
             ),
         }
+    }
+
+    #[test]
+    fn pinned_tabs_of_a_group_are_saved_and_loaded() {
+        let mut ids = Ids::default();
+        let mut tab = Tab::new(tree(&mut ids, &["a"]));
+        tab.group = Some("g".into());
+        tab.pinned = true;
+        let mut plain = Tab::new(tree(&mut ids, &["b"]));
+        plain.pinned = true; // not in a group: not saved
+        let mut layout = WindowLayout::default();
+        layout.windows = vec![Window::main(vec![tab, plain])];
+        let back = WindowLayout::parse(&layout.to_json(), &mut ids).unwrap();
+        let tabs = &back.windows[0].tabs;
+        assert!(tabs[0].pinned);
+        assert!(!tabs[1].pinned);
     }
 
     #[test]

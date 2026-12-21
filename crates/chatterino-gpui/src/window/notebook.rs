@@ -48,9 +48,6 @@ pub(super) struct Notebook {
     /// The tab groups shown open in each window's strip (by window uid),
     /// until the app restarts.
     expanded: HashMap<u64, HashSet<String>>,
-    /// The tabs of groups pinned open next to their group's item (by
-    /// window uid, then tab uid), until the app restarts.
-    pinned: HashMap<u64, HashSet<u64>>,
     /// Where each window's page (its splits) starts, by window uid.
     pages: HashMap<u64, Point<Pixels>>,
     /// The tab or group being dragged to a new place.
@@ -92,6 +89,8 @@ struct TabInfo {
     highlight: HighlightState,
     live: LiveStatus,
     always_show: bool,
+    /// Pinned beside its group's item.
+    pinned: bool,
     group: Option<String>,
     /// Set for a tab group's item in the strip.
     is_group: bool,
@@ -162,6 +161,7 @@ impl ChatWindow {
                     highlight: self.tab_highlights.state(tab.uid.0),
                     live,
                     always_show: tab.always_show,
+                    pinned: tab.pinned,
                     group: tab.group.clone(),
                     is_group: false,
                 }
@@ -318,21 +318,17 @@ impl ChatWindow {
         // Groups that closed or emptied are no longer open.
         expanded.retain(|n| names.contains(n));
         let expanded = expanded.clone();
-        let all: HashSet<u64> = tabs.iter().map(|t| t.uid).collect();
-        let pinned = self.notebook.pinned.entry(uid).or_default();
-        pinned.retain(|t| all.contains(t));
-        let pinned = pinned.clone();
         let strip = tab_groups::expand_groups(tab_groups::strip_items(&groups, &shown), |n| {
             expanded.contains(n)
         });
-        let strip = tab_groups::pin_items(strip, |i| pinned.contains(&tabs[i].uid));
+        let strip = tab_groups::pin_items(strip, |i| tabs[i].pinned);
         let items: Vec<(StripItem, TabInfo)> = strip
             .into_iter()
             .map(|item| {
                 let info = match &item {
                     StripItem::Tab(i) => tabs[*i].clone(),
                     StripItem::Group { name, members } => {
-                        let pins = members.iter().any(|&i| pinned.contains(&tabs[i].uid));
+                        let pins = members.iter().any(|&i| tabs[i].pinned);
                         group_info(name, members, &tabs, label, pins)
                     }
                     StripItem::GroupHeader { name, .. } => header_info(name),
@@ -693,9 +689,14 @@ impl ChatWindow {
                     return;
                 }
                 // A pinned tab goes back into its group; others close.
-                let window = this.window().uid.0;
-                let pinned = this.notebook.pinned.entry(window).or_default();
-                if pinned.remove(&uid) {
+                let unpinned = this
+                    .window_mut()
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.uid.0 == uid)
+                    .is_some_and(|t| std::mem::take(&mut t.pinned));
+                if unpinned {
+                    this.session.save_layout();
                     cx.notify();
                 } else {
                     this.ask_close_tab(uid, cx);
@@ -1037,6 +1038,7 @@ fn group_info(
         // No live dot on a group: a big one almost always has a streamer live.
         live: LiveStatus::default(),
         always_show: false,
+        pinned: false,
         group: Some(name.to_owned()),
         is_group: true,
     }
@@ -1051,6 +1053,7 @@ fn header_info(name: &str) -> TabInfo {
         highlight: HighlightState::None,
         live: LiveStatus::default(),
         always_show: false,
+        pinned: false,
         group: Some(name.to_owned()),
         is_group: true,
     }
