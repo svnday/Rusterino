@@ -72,7 +72,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            xvfb xdotool xclip imagemagick mesa-vulkan-drivers
+            xvfb xdotool xclip xinput imagemagick mesa-vulkan-drivers
       - run: cargo build -p chatterino-app -p chatterino-twitch --bins --examples
       - run: scripts/gpui-e2e.sh
         env:

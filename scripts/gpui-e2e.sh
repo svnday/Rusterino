@@ -110,6 +110,16 @@ done
 grep -q "PubSub: LISTEN" "$HOME/fake.log" || die "the app never connected to the fake Twitch"
 sleep 20
 
+# Is the pointer where we put it, and do clicks arrive? (For a failed run.)
+if command -v xinput >/dev/null 2>&1; then
+  timeout 6 xinput test-xi2 --root >"$HOME/xi.log" 2>&1 &
+  sleep 1
+  xdotool mousemove $((mx + mw / 2)) $((my + mh - 60)); sleep 0.3
+  xdotool click 1; sleep 0.5
+  echo "pointer: $(xdotool getmouselocation | tr '\n' ' ')"
+  echo "xi2 events seen: $(grep -c 'RawButtonPress\|ButtonPress' "$HOME/xi.log")"
+fi
+
 # The main chat: a triple click picks the last message; Ctrl+C (the input
 # has the keys) copies it, time stamp first.
 for _ in 1 2 3 4 5 6; do
