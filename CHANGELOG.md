@@ -10,6 +10,42 @@ in the next stable release.
 
 ## Unreleased
 
+## 0.3.0
+
+- **Pick several tabs at once** (both renderers): Ctrl+click tabs (or chats
+  in a group's panel) to pick them. Drag one to move them all, or right-click
+  to move them to a group, remove them from their groups, or view them side
+  by side. A bar at the bottom offers the same actions; Escape clears the
+  picks.
+- **View chats side by side** (both renderers): "View Together" on a group
+  (or "Side by side" in its panel) opens one tab with all of the group's
+  chats at once, in a row or a grid. Picked tabs can be viewed together the
+  same way.
+- **Faster tab group navigation** (both renderers): Ctrl+PgDown / Ctrl+PgUp
+  go round the chats of the current group (rebindable in Settings >
+  Hotkeys), and Ctrl+K can move the current tab into a group by typing the
+  group's name.
+- **Tab group hints** (both renderers): hovering a group or a chat in its
+  panel explains what clicking and dragging do, and a dragged tab shows a
+  small label saying what letting go will do ("Add to Group 1", "Remove from
+  Group 1").
+- **Popped-out windows look right** (GPUI): they now use the same backdrop
+  as the main window instead of looking gray and washed out. Popping out a
+  tab from a group shows the chat's own name, not the group's.
+- **Smoother GPUI**:
+  - Tabs slide into place when they move or close, and the selected tab's
+    underline glides to the new tab.
+  - Page Up / Page Down glide like the smooth mouse wheel.
+  - New mentions and highlights pulse briefly when they arrive.
+  - Reduce motion now also follows Windows' "Animation effects" setting.
+  - The scrollbar's highlight marks cost much less in very long chats.
+- **New GPUI options** (Settings > GPUI):
+  - **Message density**: Compact, Normal or Comfortable spacing.
+  - **Use Windows emoji in chat**: draws emoji with the Windows color emoji
+    font instead of images.
+  - **Animate emotes at their full frame rate**: smoother fast GIF emotes,
+    at a little more CPU.
+
 ## 0.2.2
 
 - **Tab groups, redesigned** (both renderers):
