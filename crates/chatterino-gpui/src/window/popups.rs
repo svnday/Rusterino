@@ -258,6 +258,7 @@ impl ChatWindow {
         self.session.layout.ensure_tabs();
         let last = self.session.settings.get(&keys::LAST_POPUP_SIZE);
         let top_most = self.session.settings.get(&keys::WINDOW_TOP_MOST);
+        let background = self.window_background();
         let this = cx.entity();
         for index in missing {
             let window = &self.session.layout.windows[index];
@@ -267,10 +268,11 @@ impl ChatWindow {
             } else {
                 keys::LAST_POPUP_SIZE.default()
             };
-            let options = match &window.docked {
+            let mut options = match &window.docked {
                 Some(docked) => docked_options(&docked.title, cx),
                 None => window_options(window, fallback, MIN_SIZE, top_most, cx),
             };
+            options.window_background = background;
             let app = this.clone();
             let opened = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| PopupWindow::new(uid, app, window, cx))
@@ -424,14 +426,21 @@ impl ChatWindow {
                 cx,
             ),
         };
+        options.window_background = self.window_background();
+        options
+    }
+
+    /// The backdrop every window opens with (Mica, Prism or opaque), so
+    /// popped-out windows look like the main one: the see-through theme
+    /// colors are drawn for that backdrop.
+    pub(crate) fn window_background(&self) -> gpui::WindowBackgroundAppearance {
         let look = super::looks::Look::from_setting(&chatterino_session::theme_colors::base_look(
             &self.session.settings,
         ));
-        options.window_background = super::polish::backdrop(
+        super::polish::backdrop(
             self.mica(),
             super::polish::Prism::from_settings(look, &self.session.settings),
-        );
-        options
+        )
     }
 }
 
