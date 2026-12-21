@@ -48,6 +48,7 @@ mod stream_thumbnail;
 mod streamlink;
 mod tab_highlights;
 mod tab_history;
+mod tab_motion;
 mod title_bar;
 mod typing;
 mod updates;
@@ -281,6 +282,7 @@ pub struct ChatWindow {
     drag_ended: bool,
     /// The tab bars' state.
     notebook: notebook::Notebook,
+    tab_motion: tab_motion::TabMotion,
     /// The open tab or tab bar menu.
     context_menu: Option<menu::ContextMenu>,
     /// The open yes/no question.
@@ -426,6 +428,7 @@ impl ChatWindow {
             moving: split_drag::Moving::default(),
             drag_ended: false,
             notebook: notebook::Notebook::default(),
+            tab_motion: Default::default(),
             context_menu: None,
             confirm: None,
             overlays: overlay::Overlays::default(),

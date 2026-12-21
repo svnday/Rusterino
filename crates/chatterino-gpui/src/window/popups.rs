@@ -122,7 +122,8 @@ impl ChatWindow {
         let sliding = self.slide_frames();
         let pulsing = self.pulse_frames();
         let flashing = self.flash_frames();
-        if sliding || pulsing || flashing {
+        let tabs_moving = self.tab_motion.running();
+        if sliding || pulsing || flashing || tabs_moving {
             window.request_animation_frame();
         }
         self.windows.current = Some(uid.0);
