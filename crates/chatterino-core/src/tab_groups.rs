@@ -335,6 +335,42 @@ pub fn together_title(group: &str) -> String {
 /// A "together" tab made before is brought up to date instead. Returns
 /// its index, or `None` for a group with no chats.
 pub fn view_together(tabs: &mut Vec<Tab>, group: &str, ids: &mut Ids) -> Option<usize> {
+    let uids: Vec<u64> = tabs
+        .iter()
+        .filter(|t| t.group.as_deref() == Some(group))
+        .map(|t| t.uid.0)
+        .collect();
+    view_tabs_together(tabs, &uids, together_title(group), ids)
+}
+
+/// The title of the side by side tab for some picked tabs:
+/// "a + b + c", or "a + b + 3 more".
+pub fn picks_together_title(titles: &[String]) -> String {
+    match titles {
+        [] => String::new(),
+        [_, _, _] | [_, _] | [_] => titles.join(" + "),
+        [a, b, rest @ ..] => format!("{a} + {b} + {} more", rest.len()),
+    }
+}
+
+/// "View selected tabs side by side": like [`view_together`] for the
+/// tabs `uids` (in strip order), placed after the last of them.
+pub fn view_picks_together(tabs: &mut Vec<Tab>, uids: &[u64], ids: &mut Ids) -> Option<usize> {
+    let titles: Vec<String> = tabs
+        .iter()
+        .filter(|t| uids.contains(&t.uid.0))
+        .map(Tab::title)
+        .collect();
+    let title = picks_together_title(&titles);
+    view_tabs_together(tabs, uids, title, ids)
+}
+
+fn view_tabs_together(
+    tabs: &mut Vec<Tab>,
+    uids: &[u64],
+    title: String,
+    ids: &mut Ids,
+) -> Option<usize> {
     fn renumber(node: &mut Node, ids: &mut Ids) {
         match node {
             Node::Split(s) => s.id = ids.next_id(),
@@ -343,7 +379,7 @@ pub fn view_together(tabs: &mut Vec<Tab>, group: &str, ids: &mut Ids) -> Option<
     }
     let mut items: Vec<Node> = tabs
         .iter()
-        .filter(|t| t.group.as_deref() == Some(group))
+        .filter(|t| uids.contains(&t.uid.0))
         .filter_map(|t| t.splits.root.clone())
         .collect();
     if items.is_empty() {
@@ -386,7 +422,6 @@ pub fn view_together(tabs: &mut Vec<Tab>, group: &str, ids: &mut Ids) -> Option<
             items: rows,
         }))
     };
-    let title = together_title(group);
     if let Some(i) = tabs
         .iter()
         .position(|t| t.custom_title.as_deref() == Some(title.as_str()))
@@ -398,7 +433,7 @@ pub fn view_together(tabs: &mut Vec<Tab>, group: &str, ids: &mut Ids) -> Option<
     tab.custom_title = Some(title);
     let at = tabs
         .iter()
-        .rposition(|t| t.group.as_deref() == Some(group))
+        .rposition(|t| uids.contains(&t.uid.0))
         .map_or(tabs.len(), |i| i + 1);
     tabs.insert(at, tab);
     Some(at)
@@ -1155,5 +1190,35 @@ mod tests {
             })
             .collect();
         assert_eq!(widths, [3, 2]);
+    }
+
+    #[test]
+    fn picked_tabs_viewed_together_get_one_tab() {
+        use crate::layout::{Direction, Split};
+        let mut ids = Ids::default();
+        let mut tabs: Vec<Tab> = (0..4)
+            .map(|i| {
+                let mut tree = SplitTree::default();
+                tree.insert(
+                    Split::twitch(ids.next_id(), &format!("c{i}")),
+                    None,
+                    Direction::Right,
+                );
+                Tab::new(tree)
+            })
+            .collect();
+        tabs[1].group = Some("g".into());
+        tabs[2].group = Some("g".into());
+        let picks = [tabs[0].uid.0, tabs[2].uid.0];
+        let at = view_picks_together(&mut tabs, &picks, &mut ids).unwrap();
+        assert_eq!(at, 3, "after the last pick");
+        assert_eq!(tabs[at].title(), "c0 + c2");
+        assert_eq!(tabs[at].group, None);
+        let Some(Node::Container(root)) = &tabs[at].splits.root else {
+            panic!("a row");
+        };
+        assert_eq!(root.items.len(), 2);
+        let titles: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).into();
+        assert_eq!(picks_together_title(&titles), "a + b + 3 more");
     }
 }

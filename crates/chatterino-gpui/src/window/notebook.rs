@@ -677,7 +677,14 @@ impl ChatWindow {
     /// pick also takes the selected tab.
     fn toggle_multi(&mut self, uid: u64, cx: &mut Context<Self>) {
         let window = self.window().uid.0;
-        let selected = self.window().tabs.get(self.selected_tab()).map(|t| t.uid.0);
+        // The open tab counts as picked too, like in a browser, when it
+        // sits beside the clicked one (both loose, or the same group).
+        let tabs = &self.window().tabs;
+        let group_of = |uid: u64| tabs.iter().find(|t| t.uid.0 == uid).map(|t| &t.group);
+        let selected = tabs
+            .get(self.selected_tab())
+            .map(|t| t.uid.0)
+            .filter(|&s| group_of(s) == group_of(uid));
         let picks = match &mut self.notebook.multi {
             Some((w, picks)) if *w == window => picks,
             _ => {
@@ -727,7 +734,7 @@ impl ChatWindow {
     }
 
     /// The picks of `window` when `uid` is among two or more of them.
-    fn multi_with(&self, window: u64, uid: u64) -> Option<Vec<u64>> {
+    pub(super) fn multi_with(&self, window: u64, uid: u64) -> Option<Vec<u64>> {
         match &self.notebook.multi {
             Some((w, picks)) if *w == window && picks.len() > 1 && picks.contains(&uid) => {
                 Some(picks.clone())
@@ -772,6 +779,7 @@ impl ChatWindow {
         };
         let group_picks = picks.clone();
         let ungroup_picks = picks.clone();
+        let first_pick = picks[0];
         let row = div()
             .flex()
             .items_center()
@@ -808,6 +816,9 @@ impl ChatWindow {
                     )),
                 )
             })
+            .child(button("multi-together", "Side by side").on_click(
+                cx.listener(move |this, _, _, cx| this.view_picks_together(first_pick, cx)),
+            ))
             .child(
                 button("multi-clear", "Clear")
                     .on_click(cx.listener(|this, _, _, cx| this.clear_multi(cx))),

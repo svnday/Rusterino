@@ -361,6 +361,18 @@ impl ChatWindow {
                     .overflow_hidden()
                     .child(title.clone()),
             );
+        // Picked with Ctrl+click.
+        if self.in_multi(uid) {
+            el = el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(3.0))
+                    .border_2()
+                    .border_color(accent)
+                    .bg(accent.opacity(0.15)),
+            );
+        }
         if info.live.live || info.live.rerun {
             let color = if info.live.live {
                 theme.live_indicator
@@ -381,6 +393,14 @@ impl ChatWindow {
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
+                // Ctrl+click picks chats here too.
+                if event.modifiers.control || event.modifiers.platform {
+                    this.toggle_multi(uid, cx);
+                    return;
+                }
+                if !this.in_multi(uid) {
+                    this.clear_multi(cx);
+                }
                 let at = (event.position.x.as_f32(), event.position.y.as_f32());
                 // The ghost is tab sized, not row wide.
                 let w = (ghost_width).min(rect.w);
