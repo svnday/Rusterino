@@ -58,6 +58,10 @@ geometry() {
 # What a person reading a failed run needs: the app's log and the windows.
 dump_debug() {
   echo "--- app log (tail)"; tail -40 "$LOG" | cut -c1-240
+  echo "--- app log (gpu lines)"; grep -i "vulkan\|wgpu\|gpu\|adapter\|error\|panic" "$LOG" | head -10 | cut -c1-240
+  echo "--- how many colors the app's window shows (1 = blank)"
+  import -window root -crop 420x640+432+80 +repage "$HOME/win.png" 2>/dev/null \
+    && identify -format "%k colors\n" "$HOME/win.png" 2>/dev/null
   echo "--- fake twitch log (head)"; head -15 "$HOME/fake.log" | cut -c1-200
   echo "--- windows"
   for w in $(xdotool search --name "" 2>/dev/null); do
