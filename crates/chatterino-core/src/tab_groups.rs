@@ -227,10 +227,31 @@ pub fn drop_hint(tabs: &[Tab], drag: &Drag, drop: Option<Drop>, loose: bool) -> 
     }
 }
 
+/// The next (or previous) chat of the tab group the tab at `current` is
+/// in, round the group; `None` outside a group or alone in it.
+pub fn neighbor_in_group(tabs: &[Tab], current: usize, forward: bool) -> Option<usize> {
+    let group = tabs.get(current)?.group.as_deref()?;
+    let members: Vec<usize> = (0..tabs.len())
+        .filter(|&i| tabs[i].group.as_deref() == Some(group))
+        .collect();
+    let at = members.iter().position(|&i| i == current)?;
+    let n = members.len();
+    if n < 2 {
+        return None;
+    }
+    Some(
+        members[if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        }],
+    )
+}
+
 /// The hover hint of a group's item.
 pub fn group_item_hint(name: &str, members: usize, pinned: bool) -> String {
     let mut hint = format!(
-        "{name}: {members} chats\nClick to see them, drag to move the group.\nDrop a tab here to add it."
+        "{name}: {members} chats\nClick to see them, drag to move the group.\nDrop a tab here to add it. Ctrl+PgUp/PgDown go through its chats."
     );
     if pinned {
         hint.push_str("\nThe arrow hides or shows the pinned chats.");
@@ -868,5 +889,17 @@ mod tests {
             drop_hint(&tabs, &grouped, None, true).as_deref(),
             Some("Remove from G")
         );
+    }
+
+    #[test]
+    fn group_neighbors_go_round_the_group() {
+        let mut tabs: Vec<Tab> = (0..4).map(|_| Tab::new(Default::default())).collect();
+        tabs[0].group = Some("g".into());
+        tabs[2].group = Some("g".into());
+        tabs[3].group = Some("g".into());
+        assert_eq!(neighbor_in_group(&tabs, 0, true), Some(2));
+        assert_eq!(neighbor_in_group(&tabs, 3, true), Some(0));
+        assert_eq!(neighbor_in_group(&tabs, 0, false), Some(3));
+        assert_eq!(neighbor_in_group(&tabs, 1, true), None);
     }
 }

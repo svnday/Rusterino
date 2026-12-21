@@ -978,6 +978,11 @@ impl ChatterinoApp {
                 self.select_neighbor_tab(target == "next");
                 return;
             }
+            "nextInGroup" | "previousInGroup" => chatterino_core::tab_groups::neighbor_in_group(
+                &self.window().tabs,
+                self.selected_tab_index(),
+                target == "nextInGroup",
+            ),
             n => n.parse::<usize>().ok().and_then(|n| {
                 passes
                     .iter()
@@ -1131,7 +1136,16 @@ impl ChatterinoApp {
         }
         let tabs = self.switcher_tabs();
         let history: Vec<u64> = self.tab_history.back_stack_most_recent_first();
-        match self.quick_switcher.show(ctx, &tabs, &history) {
+        let current = self
+            .window()
+            .tabs
+            .iter()
+            .find(|t| t.selected)
+            .map(|t| t.uid.0);
+        match self.quick_switcher.show(ctx, &tabs, &history, current) {
+            Some(quick_switcher::Choice::MoveToGroup { tab, group }) => {
+                self.set_tab_group(tab, Some(group));
+            }
             Some(quick_switcher::Choice::Switch { tab, split }) => {
                 self.select_tab_uid(tab, split);
             }

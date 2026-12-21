@@ -101,7 +101,8 @@ impl ChatWindow {
     fn switcher_items(&self, text: &str) -> Vec<Item> {
         let tabs = self.switcher_tabs();
         let history = self.visited_tabs();
-        suggestions(&tabs, &history, text)
+        let current = self.window().tabs.get(self.selected_tab()).map(|t| t.uid.0);
+        suggestions(&tabs, &history, current, text)
     }
 
     fn choose_switcher_item(&mut self, text: &str, index: usize, cx: &mut Context<Self>) {
@@ -126,6 +127,7 @@ impl ChatWindow {
                     self.card_action(CardAction::OpenChannelInTab(channel), cx);
                 }
             }
+            Item::MoveToGroup { tab, group } => self.set_tab_group(tab, Some(group), cx),
             Item::NewPopup(name) => {
                 let channel = normalize_channel(&name);
                 if !channel.is_empty() {

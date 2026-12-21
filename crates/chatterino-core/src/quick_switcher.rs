@@ -13,6 +13,8 @@ pub struct TabEntry {
     pub title: String,
     /// Each split with its channel name (`Channel::getName`).
     pub splits: Vec<(SplitId, String)>,
+    /// Its tab group (a Rust addition).
+    pub group: Option<String>,
 }
 
 impl TabEntry {
@@ -34,6 +36,7 @@ impl TabEntry {
                     (s.id, name)
                 })
                 .collect(),
+            group: tab.group.clone(),
         }
     }
 }
@@ -47,6 +50,8 @@ pub enum Item {
     NewTab(String),
     /// `NewPopupItem`: open the channel in a new popup window.
     NewPopup(String),
+    /// Put a tab into a tab group (a Rust addition).
+    MoveToGroup { tab: u64, group: String },
 }
 
 impl Item {
@@ -64,6 +69,13 @@ impl Item {
     /// `NewPopupItem`): a split's channel and its tab's title.
     pub fn label(&self, tabs: &[TabEntry]) -> String {
         match self {
+            Self::MoveToGroup { tab, group } => {
+                let title = tabs
+                    .iter()
+                    .find(|t| t.uid == *tab)
+                    .map_or("", |t| t.title.as_str());
+                format!("Move \"{title}\" to group {group}")
+            }
             Self::NewTab(name) => Self::new_tab_text(name),
             Self::NewPopup(name) => Self::new_popup_text(name),
             Self::Switch { tab, split } => {
@@ -88,8 +100,14 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
 ///
 /// Empty text lists the visited tabs. Otherwise a page is listed once: by
 /// its first split whose channel matches, else by its tab title. Then the
-/// "open in new tab" and "open in new popup" items.
-pub fn suggestions(tabs: &[TabEntry], history: &[u64], text: &str) -> Vec<Item> {
+/// "open in new tab" and "open in new popup" items. A tab group whose
+/// name matches offers to move the `current` tab into it.
+pub fn suggestions(
+    tabs: &[TabEntry],
+    history: &[u64],
+    current: Option<u64>,
+    text: &str,
+) -> Vec<Item> {
     if text.is_empty() {
         return history
             .iter()
@@ -115,6 +133,22 @@ pub fn suggestions(tabs: &[TabEntry], history: &[u64], text: &str) -> Vec<Item> 
             });
         }
     }
+    if let Some(current) = tabs.iter().find(|t| Some(t.uid) == current) {
+        let mut groups: Vec<&str> = Vec::new();
+        for g in tabs.iter().filter_map(|t| t.group.as_deref()) {
+            if !groups.contains(&g) {
+                groups.push(g);
+            }
+        }
+        for g in groups {
+            if current.group.as_deref() != Some(g) && contains_ignore_case(g, text) {
+                items.push(Item::MoveToGroup {
+                    tab: current.uid,
+                    group: g.to_owned(),
+                });
+            }
+        }
+    }
     items.push(Item::NewTab(text.to_owned()));
     items.push(Item::NewPopup(text.to_owned()));
     items
@@ -130,18 +164,20 @@ mod tests {
                 uid: 1,
                 title: "forsen, pajlada".into(),
                 splits: vec![(10, "forsen".into()), (11, "pajlada".into())],
+                group: None,
             },
             TabEntry {
                 uid: 2,
                 title: "Mine".into(),
                 splits: vec![(12, "xqc".into())],
+                group: Some("Streamers".into()),
             },
         ]
     }
 
     #[test]
     fn empty_text_lists_history() {
-        let items = suggestions(&tabs(), &[2, 7, 1], "");
+        let items = suggestions(&tabs(), &[2, 7, 1], None, "");
         assert_eq!(
             items,
             vec![
@@ -159,7 +195,7 @@ mod tests {
 
     #[test]
     fn matches_split_then_title_then_offers_new_tab() {
-        let items = suggestions(&tabs(), &[], "PAJ");
+        let items = suggestions(&tabs(), &[], None, "PAJ");
         assert_eq!(
             items,
             vec![
@@ -171,7 +207,7 @@ mod tests {
                 Item::NewPopup("PAJ".into())
             ]
         );
-        let items = suggestions(&tabs(), &[], "mine");
+        let items = suggestions(&tabs(), &[], None, "mine");
         assert_eq!(
             items[0],
             Item::Switch {
@@ -183,9 +219,20 @@ mod tests {
 
     #[test]
     fn page_listed_once() {
-        let items = suggestions(&tabs(), &[], "e");
+        let items = suggestions(&tabs(), &[], None, "e");
         // tab 1 (forsen), tab 2 (xqc), new tab, new popup
         assert_eq!(items.len(), 4);
         assert_eq!(items[3], Item::NewPopup("e".into()));
+    }
+
+    #[test]
+    fn a_matching_group_offers_to_move_the_current_tab() {
+        let items = suggestions(&tabs(), &[], Some(1), "stream");
+        let entries = tabs();
+        let labels: Vec<String> = items.iter().map(|i| i.label(&entries)).collect();
+        assert!(labels.contains(&"Move \"forsen, pajlada\" to group Streamers".to_owned()));
+        // Not into the group it is already in.
+        let items = suggestions(&tabs(), &[], Some(2), "stream");
+        assert!(!items.iter().any(|i| matches!(i, Item::MoveToGroup { .. })));
     }
 }

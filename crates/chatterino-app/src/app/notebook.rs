@@ -2062,7 +2062,7 @@ impl ChatterinoApp {
     }
 
     /// Moves a tab into a group or out of it, keeping it selected.
-    fn set_tab_group(&mut self, uid: u64, group: Option<String>) {
+    pub(super) fn set_tab_group(&mut self, uid: u64, group: Option<String>) {
         let Some(index) = self.tab_index_of(uid) else {
             return;
         };
