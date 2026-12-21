@@ -74,6 +74,9 @@ jobs:
           sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev \
             xvfb xdotool xclip xinput imagemagick mesa-vulkan-drivers
       - run: cargo build -p chatterino-app -p chatterino-twitch --bins --examples
+      # The fake login's token must not be checked against the real Twitch
+      # (which would log the account out and open the login dialog).
+      - run: echo "127.0.0.1 id.twitch.tv" | sudo tee -a /etc/hosts
       - run: scripts/gpui-e2e.sh
         env:
           SHOTS: ${{ runner.temp }}/gpui-e2e-shots
