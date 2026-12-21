@@ -58,6 +58,7 @@ geometry() {
 # What a person reading a failed run needs: the app's log and the windows.
 dump_debug() {
   echo "--- app log (tail)"; tail -40 "$LOG" | cut -c1-240
+  echo "--- fake twitch log (head)"; head -15 "$HOME/fake.log" | cut -c1-200
   echo "--- windows"
   for w in $(xdotool search --name "" 2>/dev/null); do
     echo "$w [$(xdotool getwindowname "$w" 2>/dev/null)] $(xdotool getwindowgeometry "$w" 2>/dev/null | tr '\n' ' ')"
@@ -96,9 +97,14 @@ copy() { xdotool key ctrl+c; sleep 0.3; }
 main=$(wait_window "Rusterino") || die "the app has no window"
 xdotool windowfocus --sync "$main" 2>/dev/null
 read -r mx my mw mh <<<"$(geometry "$main")"
-# Wait for the demo chat to play its messages (this is the join loop); a
-# slow machine takes longer.
-sleep 25
+# Wait until the app has joined (the fake server logs its PubSub topics), then
+# for the demo chat to play its messages; a slow machine takes longer.
+for _ in $(seq 240); do
+  grep -q "PubSub: LISTEN" "$HOME/fake.log" 2>/dev/null && break
+  sleep 0.5
+done
+grep -q "PubSub: LISTEN" "$HOME/fake.log" || die "the app never connected to the fake Twitch"
+sleep 20
 
 # The main chat: a triple click picks the last message; Ctrl+C (the input
 # has the keys) copies it, time stamp first.
