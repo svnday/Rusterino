@@ -68,12 +68,12 @@ impl Arrivals {
 
 /// The highlight color lifted toward white and made fairly solid.
 fn flash_color(c: Rgba) -> Rgba {
-    let lift = |v: f32| v + (1.0 - v) * 0.3;
+    let lift = |v: f32| v + (1.0 - v) * 0.2;
     Rgba {
         r: lift(c.r),
         g: lift(c.g),
         b: lift(c.b),
-        a: 0.75,
+        a: 0.55,
     }
 }
 
