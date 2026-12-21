@@ -734,6 +734,45 @@ impl ChatterinoApp {
                         style.font.clone(),
                         rgba(selected.text),
                     );
+                    // What letting go does, under the copy.
+                    if let Dragged::Tab(uid) = dragged
+                        && let Some(from) = self.tab_index_of(*uid)
+                    {
+                        let rects: Vec<Rect> = layout.tabs.iter().map(|r| to_egui(*r)).collect();
+                        let band = rects.iter().fold(Rect::NOTHING, |a, r| a.union(*r));
+                        let in_band = match style.location {
+                            TabLocation::Top | TabLocation::Bottom => {
+                                p.y >= band.top() && p.y <= band.bottom()
+                            }
+                            TabLocation::Left | TabLocation::Right => {
+                                p.x >= band.left() && p.x <= band.right()
+                            }
+                        };
+                        let over_tab = rects.iter().any(|r| r.contains(p));
+                        let out_of_panel = self.notebook.from_panel
+                            && !self.notebook.panel.is_some_and(|(_, r)| r.contains(p));
+                        let loose = !over_tab && (in_band || out_of_panel);
+                        let drop = self.notebook.drop.map(|(d, _)| d);
+                        if let Some(hint) = tab_groups::drop_hint(
+                            &self.window().tabs,
+                            &Drag::Tab(from),
+                            drop,
+                            loose,
+                        ) {
+                            let galley = painter.layout_no_wrap(
+                                hint,
+                                egui::FontId::proportional(style.font.size - 1.0),
+                                Color32::WHITE,
+                            );
+                            let x = ghost.left().min(area.right() - galley.size().x - 14.0);
+                            let pill = Rect::from_min_size(
+                                pos2(x.max(area.left() + 2.0), ghost.bottom() + 4.0),
+                                galley.size() + vec2(12.0, 4.0),
+                            );
+                            painter.rect_filled(pill, 3.0, accent);
+                            painter.galley(pill.min + vec2(6.0, 2.0), galley, Color32::WHITE);
+                        }
+                    }
                 }
                 ui.ctx().request_repaint();
             }
@@ -1777,6 +1816,17 @@ impl ChatterinoApp {
         events: &mut Vec<Event>,
     ) {
         let response = self.tab_ui(ui, group.info, rect, galley, style, events);
+        // No hints while something is dragged: the drag says its own.
+        let response = if self.notebook.dragging.is_none() {
+            let pinned = group.members.iter().any(|&i| group.tabs[i].pinned);
+            response.on_hover_text(tab_groups::group_item_hint(
+                group.name,
+                group.members.len(),
+                pinned,
+            ))
+        } else {
+            response
+        };
         let rename_on_click = !self
             .session
             .settings
@@ -1863,6 +1913,11 @@ impl ChatterinoApp {
                                 vec2(row_width, 26.0),
                                 Sense::click_and_drag(),
                             );
+                            let chip_response = if dragged.is_none() {
+                                chip_response.on_hover_text(tab_groups::panel_chat_hint(tab.pinned))
+                            } else {
+                                chip_response
+                            };
                             let painter = ui.painter();
                             let bg = if chip_response.hovered() && !tab.pinned {
                                 colors.backgrounds.hover

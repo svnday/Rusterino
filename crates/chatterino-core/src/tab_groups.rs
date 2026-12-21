@@ -197,6 +197,56 @@ pub fn apply_drop(tabs: &mut Vec<Tab>, drag: &Drag, drop: Drop) -> bool {
     }
 }
 
+/// What letting go of a dragged tab does, shown beside the dragged copy:
+/// "Group with xqc", "Add to Group 1", "Remove from Group 1". `None` for a
+/// plain move. `loose` is a drop off every item (the empty strip, or out
+/// of the group's panel), where a grouped tab leaves its group.
+pub fn drop_hint(tabs: &[Tab], drag: &Drag, drop: Option<Drop>, loose: bool) -> Option<String> {
+    let Drag::Tab(dragged) = drag else {
+        return None;
+    };
+    let tab = tabs.get(*dragged)?;
+    match drop {
+        Some(Drop::Merge(target)) => {
+            let target = tabs.get(target)?;
+            match &target.group {
+                Some(g) if tab.group.as_ref() == Some(g) => None,
+                Some(g) => Some(format!("Add to {g}")),
+                None => Some(format!("Group with {}", target.title())),
+            }
+        }
+        Some(Drop::Insert { target, .. }) => {
+            let target = tabs.get(target)?;
+            match &tab.group {
+                Some(g) if target.group.as_ref() != Some(g) => Some(format!("Remove from {g}")),
+                _ => None,
+            }
+        }
+        None if loose => tab.group.as_ref().map(|g| format!("Remove from {g}")),
+        None => None,
+    }
+}
+
+/// The hover hint of a group's item.
+pub fn group_item_hint(name: &str, members: usize, pinned: bool) -> String {
+    let mut hint = format!(
+        "{name}: {members} chats\nClick to see them, drag to move the group.\nDrop a tab here to add it."
+    );
+    if pinned {
+        hint.push_str("\nThe arrow hides or shows the pinned chats.");
+    }
+    hint
+}
+
+/// The hover hint of a chat in a group's panel.
+pub fn panel_chat_hint(pinned: bool) -> &'static str {
+    if pinned {
+        "Click to put it back in the group.\nDrag to reorder, or out to remove it."
+    } else {
+        "Click to pin it beside the group.\nDrag to reorder, or out to remove it."
+    }
+}
+
 /// The strip's items for the shown tabs (`shown[i]` for tab `i`) with
 /// their `groups`.
 pub fn strip_items(groups: &[Option<&str>], shown: &[bool]) -> Vec<StripItem> {
@@ -779,5 +829,44 @@ mod tests {
         assert_eq!(g.hover(None), None);
         assert_eq!(g.hover(Some(1)), Some(1));
         assert_eq!(g.hover(Some(2)), Some(2));
+    }
+
+    #[test]
+    fn drop_hints_say_what_happens() {
+        let mut tabs = vec![
+            Tab::new(Default::default()),
+            Tab::new(Default::default()),
+            Tab::new(Default::default()),
+        ];
+        tabs[1].custom_title = Some("xqc".into());
+        tabs[2].group = Some("G".into());
+        let drag = Drag::Tab(0);
+        assert_eq!(
+            drop_hint(&tabs, &drag, Some(Drop::Merge(1)), false).as_deref(),
+            Some("Group with xqc")
+        );
+        assert_eq!(
+            drop_hint(&tabs, &drag, Some(Drop::Merge(2)), false).as_deref(),
+            Some("Add to G")
+        );
+        assert_eq!(drop_hint(&tabs, &drag, None, true), None);
+        let grouped = Drag::Tab(2);
+        assert_eq!(
+            drop_hint(
+                &tabs,
+                &grouped,
+                Some(Drop::Insert {
+                    target: 1,
+                    after: true
+                }),
+                false
+            )
+            .as_deref(),
+            Some("Remove from G")
+        );
+        assert_eq!(
+            drop_hint(&tabs, &grouped, None, true).as_deref(),
+            Some("Remove from G")
+        );
     }
 }
