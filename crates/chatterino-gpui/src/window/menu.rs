@@ -32,6 +32,9 @@ type BuildRows = dyn Fn(&ChatWindow) -> Vec<MenuEntry>;
 /// Moves the row known as the first id to the place of the second.
 type MoveRow = dyn Fn(&mut ChatWindow, u64, u64);
 
+/// What dropping a row outside its menu does, for the row known as the id.
+type DropRow = dyn Fn(&mut ChatWindow, u64, &mut Context<ChatWindow>);
+
 /// What picking an entry does.
 type Action = Rc<dyn Fn(&mut ChatWindow, &mut Context<ChatWindow>)>;
 
@@ -64,6 +67,7 @@ pub(super) enum MenuEntry {
 pub(super) struct Reorder {
     pub(super) entries: Rc<BuildRows>,
     pub(super) moved: Rc<MoveRow>,
+    dropped: Rc<DropRow>,
     /// The row held, and whether it has moved since the press.
     dragging: Option<u64>,
     did_move: bool,
@@ -73,10 +77,12 @@ impl Reorder {
     pub(super) fn new(
         entries: impl Fn(&ChatWindow) -> Vec<MenuEntry> + 'static,
         moved: impl Fn(&mut ChatWindow, u64, u64) + 'static,
+        dropped: impl Fn(&mut ChatWindow, u64, &mut Context<ChatWindow>) + 'static,
     ) -> Self {
         Self {
             entries: Rc::new(entries),
             moved: Rc::new(moved),
+            dropped: Rc::new(dropped),
             dragging: None,
             did_move: false,
         }
@@ -225,11 +231,26 @@ impl ChatWindow {
         }
     }
 
-    /// The button came up.
-    fn menu_drag_end(&mut self) {
-        if let Some(r) = self.context_menu.as_mut().and_then(|m| m.reorder.as_mut()) {
-            r.dragging = None;
+    /// The button came up, `outside` the menu or not. A row let go outside
+    /// is dropped out of the menu's list (and the menu closes).
+    fn menu_drag_end(&mut self, outside: bool, cx: &mut Context<Self>) {
+        let Some(menu) = self.context_menu.as_mut() else {
+            return;
+        };
+        let window = menu.window;
+        let Some(r) = menu.reorder.as_mut() else {
+            return;
+        };
+        let Some(row) = r.dragging.take() else {
+            return;
+        };
+        if !outside {
+            return;
         }
+        let dropped = r.dropped.clone();
+        self.context_menu = None;
+        self.with_window(window, |this| dropped(this, row, cx));
+        cx.notify();
     }
 
     /// The pointer moved over the draggable row `over` with a row held.
@@ -344,7 +365,14 @@ impl ChatWindow {
             .on_any_mouse_down(cx.listener(|this, _, _, cx| this.close_menu(cx)))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, _, _| this.menu_drag_end()),
+                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                    let (px_x, px_y) = (event.position.x.as_f32(), event.position.y.as_f32());
+                    let inside = px_x >= x.as_f32()
+                        && px_x <= x.as_f32() + width
+                        && px_y >= y.as_f32()
+                        && px_y <= y.as_f32() + height;
+                    this.menu_drag_end(!inside, cx);
+                }),
             )
             .child(self.menu_panel(&menu.entries, None, point(x, y), width, cx));
         if let Some(index) = menu.open

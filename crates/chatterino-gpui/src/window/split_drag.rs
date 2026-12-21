@@ -129,7 +129,11 @@ impl ChatWindow {
     ) {
         if !event.dragging() {
             // The button came up where nothing told us.
-            self.mouse_released(uid, cx);
+            self.mouse_released(
+                uid,
+                (event.position.x.as_f32(), event.position.y.as_f32()),
+                cx,
+            );
             return;
         }
         let screen = window.bounds().origin + event.position;
@@ -211,8 +215,8 @@ impl ChatWindow {
     /// The button was let go: a dragged split lands where its drop
     /// preview was, in whichever window (`DropOverlay::dropEvent`), or
     /// goes back where it was.
-    fn mouse_released(&mut self, uid: u64, cx: &mut Context<Self>) {
-        if self.tab_drag_released() {
+    fn mouse_released(&mut self, uid: u64, pos: (f32, f32), cx: &mut Context<Self>) {
+        if self.tab_drag_released(pos, cx) {
             cx.notify();
         }
         let source = match &self.moving {
@@ -330,7 +334,8 @@ impl ChatWindow {
                     let released = this.clone();
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                         if phase.bubble() && event.button == MouseButton::Left {
-                            released.update(cx, |this, cx| this.mouse_released(uid, cx));
+                            let pos = (event.position.x.as_f32(), event.position.y.as_f32());
+                            released.update(cx, |this, cx| this.mouse_released(uid, pos, cx));
                         }
                     });
                 },
