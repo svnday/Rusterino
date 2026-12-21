@@ -8,7 +8,9 @@ use chatterino_core::notebook::{self as nb, CloseScope, LiveStatus, Visibility};
 use chatterino_core::notebook_layout::{self as nl, TAB_HEIGHT, TabLocation};
 use chatterino_core::tab_groups::{self, Drag, StripItem};
 use chatterino_core::tab_highlight::HighlightState;
-use chatterino_settings::enums::{NotebookTabLocation, NotebookTabVisibility, TabStyle};
+use chatterino_settings::enums::{
+    NotebookTabLocation, NotebookTabVisibility, TabGroupLabel, TabStyle,
+};
 use chatterino_settings::hotkeys::Category;
 use chatterino_settings::keys;
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, pos2, vec2};
@@ -27,6 +29,9 @@ pub struct NotebookUi {
     confirm: Option<Confirm>,
     /// The tab or group being dragged to a new place, and its size.
     dragging: Option<(Dragged, egui::Vec2)>,
+    /// With Shift held, the tab (uid, target index) a drag would group
+    /// with when let go.
+    group_onto: Option<(u64, usize)>,
     /// Stops a drag from bouncing when a move rewraps the tab rows.
     drag_guard: tab_groups::DragGuard<u64>,
     /// The tab groups shown open in the strip, until the app restarts.
@@ -115,6 +120,8 @@ enum Event {
     Sort,
     /// The dragged tab or group is over the tab at this index.
     DragOver(Dragged, usize),
+    /// A tab dragged over a tab with Shift held: groups on release.
+    GroupOnto(Dragged, usize),
     Add,
     Settings,
     /// The streamer mode icon opens its settings page.
@@ -338,6 +345,7 @@ impl ChatterinoApp {
             focused: ui.input(|i| i.viewport().focused.unwrap_or(true)),
             font: egui::TextStyle::Body.resolve(ui.style()),
         };
+        let label = self.session.settings.get(&keys::TAB_GROUP_LABEL);
         let rename_on_click = !self
             .session
             .settings
@@ -358,7 +366,7 @@ impl ChatterinoApp {
             .map(|item| {
                 let info = match &item {
                     StripItem::Tab(i) => tabs[*i].clone(),
-                    StripItem::Group { name, members } => group_info(name, members, &tabs),
+                    StripItem::Group { name, members } => group_info(name, members, &tabs, label),
                     StripItem::GroupHeader { name, .. } => header_info(name),
                 };
                 (item, info)
@@ -594,6 +602,12 @@ impl ChatterinoApp {
             events.retain(|e| !matches!(e, Event::DragOver(..)));
         }
         if !ui.input(|i| i.pointer.primary_down()) {
+            if let Some((uid, onto)) = self.notebook.group_onto.take()
+                && let Some(from) = self.tab_index_of(uid)
+                && !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
+            {
+                tab_groups::group_onto(&mut self.window_mut().tabs, from, onto);
+            }
             self.notebook.dragging = None;
             self.notebook.pressed_x = None;
             self.notebook.drag_guard = Default::default();
@@ -715,7 +729,10 @@ impl ChatterinoApp {
                 colors.backgrounds.unfocused
             }),
         );
-        let line = if hovered {
+        let line = if let Some(group) = tab.group.as_deref() {
+            // Each group has its own color.
+            tab_groups::group_color(group)
+        } else if hovered {
             colors.line.hover
         } else if style.focused {
             colors.line.regular
@@ -893,7 +910,12 @@ impl ChatterinoApp {
                     nb::sort_alphabetically(&mut self.window_mut().tabs);
                 }
             }
+            Event::GroupOnto(Dragged::Tab(uid), target) => {
+                self.notebook.group_onto = Some((uid, target));
+            }
+            Event::GroupOnto(..) => {}
             Event::DragOver(dragged, target) => {
+                self.notebook.group_onto = None;
                 // `Notebook::rearrangePage` does nothing while locked.
                 if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
                     return;
@@ -1357,15 +1379,16 @@ fn add_button(
 /// The strip item of a tab group: its name (and the selected tab's title
 /// when it holds the selected tab), the strongest highlight of its tabs,
 /// and live when one of them is.
-fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
+fn group_info(name: &str, members: &[usize], tabs: &[TabInfo], label: TabGroupLabel) -> TabInfo {
     let selected = members.iter().find(|&&i| tabs[i].selected);
     // The selected tab's own state is cleared; the others' still show.
-    let title = match selected {
-        Some(&i) => format!("{name}: {} ▾", tabs[i].title),
-        None => format!("{name} ({}) ▾", members.len()),
-    };
-    let live = members.iter().any(|&i| tabs[i].live.live);
-    let rerun = !live && members.iter().any(|&i| tabs[i].live.rerun);
+    let live_count = members.iter().filter(|&&i| tabs[i].live.live).count();
+    let title = label.format(
+        name,
+        selected.map(|&i| tabs[i].title.as_str()),
+        members.len(),
+        live_count,
+    );
     TabInfo {
         uid: group_uid(name),
         title,
@@ -1376,7 +1399,8 @@ fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
             .map(|&i| tabs[i].highlight)
             .max()
             .unwrap_or_default(),
-        live: LiveStatus { live, rerun },
+        // No live dot on a group: a big one almost always has a streamer live.
+        live: LiveStatus::default(),
         highlights_enabled: true,
         always_show: false,
         group: Some(name.to_owned()),
@@ -1514,7 +1538,11 @@ impl ChatterinoApp {
                 .input(|i| i.pointer.hover_pos())
                 .is_some_and(|p| Rect::from_min_size(rect.min, rect.size().min(*size)).contains(p))
         {
-            events.push(Event::DragOver(dragged.clone(), target));
+            if ui.input(|i| i.modifiers.shift) && matches!(dragged, Dragged::Tab(_)) {
+                events.push(Event::GroupOnto(dragged.clone(), target));
+            } else {
+                events.push(Event::DragOver(dragged.clone(), target));
+            }
         }
     }
 

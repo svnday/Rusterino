@@ -204,6 +204,28 @@ pub fn set_group(tabs: &mut Vec<Tab>, index: usize, group: Option<String>) -> us
     to
 }
 
+/// Drops the tab at `dragged` onto the tab at `target`: it joins the
+/// target's group, or the two start a new one. Returns the group's name,
+/// or `None` when nothing changed.
+pub fn group_onto(tabs: &mut Vec<Tab>, dragged: usize, target: usize) -> Option<String> {
+    if dragged >= tabs.len() || target >= tabs.len() || dragged == target {
+        return None;
+    }
+    let name = match tabs[target].group.clone() {
+        Some(name) => name,
+        None => {
+            let name = new_group_name(tabs);
+            tabs[target].group = Some(name.clone());
+            name
+        }
+    };
+    if tabs[dragged].group.as_deref() == Some(name.as_str()) {
+        return None;
+    }
+    set_group(tabs, dragged, Some(name.clone()));
+    Some(name)
+}
+
 /// Renames a group; the name of another group merges the two. An empty
 /// name changes nothing.
 pub fn rename_group(tabs: &mut [Tab], from: &str, to: &str) -> bool {
@@ -242,6 +264,25 @@ pub fn new_group_name(tabs: &[Tab]) -> String {
         .expect("an unused name exists")
 }
 
+/// A group's color: a stable pick from a palette by its name, so it
+/// needs no saved setting and is the same in every window.
+pub fn group_color(name: &str) -> [u8; 4] {
+    use std::hash::{Hash, Hasher};
+    const PALETTE: [[u8; 4]; 8] = [
+        [79, 195, 247, 255],
+        [255, 183, 77, 255],
+        [186, 104, 200, 255],
+        [129, 199, 132, 255],
+        [255, 138, 128, 255],
+        [77, 208, 225, 255],
+        [255, 213, 79, 255],
+        [240, 98, 146, 255],
+    ];
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    PALETTE[(hasher.finish() % 8) as usize]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +305,22 @@ mod tests {
         tabs.iter()
             .map(|t| t.custom_title.clone().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn dropping_a_tab_on_another_groups_them() {
+        let mut t = tabs(&[None, None, None]);
+        let name = group_onto(&mut t, 0, 2).unwrap();
+        assert_eq!(name, "Group 1");
+        // The dragged tab moved next to the target.
+        let groups: Vec<_> = t.iter().map(|x| x.group.as_deref()).collect();
+        assert_eq!(groups, [None, Some("Group 1"), Some("Group 1")]);
+        // A third joins the group.
+        assert_eq!(group_onto(&mut t, 0, 1).as_deref(), Some("Group 1"));
+        assert!(t.iter().all(|x| x.group.is_some()));
+        // Nothing to do when already in it, or onto itself.
+        assert_eq!(group_onto(&mut t, 0, 1), None);
+        assert_eq!(group_onto(&mut t, 1, 1), None);
     }
 
     #[test]

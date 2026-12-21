@@ -74,7 +74,7 @@ fn paths_are_unique() {
     // blockDomainHighlights, yourDomain), nine activity feed settings and
     // four usercard settings (name history button, banners, logs view,
     // streamer-mode banner hiding) and eleven GPUI-only ones (Mica, reduce motion, smooth wheel, look, custom colors, saved looks, transparency on, amount and backdrop, rounded message box, separated tabs, rounded popups).
-    assert_eq!(keys::ALL_PATHS.len(), 296);
+    assert_eq!(keys::ALL_PATHS.len(), 297);
 }
 
 #[test]

@@ -160,6 +160,36 @@ string_enum! {
 }
 
 string_enum! {
+    /// What a tab group's tab shows next to its name (a Rust addition).
+    TabGroupLabel { Total = "Total", Live = "Live", LiveOfTotal = "LiveOfTotal" }
+}
+
+impl TabGroupLabel {
+    /// The group's tab text: its name and counts, then the selected
+    /// member's title when it holds the selected tab.
+    pub fn format(self, name: &str, selected: Option<&str>, total: usize, live: usize) -> String {
+        let counts = match self {
+            Self::Total => format!(" ({total})"),
+            Self::Live if live > 0 => format!(" · {live} live"),
+            Self::Live => String::new(),
+            Self::LiveOfTotal => format!(" ({live}/{total} live)"),
+        };
+        match selected {
+            Some(title) => format!("{name}{counts}: {title} ▾"),
+            None => format!("{name}{counts} ▾"),
+        }
+    }
+
+    pub fn display(self) -> &'static str {
+        match self {
+            Self::Total => "Total channels",
+            Self::Live => "Live count",
+            Self::LiveOfTotal => "Live of total",
+        }
+    }
+}
+
+string_enum! {
     /// `EmoteTooltipScale` in `singletons/Settings.hpp`.
     EmoteTooltipScale { Small = "Small", Medium = "Medium", Large = "Large", Huge = "Huge" }
 }
