@@ -54,6 +54,9 @@ pub struct NotebookUi {
     undo: std::collections::HashMap<u64, chatterino_core::tab_undo::TabUndo>,
     /// The note under the tabs saying what just changed.
     toast: Option<TabToast>,
+    /// Tabs picked with Ctrl+click (by window uid, tab uids), to group,
+    /// move or ungroup together.
+    multi: Option<(u64, Vec<u64>)>,
 }
 
 /// "Grouped xqc and soda · Undo": shown for a few seconds after a tab
@@ -599,8 +602,27 @@ impl ChatterinoApp {
                 continue;
             };
             let response = self.tab_ui(ui, tab, rect, galley, &style, &mut events);
-            // mousePressEvent: a press selects the tab.
+            // mousePressEvent: a press selects the tab; Ctrl+click picks
+            // tabs to act on together.
             let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+            let ctrl = ui.input(|i| i.modifiers.command);
+            if pressed && ctrl {
+                self.toggle_multi(tab.uid);
+            } else if pressed && !self.in_multi(tab.uid) {
+                self.notebook.multi = None;
+            }
+            let pressed = pressed && !ctrl;
+            if self.in_multi(tab.uid) {
+                let accent = rgba(self.theme.tabs.selected.line.regular);
+                ui.painter()
+                    .rect_filled(rect, 2.0, accent.gamma_multiply(0.15));
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    egui::Stroke::new(2.0, accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
             // NotebookTab::dragEnterEvent: dragging a split over a tab
             // opens it.
             if pressed || (dragging_split && response.contains_pointer()) {
@@ -693,7 +715,11 @@ impl ChatterinoApp {
                     }
                     None => false,
                 };
+                let picked = self.multi_count();
                 let title = match dragged {
+                    Dragged::Tab(uid) if picked > 1 && self.in_multi(*uid) => {
+                        Some(format!("{picked} chats"))
+                    }
                     Dragged::Tab(uid) => tabs.iter().find(|t| t.uid == *uid).map(|t| t.title.clone()),
                     Dragged::Group(name) => items
                         .iter()
@@ -782,11 +808,19 @@ impl ChatterinoApp {
             if let (Some((dragged, _)), Some((drop, _))) = (&self.notebook.dragging, dropped)
                 && !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
             {
+                let many = match dragged {
+                    Dragged::Tab(uid) => self.multi_with(*uid),
+                    Dragged::Group(_) => None,
+                };
                 let core_drag = match dragged {
                     Dragged::Tab(uid) => self.tab_index_of(*uid).map(Drag::Tab),
                     Dragged::Group(name) => Some(Drag::Group(name.clone())),
                 };
-                if let Some(core_drag) = core_drag {
+                if let Some(uids) = many {
+                    tab_groups::apply_drop_many(&mut self.window_mut().tabs, &uids, drop);
+                    self.notebook.multi = None;
+                    self.session.save_layout();
+                } else if let Some(core_drag) = core_drag {
                     tab_groups::apply_drop(&mut self.window_mut().tabs, &core_drag, drop);
                 }
             }
@@ -809,7 +843,14 @@ impl ChatterinoApp {
                     }
                 };
                 if in_band && !rects.iter().any(|r| r.contains(p)) {
-                    events.push(Event::SetGroup(*uid, None));
+                    match self.multi_with(*uid) {
+                        Some(uids) => {
+                            tab_groups::ungroup_many(&mut self.window_mut().tabs, &uids);
+                            self.notebook.multi = None;
+                            self.session.save_layout();
+                        }
+                        None => events.push(Event::SetGroup(*uid, None)),
+                    }
                 }
             }
             // Pulled out of its group's panel and let go anywhere else (not
@@ -859,8 +900,145 @@ impl ChatterinoApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
             self.split_container(ui);
         });
-        self.tab_toast_ui(ui, page);
+        if self.multi_count() > 0
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.notebook.multi = None;
+        }
+        if !self.multi_bar_ui(ui, page) {
+            self.tab_toast_ui(ui, page);
+        }
         self.perf.part("chats");
+    }
+
+    /// Adds a tab to the Ctrl+click picks, or takes it out. The first
+    /// pick also takes the selected tab.
+    fn toggle_multi(&mut self, uid: u64) {
+        let window = self.window().uid.0;
+        let selected = self
+            .window()
+            .tabs
+            .iter()
+            .find(|t| t.selected)
+            .map(|t| t.uid.0);
+        let picks = match &mut self.notebook.multi {
+            Some((w, picks)) if *w == window => picks,
+            _ => {
+                let picks = selected.filter(|&s| s != uid).into_iter().collect();
+                &mut self.notebook.multi.insert((window, picks)).1
+            }
+        };
+        match picks.iter().position(|&u| u == uid) {
+            Some(i) => {
+                picks.remove(i);
+            }
+            None => picks.push(uid),
+        }
+        if picks.is_empty() {
+            self.notebook.multi = None;
+        }
+    }
+
+    fn in_multi(&self, uid: u64) -> bool {
+        let window = self.window().uid.0;
+        self.notebook
+            .multi
+            .as_ref()
+            .is_some_and(|(w, picks)| *w == window && picks.contains(&uid))
+    }
+
+    fn multi_count(&self) -> usize {
+        let window = self.window().uid.0;
+        match &self.notebook.multi {
+            Some((w, picks)) if *w == window => picks.len(),
+            _ => 0,
+        }
+    }
+
+    /// The picks when `uid` is among two or more of them.
+    fn multi_with(&self, uid: u64) -> Option<Vec<u64>> {
+        let window = self.window().uid.0;
+        match &self.notebook.multi {
+            Some((w, picks)) if *w == window && picks.len() > 1 && picks.contains(&uid) => {
+                Some(picks.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// "3 chats picked · Group them · Remove from groups · Clear", at the
+    /// bottom of the page while two or more tabs are picked. Returns
+    /// whether it showed.
+    fn multi_bar_ui(&mut self, ui: &egui::Ui, page: Rect) -> bool {
+        let window = self.window().uid.0;
+        let open: Vec<u64> = self.window().tabs.iter().map(|t| t.uid.0).collect();
+        if let Some((w, picks)) = &mut self.notebook.multi
+            && *w == window
+        {
+            picks.retain(|u| open.contains(u));
+        }
+        let picks = match &self.notebook.multi {
+            Some((w, picks)) if *w == window && picks.len() > 1 => picks.clone(),
+            _ => return false,
+        };
+        let grouped = self
+            .window()
+            .tabs
+            .iter()
+            .any(|t| picks.contains(&t.uid.0) && t.group.is_some());
+        let theme = self.theme.tabs;
+        let accent = rgba(theme.selected.line.regular);
+        let text = rgba(theme.regular.text);
+        let (mut group, mut ungroup, mut clear) = (false, false, false);
+        egui::Area::new(ui.scope_id().with(("tab-multi", window)))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(pos2(page.center().x, page.bottom() - 52.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(rgba(self.theme.window.background))
+                    .stroke(egui::Stroke::new(1.0, accent))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let link = |ui: &mut egui::Ui, label: &str| {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(label).color(accent))
+                                        .sense(Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("{} chats picked", picks.len()))
+                                    .color(text),
+                            );
+                            group = link(ui, "Group them");
+                            if grouped {
+                                ungroup = link(ui, "Remove from groups");
+                            }
+                            clear = link(ui, "Clear");
+                            ui.label(
+                                egui::RichText::new("Drag one to move them all")
+                                    .color(text.gamma_multiply(0.5)),
+                            );
+                        });
+                    });
+            });
+        if group {
+            tab_groups::group_many(&mut self.window_mut().tabs, &picks);
+        }
+        if ungroup {
+            tab_groups::ungroup_many(&mut self.window_mut().tabs, &picks);
+        }
+        if group || ungroup {
+            self.session.save_layout();
+        }
+        if group || ungroup || clear {
+            self.notebook.multi = None;
+        }
+        true
     }
 
     /// Notes this window's tabs for undo; a change shows the toast.

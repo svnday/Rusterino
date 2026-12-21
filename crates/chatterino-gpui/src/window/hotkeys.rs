@@ -132,6 +132,12 @@ impl ChatWindow {
         if m.platform || m.function {
             return;
         }
+        // Escape lets go of the Ctrl+click picks.
+        if keystroke.key == "escape" && self.multi_picked() {
+            cx.stop_propagation();
+            self.clear_multi(cx);
+            return;
+        }
         // Ctrl+Z while the tab toast shows undoes the tab change.
         if keystroke.key == "z" && m.control && !m.alt && !m.shift && self.tab_undo_ready() {
             cx.stop_propagation();

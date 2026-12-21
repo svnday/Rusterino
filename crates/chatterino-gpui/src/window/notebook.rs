@@ -74,6 +74,9 @@ pub(super) struct Notebook {
     undo: HashMap<u64, tab_undo::TabUndo>,
     /// The note under the tabs saying what just changed.
     toast: Option<TabToast>,
+    /// Tabs picked with Ctrl+click (by window uid, tab uids), to group,
+    /// move or ungroup together.
+    multi: Option<(u64, Vec<u64>)>,
 }
 
 /// "Grouped xqc and soda · Undo": shown for a few seconds after a tab
@@ -532,7 +535,9 @@ impl ChatWindow {
             }
             None => self.notebook.panel_rect = None,
         }
-        if let Some(toast) = self.toast_element(view.layout.page, cx) {
+        if let Some(bar) = self.multi_bar(view.layout.page, cx) {
+            root = root.child(bar);
+        } else if let Some(toast) = self.toast_element(view.layout.page, cx) {
             root = root.child(toast);
         }
         // The dragged tab follows the pointer; where it would land shows
@@ -651,6 +656,159 @@ impl ChatWindow {
             }
             _ => root,
         }
+    }
+
+    /// Adds a tab to the Ctrl+click picks, or takes it out. The first
+    /// pick also takes the selected tab.
+    fn toggle_multi(&mut self, uid: u64, cx: &mut Context<Self>) {
+        let window = self.window().uid.0;
+        let selected = self.window().tabs.get(self.selected_tab()).map(|t| t.uid.0);
+        let picks = match &mut self.notebook.multi {
+            Some((w, picks)) if *w == window => picks,
+            _ => {
+                let picks = selected.filter(|&s| s != uid).into_iter().collect();
+                &mut self.notebook.multi.insert((window, picks)).1
+            }
+        };
+        match picks.iter().position(|&u| u == uid) {
+            Some(i) => {
+                picks.remove(i);
+            }
+            None => picks.push(uid),
+        }
+        if picks.is_empty() {
+            self.notebook.multi = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_multi(&mut self, cx: &mut Context<Self>) {
+        if self.notebook.multi.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether the tab is one of this window's Ctrl+click picks.
+    pub(super) fn in_multi(&self, uid: u64) -> bool {
+        let window = self.window().uid.0;
+        self.notebook
+            .multi
+            .as_ref()
+            .is_some_and(|(w, picks)| *w == window && picks.contains(&uid))
+    }
+
+    /// Whether this window has Ctrl+click picks.
+    pub(super) fn multi_picked(&self) -> bool {
+        self.multi_count() > 0
+    }
+
+    /// How many tabs this window has picked.
+    fn multi_count(&self) -> usize {
+        let window = self.window().uid.0;
+        match &self.notebook.multi {
+            Some((w, picks)) if *w == window => picks.len(),
+            _ => 0,
+        }
+    }
+
+    /// The picks of `window` when `uid` is among two or more of them.
+    fn multi_with(&self, window: u64, uid: u64) -> Option<Vec<u64>> {
+        match &self.notebook.multi {
+            Some((w, picks)) if *w == window && picks.len() > 1 && picks.contains(&uid) => {
+                Some(picks.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// "3 chats picked · Group them · Remove from groups · Clear", at the
+    /// bottom of the page while two or more tabs are picked.
+    fn multi_bar(&mut self, page: Rect, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let window = self.window().uid.0;
+        // Picks of closed tabs go.
+        let open: Vec<u64> = self.window().tabs.iter().map(|t| t.uid.0).collect();
+        if let Some((w, picks)) = &mut self.notebook.multi
+            && *w == window
+        {
+            picks.retain(|u| open.contains(u));
+        }
+        let picks = match &self.notebook.multi {
+            Some((w, picks)) if *w == window && picks.len() > 1 => picks.clone(),
+            _ => return None,
+        };
+        let grouped = picks.iter().any(|u| {
+            self.window()
+                .tabs
+                .iter()
+                .any(|t| t.uid.0 == *u && t.group.is_some())
+        });
+        let theme = &self.theme.tabs;
+        let accent = theme_color(theme.selected.line.regular);
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(6.0))
+                .rounded(px(3.0))
+                .text_color(accent)
+                .cursor_pointer()
+                .hover(move |s| s.bg(accent.opacity(0.15)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(label)
+        };
+        let group_picks = picks.clone();
+        let ungroup_picks = picks.clone();
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(accent)
+            .bg(theme_color(self.theme.window.background))
+            .shadow_lg()
+            .text_size(px(TAB_FONT_SIZE))
+            .text_color(theme_color(theme.regular.text))
+            .whitespace_nowrap()
+            .occlude()
+            .child(SharedString::from(format!("{} chats picked", picks.len())))
+            .child(button("multi-group", "Group them").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    tab_groups::group_many(&mut this.window_mut().tabs, &group_picks);
+                    this.notebook.multi = None;
+                    this.session.save_layout();
+                    cx.notify();
+                },
+            )))
+            .when(grouped, |row| {
+                row.child(
+                    button("multi-ungroup", "Remove from groups").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            tab_groups::ungroup_many(&mut this.window_mut().tabs, &ungroup_picks);
+                            this.notebook.multi = None;
+                            this.session.save_layout();
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+            .child(
+                button("multi-clear", "Clear")
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_multi(cx))),
+            )
+            .child(div().opacity(0.5).child("Drag one to move them all"));
+        Some(
+            div()
+                .absolute()
+                .left(px(page.x))
+                .top(px(page.y + page.h - 82.0))
+                .w(px(page.w))
+                .flex()
+                .justify_center()
+                .child(row)
+                .into_any_element(),
+        )
     }
 
     /// Notes this window's tabs for undo; a change shows the toast.
@@ -953,6 +1111,19 @@ impl ChatWindow {
                     .text_color(text_color)
                     .child(SharedString::from(info.title.clone())),
             );
+        // Picked with Ctrl+click.
+        if matches!(item, StripItem::Tab(_)) && self.in_multi(info.uid) {
+            let accent = theme_color(theme.selected.line.regular);
+            tab = tab.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(2.0))
+                    .border_2()
+                    .border_color(accent)
+                    .bg(accent.opacity(0.15)),
+            );
+        }
         // The live indicator: live wins over rerun.
         if view.show_live && (info.live.live || info.live.rerun) {
             let color = if info.live.live {
@@ -1028,6 +1199,16 @@ impl ChatWindow {
         tab.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                // Ctrl+click picks tabs to act on together.
+                if event.modifiers.control || event.modifiers.platform {
+                    if let StripItem::Tab(_) = item {
+                        this.toggle_multi(uid, cx);
+                    }
+                    return;
+                }
+                if !this.in_multi(uid) {
+                    this.clear_multi(cx);
+                }
                 // mousePressEvent: a press selects the tab and picks it up.
                 let at = (event.position.x.as_f32(), event.position.y.as_f32());
                 if let StripItem::Tab(index) = item {
@@ -1040,7 +1221,10 @@ impl ChatWindow {
                     drop: None,
                     start: at,
                     pointer: at,
-                    title: title.clone(),
+                    title: match this.multi_count() {
+                        n if n > 1 && this.in_multi(uid) => format!("{n} chats").into(),
+                        _ => title.clone(),
+                    },
                     from_panel: false,
                 });
                 cx.notify();
@@ -1267,6 +1451,21 @@ impl ChatWindow {
             && contains(&rect, pos)
         {
             let dragged = drag.dragged.clone();
+            let many = match &dragged {
+                Dragged::Tab(uid) => self.multi_with(drag.window, *uid),
+                Dragged::Group(_) => None,
+            };
+            if let Some(uids) = many {
+                let changed = self.with_window(drag.window, |this| {
+                    tab_groups::apply_drop_many(&mut this.window_mut().tabs, &uids, drop)
+                });
+                self.notebook.multi = None;
+                if changed == Some(true) {
+                    self.session.save_layout();
+                }
+                cx.notify();
+                return true;
+            }
             let changed = self.with_window(drag.window, |this| {
                 let tabs = &mut this.window_mut().tabs;
                 let core_drag = match &dragged {
@@ -1300,7 +1499,19 @@ impl ChatWindow {
                 .unwrap_or(false)
         {
             // Let go on empty tab bar: the chat leaves its group.
-            self.with_window(drag.window, |this| this.set_tab_group(uid, None, cx));
+            match self.multi_with(drag.window, uid) {
+                Some(uids) => {
+                    self.with_window(drag.window, |this| {
+                        tab_groups::ungroup_many(&mut this.window_mut().tabs, &uids);
+                    });
+                    self.notebook.multi = None;
+                    self.session.save_layout();
+                    cx.notify();
+                }
+                None => {
+                    self.with_window(drag.window, |this| this.set_tab_group(uid, None, cx));
+                }
+            }
         } else if out_of_panel
             && !over_tab
             && let Dragged::Tab(uid) = drag.dragged
