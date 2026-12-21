@@ -539,7 +539,7 @@ impl ChatWindow {
         // Each group has its own color: its item and its tabs carry it.
         let line_color = match &info.group {
             Some(name) if !(shape == TabShape::Pill && info.selected) => {
-                tab_groups::group_color(name)
+                tab_groups::group_color(&self.session.settings.get(&keys::TAB_GROUP_COLORS), name)
             }
             _ => line_color,
         };

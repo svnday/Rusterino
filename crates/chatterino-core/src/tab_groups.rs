@@ -264,23 +264,67 @@ pub fn new_group_name(tabs: &[Tab]) -> String {
         .expect("an unused name exists")
 }
 
-/// A group's color: a stable pick from a palette by its name, so it
-/// needs no saved setting and is the same in every window.
-pub fn group_color(name: &str) -> [u8; 4] {
+/// The colors a group can be given by hand, by name.
+pub const PALETTE: [(&str, [u8; 4]); 8] = [
+    ("Blue", [79, 195, 247, 255]),
+    ("Orange", [255, 183, 77, 255]),
+    ("Purple", [186, 104, 200, 255]),
+    ("Green", [129, 199, 132, 255]),
+    ("Red", [255, 138, 128, 255]),
+    ("Teal", [77, 208, 225, 255]),
+    ("Yellow", [255, 213, 79, 255]),
+    ("Pink", [240, 98, 146, 255]),
+];
+
+/// A group's own pick from the palette by its name, used until the user
+/// chooses one: stable, and the same in every window.
+pub fn auto_group_color(name: &str) -> [u8; 4] {
     use std::hash::{Hash, Hasher};
-    const PALETTE: [[u8; 4]; 8] = [
-        [79, 195, 247, 255],
-        [255, 183, 77, 255],
-        [186, 104, 200, 255],
-        [129, 199, 132, 255],
-        [255, 138, 128, 255],
-        [77, 208, 225, 255],
-        [255, 213, 79, 255],
-        [240, 98, 146, 255],
-    ];
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     name.hash(&mut hasher);
-    PALETTE[(hasher.finish() % 8) as usize]
+    PALETTE[(hasher.finish() % 8) as usize].1
+}
+
+type Colors = std::collections::BTreeMap<String, String>;
+
+fn parse_colors(saved: &str) -> Colors {
+    serde_json::from_str(saved).unwrap_or_default()
+}
+
+/// A group's color: the palette color the user chose for it (`saved` is
+/// the setting's JSON, group name to palette name), else its automatic one.
+pub fn group_color(saved: &str, name: &str) -> [u8; 4] {
+    let chosen = parse_colors(saved).remove(name);
+    chosen
+        .and_then(|c| PALETTE.iter().find(|(n, _)| *n == c).map(|(_, rgba)| *rgba))
+        .unwrap_or_else(|| auto_group_color(name))
+}
+
+/// The palette name chosen for a group, if any.
+pub fn chosen_color(saved: &str, name: &str) -> Option<String> {
+    parse_colors(saved).remove(name)
+}
+
+/// The setting's JSON with a group's color set (`None`: automatic).
+pub fn with_group_color(saved: &str, name: &str, color: Option<&str>) -> String {
+    let mut colors = parse_colors(saved);
+    match color {
+        Some(c) => colors.insert(name.to_owned(), c.to_owned()),
+        None => colors.remove(name),
+    };
+    if colors.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&colors).unwrap_or_default()
+    }
+}
+
+/// The color follows a group that is renamed.
+pub fn rename_group_color(saved: &str, from: &str, to: &str) -> String {
+    match chosen_color(saved, from) {
+        Some(c) => with_group_color(&with_group_color(saved, from, None), to.trim(), Some(&c)),
+        None => saved.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -305,6 +349,18 @@ mod tests {
         tabs.iter()
             .map(|t| t.custom_title.clone().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn chosen_colors_save_and_follow_renames() {
+        assert_eq!(group_color("", "A"), auto_group_color("A"));
+        let s = with_group_color("", "A", Some("Red"));
+        assert_eq!(group_color(&s, "A"), PALETTE[4].1);
+        let s = rename_group_color(&s, "A", "B");
+        assert_eq!(chosen_color(&s, "A"), None);
+        assert_eq!(group_color(&s, "B"), PALETTE[4].1);
+        assert_eq!(with_group_color(&s, "B", None), "");
+        assert_eq!(group_color("not json", "A"), auto_group_color("A"));
     }
 
     #[test]
