@@ -55,6 +55,18 @@ geometry() {
   echo "$X $Y $WIDTH $HEIGHT"
 }
 
+# What a person reading a failed run needs: the app's log and the windows.
+dump_debug() {
+  echo "--- app log (tail)"; tail -40 "$LOG" | cut -c1-240
+  echo "--- windows"
+  for w in $(xdotool search --name "" 2>/dev/null); do
+    echo "$w [$(xdotool getwindowname "$w" 2>/dev/null)] $(xdotool getwindowgeometry "$w" 2>/dev/null | tr '\n' ' ')"
+  done
+  echo "--- focus: $(xdotool getwindowfocus 2>/dev/null)"
+  shot final
+}
+die() { echo "$*"; failures=$((failures + 1)); dump_debug; exit 1; }
+
 # A picture of the screen, for the person reading a failure.
 shot() {
   [ -n "${SHOTS:-}" ] || return 0
@@ -81,22 +93,28 @@ click() { xdotool mousemove "$1" "$2"; sleep 0.15; xdotool click "${3:-1}"; slee
 multi_click() { xdotool mousemove "$1" "$2"; sleep 0.15; xdotool click --repeat "$3" --delay 90 1; sleep 0.3; }
 copy() { xdotool key ctrl+c; sleep 0.3; }
 
-main=$(wait_window "Rusterino") || { echo "the app has no window"; cat "$LOG"; exit 1; }
+main=$(wait_window "Rusterino") || die "the app has no window"
+xdotool windowfocus --sync "$main" 2>/dev/null
 read -r mx my mw mh <<<"$(geometry "$main")"
-# Wait for the demo chat to play its messages (this is the join loop).
+# Wait for the demo chat to play its messages (this is the join loop); a
+# slow machine takes longer.
 sleep 25
 
 # The main chat: a triple click picks the last message; Ctrl+C (the input
 # has the keys) copies it, time stamp first.
-clear_clipboard
-multi_click $((mx + mw / 2)) $((my + mh - 60)) 3
-copy
+for _ in 1 2 3 4 5 6; do
+  clear_clipboard
+  multi_click $((mx + mw / 2)) $((my + mh - 60)) 3
+  copy
+  case "$(xclip -o -selection clipboard 2>/dev/null)" in *:*) break ;; esac
+  sleep 10
+done
 expect_clip "chat: triple click selects, Ctrl+C copies" ":"
 
 # Search for one sender, so the list is short and sits at the bottom.
 click $((mx + mw / 2)) $((my + mh - 18))
 xdotool key ctrl+f
-search=$(wait_window "Searching in") || { echo "the search didn't open"; exit 1; }
+search=$(wait_window "Searching in") || die "the search didn't open"
 sleep 1
 xdotool windowfocus --sync "$search" 2>/dev/null
 xdotool type --delay 40 "from:newviewer"
@@ -158,7 +176,7 @@ fi
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"
-  tail -20 "$LOG"
+  dump_debug
   exit 1
 fi
 echo "all GPUI interaction checks passed"
