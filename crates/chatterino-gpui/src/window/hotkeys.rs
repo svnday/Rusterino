@@ -132,6 +132,12 @@ impl ChatWindow {
         if m.platform || m.function {
             return;
         }
+        // Ctrl+Z while the tab toast shows undoes the tab change.
+        if keystroke.key == "z" && m.control && !m.alt && !m.shift && self.tab_undo_ready() {
+            cx.stop_propagation();
+            self.undo_tab_change(cx);
+            return;
+        }
         let mut actions = hotkeys::pressed(&self.hotkeys.hotkeys, &key, m.control, m.alt, m.shift);
         // `Ctrl++` is `Ctrl` and the `+` key, typed with Shift on most
         // layouts.
