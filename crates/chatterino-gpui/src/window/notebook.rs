@@ -26,6 +26,7 @@ use gpui::{
 };
 
 mod menus;
+mod panel;
 
 use super::ChatWindow;
 use super::looks::TabShape;
@@ -61,6 +62,13 @@ pub(super) struct Notebook {
     wheel: f32,
     /// Where the account button is in the main window.
     account_button: Option<Rect>,
+    /// The group whose panel (its chats as small tabs) is open.
+    panel: Option<panel::OpenPanel>,
+    /// The panel a press outside just closed: the same press on its group
+    /// doesn't open it again.
+    panel_closed: Option<(String, std::time::Instant)>,
+    /// Where the open panel was drawn, by window.
+    panel_rect: Option<(u64, Rect)>,
 }
 
 /// A tab or group being dragged in its window's strip.
@@ -78,6 +86,8 @@ pub(super) struct TabDrag {
     start: (f32, f32),
     pointer: (f32, f32),
     title: SharedString,
+    /// Picked up from a group's panel: a click (no drag) pins it.
+    from_panel: bool,
 }
 
 impl TabDrag {
@@ -131,6 +141,8 @@ pub(super) struct NotebookView {
     /// Whether the window is active: tabs of inactive windows use the
     /// theme's "unfocused" colors.
     focused: bool,
+    /// The open group panel, if it is in this window.
+    panel: Option<panel::PanelView>,
 }
 
 impl NotebookView {
@@ -397,7 +409,7 @@ impl ChatWindow {
         self.notebook
             .pages
             .insert(uid, point(px(layout.page.x), px(layout.page.y)));
-        NotebookView {
+        let mut view = NotebookView {
             location,
             layout,
             items,
@@ -409,7 +421,10 @@ impl ChatWindow {
             show_live,
             compact,
             focused: window.is_window_active(),
-        }
+            panel: None,
+        };
+        view.panel = self.panel_layout(&view, &tabs, window);
+        view
     }
 
     /// The tab bar around `page` (the selected tab's splits).
@@ -490,6 +505,15 @@ impl ChatWindow {
             root = root.child(place(*line).bg(theme_color(theme.divider_line)));
         }
         let mut root = root.child(place(view.layout.page).child(page));
+        // The open group's panel, over the page.
+        match view.panel.take() {
+            Some(panel) => {
+                for element in self.panel_elements(panel, cx) {
+                    root = root.child(element);
+                }
+            }
+            None => self.notebook.panel_rect = None,
+        }
         // The dragged tab follows the pointer; where it would land shows
         // as an outline (grouping) or a bar (before or after the tab).
         match &self.notebook.drag {
@@ -809,6 +833,7 @@ impl ChatWindow {
                     start: at,
                     pointer: at,
                     title: title.clone(),
+                    from_panel: false,
                 });
                 cx.notify();
             }),
@@ -910,7 +935,7 @@ impl ChatWindow {
                     }
                     cx.notify();
                 } else {
-                    self.open_group_list(name, point(px(rect.x), px(rect.y + rect.h)), cx);
+                    self.toggle_group_panel(name, cx);
                 }
                 return;
             }
@@ -1016,6 +1041,19 @@ impl ChatWindow {
         let Some(drag) = self.notebook.drag.take() else {
             return false;
         };
+        // A click on a chat in a group's panel pins it (or puts it back).
+        if drag.from_panel && !drag.moving() {
+            if let Dragged::Tab(uid) = drag.dragged {
+                self.with_window(drag.window, |this| this.toggle_pin(uid, cx));
+            }
+            return true;
+        }
+        let out_of_panel = drag.from_panel && !self.on_panel(drag.window, pos);
+        let over_tab = self
+            .notebook
+            .bars
+            .get(&drag.window)
+            .is_some_and(|(_, tabs)| tabs.iter().any(|r| contains(r, pos)));
         // Let go over the item the drop was worked out for.
         if let Some((drop, rect)) = drag.drop
             && contains(&rect, pos)
@@ -1055,6 +1093,15 @@ impl ChatWindow {
         {
             // Let go on empty tab bar: the chat leaves its group.
             self.with_window(drag.window, |this| this.set_tab_group(uid, None, cx));
+        } else if out_of_panel
+            && !over_tab
+            && let Dragged::Tab(uid) = drag.dragged
+        {
+            // Pulled out of its group's panel and let go anywhere else.
+            self.with_window(drag.window, |this| this.set_tab_group(uid, None, cx));
+        }
+        if out_of_panel {
+            self.close_group_panel(cx);
         }
         true
     }
