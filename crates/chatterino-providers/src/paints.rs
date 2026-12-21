@@ -29,6 +29,28 @@ pub struct Stop {
     pub color: Rgba,
 }
 
+/// From this blur (the Gaussian's sigma, in pixels) on, a shadow is a
+/// [`SoftShadow`].
+const SOFT_SHADOW_MIN_SIGMA: f32 = 1.5;
+/// How much of its color a blurred name leaves behind its middle: the
+/// share of the name's box the ink covers.
+const SOFT_SHADOW_ALPHA: f32 = 0.45;
+/// Where the ink of a name lies in the height of its box, as fractions
+/// of it (ascenders to descenders).
+pub const INK_BAND: [f32; 2] = [0.16, 0.86];
+
+/// A blurred rectangle standing for a wide-blurred name (see
+/// [`DropShadow::soft`]): over the name's box, from [`INK_BAND`] of its
+/// height, shifted by `offset`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoftShadow {
+    pub offset: [f32; 2],
+    /// The blur's sigma in pixels.
+    pub sigma: f32,
+    /// Share of the shadow color's alpha, at the middle of the band.
+    pub alpha: f32,
+}
+
 /// `PaintDropShadow`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DropShadow {
@@ -42,6 +64,25 @@ impl DropShadow {
     /// `isValid`.
     pub fn is_valid(&self) -> bool {
         self.radius > 0.0
+    }
+
+    /// A shadow whose blur is so wide that the letters melt into one soft
+    /// band (what Qt's blur makes of `radius` 9, the "Emiru" glow): drawn
+    /// as a blurred rectangle over the name's ink (`SoftShadow`), which is
+    /// smooth, where copies of the text show ghost letters beside the
+    /// name. `None` for a narrow blur, which [`Self::blur_copies`] does.
+    pub fn soft(&self, large: bool) -> Option<SoftShadow> {
+        let radius = if large {
+            self.radius * 3.0
+        } else {
+            self.radius
+        };
+        let sigma = radius / 3.0;
+        (sigma >= SOFT_SHADOW_MIN_SIGMA).then_some(SoftShadow {
+            offset: [self.x_offset, self.y_offset],
+            sigma,
+            alpha: SOFT_SHADOW_ALPHA,
+        })
     }
 
     /// The shadow as copies of the text, for renderers that can't blur:
@@ -589,6 +630,22 @@ mod tests {
             .map(|([x, y], _)| (x - 1.0).hypot(*y))
             .fold(0.0, f32::max);
         assert!((far - 6.0).abs() < 1e-3, "{far}");
+    }
+
+    #[test]
+    fn wide_blurs_are_soft_bands_narrow_ones_copies() {
+        let shadow = |radius| DropShadow {
+            x_offset: 1.0,
+            y_offset: 0.0,
+            radius,
+            color: [255, 144, 192, 255],
+        };
+        // The "Emiru" glow: radius 3, three times that when large.
+        let band = shadow(3.0).soft(true).expect("a wide blur");
+        assert!((band.sigma - 3.0).abs() < 1e-6);
+        assert_eq!(band.offset, [1.0, 0.0]);
+        assert!(shadow(3.0).soft(false).is_none(), "sigma 1 stays copies");
+        assert!(shadow(1.0).soft(true).is_none(), "sigma 1 stays copies");
     }
 
     #[test]
