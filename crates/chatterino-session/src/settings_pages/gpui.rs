@@ -50,7 +50,7 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::checkbox("Reduce motion", &keys::REDUCE_MOTION)
-            .tooltip("Menus and dialogs appear at once instead of fading in."),
+            .tooltip("Menus and dialogs appear at once instead of fading in, and the wheel scrolls without gliding. Also on while Windows' \"Animation effects\" is off (Settings > Accessibility > Visual effects)."),
     );
     l.add(
         Widget::checkbox("Rounded popup windows (new popups)", &keys::ROUNDED_POPUPS)

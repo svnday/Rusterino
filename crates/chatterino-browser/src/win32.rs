@@ -329,3 +329,23 @@ pub fn flash_window(window: isize, until_focused: bool) {
         FlashWindowEx(&info);
     }
 }
+
+/// Windows' "Animation effects" (Settings > Accessibility > Visual
+/// effects): `false` when the user turned window animations off.
+pub fn system_animations() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut on: i32 = 1;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to `on`, which
+    // outlives the call.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            ptr::from_mut(&mut on).cast(),
+            0,
+        )
+    };
+    ok == 0 || on != 0
+}

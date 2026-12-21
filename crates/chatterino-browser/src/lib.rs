@@ -21,4 +21,4 @@ mod win32;
 /// The frosted window backdrop of the GPUI Prism look; it lives here
 /// because this crate holds the app's only unsafe (Win32) code.
 #[cfg(windows)]
-pub use win32::{flash_window, set_frosted_backdrop, set_topmost};
+pub use win32::{flash_window, set_frosted_backdrop, set_topmost, system_animations};

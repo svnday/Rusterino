@@ -103,7 +103,7 @@ impl SettingsWindow {
             custom: PARTS.iter().map(|p| custom.contains_key(p.id)).collect(),
             theme,
             family: family.clone(),
-            reduce_motion: settings.get(&chatterino_settings::keys::REDUCE_MOTION),
+            reduce_motion: super::super::polish::reduce_motion(settings),
         })
     }
 
