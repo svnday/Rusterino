@@ -16,8 +16,9 @@ use gpui::{
 
 use super::ChatWindow;
 use super::dialogs::Dialog;
+use super::selection::LocalSelection;
 use crate::input::{Cancelled, ChatInput, InputEvent};
-use crate::message::{Assets, message_row, theme_color};
+use crate::message::theme_color;
 
 const SEARCH_SIZE: (f32, f32) = (400.0, 600.0);
 
@@ -37,10 +38,25 @@ pub(super) struct SearchDialog {
     /// The query the results are for.
     searched: Option<String>,
     focus: bool,
+    selection: LocalSelection,
     _events: [Subscription; 2],
 }
 
 impl SearchDialog {
+    pub(super) fn messages(&self) -> super::dialog_messages::Messages<'_> {
+        super::dialog_messages::Messages {
+            selection: &self.selection,
+            shown: &self.results,
+            split: self.split,
+            channel: None,
+            hide_reply_context: false,
+        }
+    }
+
+    pub(super) fn selection_mut(&mut self) -> &mut LocalSelection {
+        &mut self.selection
+    }
+
     pub(super) fn title(&self) -> String {
         self.title.clone()
     }
@@ -89,10 +105,11 @@ impl ChatWindow {
         let colors = self.input_colors();
         let query = cx.new(|cx| ChatInput::new(colors, cx));
         // Typing redraws the results.
-        let edited = cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
-            if *event == InputEvent::Edited {
-                cx.notify();
-            }
+        let edited = cx.subscribe(&query, move |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Edited => cx.notify(),
+            // Nothing selected in the box: the results' selection.
+            InputEvent::Copy => this.copy_dialog_selection(id, cx),
+            _ => {}
         });
         // The "delete" popup hotkey (Escape) closes it.
         let cancelled = cx.subscribe(&query, move |this, _, _: &Cancelled, cx| {
@@ -110,37 +127,10 @@ impl ChatWindow {
             searched: None,
             split,
             focus: true,
+            selection: LocalSelection::default(),
             _events: [edited, cancelled],
         };
         self.open_dialog(id, Dialog::Search(Box::new(dialog)), SEARCH_SIZE, cx);
-    }
-
-    /// A search result's row.
-    fn search_result(&mut self, id: u64, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Dialog::Search(dialog)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
-            return div().into_any_element();
-        };
-        let Some(message) = dialog.results.get(index).cloned() else {
-            return div().into_any_element();
-        };
-        // Several channels' messages share numbers: number them by place.
-        let seq = if dialog.multi {
-            index as u64
-        } else {
-            message.seq
-        };
-        let on_action = Self::dialog_on_action(dialog.split, cx);
-        let mut assets = Assets {
-            on_action: &on_action,
-            // Dialogs have no text selection.
-            on_layout: None,
-            selection: None,
-            can_reply: false,
-            images: &mut self.images,
-            badges: &self.session.emotes.badges,
-            channel: &message.channel,
-        };
-        message_row(seq, &message, &self.style, &mut assets)
     }
 
     pub(super) fn render_search(
@@ -158,12 +148,25 @@ impl ChatWindow {
         let query = dialog.query.read(cx).text().trim().to_owned();
         if dialog.searched.as_deref() != Some(query.as_str()) {
             let predicates = search::parse_predicates(&query);
+            let multi = dialog.multi;
             dialog.results = dialog
                 .snapshot
                 .iter()
                 .filter(|m| !(hide_similar && m.similar) && search::matches(&predicates, m))
-                .cloned()
+                .enumerate()
+                .map(|(n, m)| {
+                    // Several channels' messages share numbers: number
+                    // them by place.
+                    if multi {
+                        let mut renumbered = (**m).clone();
+                        renumbered.seq = n as u64;
+                        Arc::new(renumbered)
+                    } else {
+                        Arc::clone(m)
+                    }
+                })
                 .collect();
+            dialog.selection = LocalSelection::default();
             dialog.list.reset(dialog.results.len());
             dialog.searched = Some(query);
         }
@@ -209,21 +212,25 @@ impl ChatWindow {
                 .pt(px(8.0))
                 .text_color(theme_color(self.theme.messages.text_colors.system))
                 .child(SharedString::from("No messages found"))
+                .into_any_element()
         } else {
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .font_family(self.style.font.clone())
-                .text_size(self.style.font_size)
-                .child(
-                    list(dialog.list.clone(), move |index, _, cx| {
-                        this.upgrade().map_or_else(
-                            || div().into_any_element(),
-                            |this| this.update(cx, |this, cx| this.search_result(id, index, cx)),
-                        )
-                    })
-                    .size_full(),
-                )
+            self.selectable_messages(
+                id,
+                div().id(("search-results", id)).flex_1().overflow_hidden(),
+                cx,
+            )
+            .font_family(self.style.font.clone())
+            .text_size(self.style.font_size)
+            .child(
+                list(dialog.list.clone(), move |index, _, cx| {
+                    this.upgrade().map_or_else(
+                        || div().into_any_element(),
+                        |this| this.update(cx, |this, cx| this.dialog_row(id, index, cx)),
+                    )
+                })
+                .size_full(),
+            )
+            .into_any_element()
         };
         div()
             .size_full()

@@ -20,7 +20,7 @@ use super::dialogs::Dialog;
 use super::selection::LocalSelection;
 use super::typing::complete;
 use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
-use crate::message::{Assets, message_row, theme_color};
+use crate::message::theme_color;
 
 const THREAD_SIZE: (f32, f32) = (400.0, 400.0);
 
@@ -51,6 +51,21 @@ impl ThreadDialog {
             self.root.sender.login.as_deref().unwrap_or_default(),
             self.channel
         )
+    }
+
+    pub(super) fn messages(&self) -> super::dialog_messages::Messages<'_> {
+        super::dialog_messages::Messages {
+            selection: &self.selection,
+            shown: &self.shown,
+            split: Some(self.split),
+            channel: Some(&self.channel),
+            // In the thread, replies don't say what they reply to.
+            hide_reply_context: true,
+        }
+    }
+
+    pub(super) fn selection_mut(&mut self) -> &mut LocalSelection {
+        &mut self.selection
     }
 
     /// `autoCloseThreadPopup` closes it when it loses the focus, unless
@@ -167,7 +182,7 @@ impl ChatWindow {
         };
         match event {
             InputEvent::Edited => thread.tab = None,
-            InputEvent::Copy => self.copy_thread_selection(id, cx),
+            InputEvent::Copy => self.copy_dialog_selection(id, cx),
             InputEvent::Complete(forward) => {
                 let Some(channel) = self.session.state.channel(&thread.channel) else {
                     return;
@@ -216,43 +231,6 @@ impl ChatWindow {
         }
     }
 
-    fn thread_selection_end(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(Dialog::Thread(t)) = self.dialogs.get_mut(id) {
-            t.selection.release();
-            cx.notify();
-        }
-    }
-
-    /// Ctrl+C in the thread's box with nothing selected there: the
-    /// thread's selected text.
-    fn copy_thread_selection(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(Dialog::Thread(thread)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
-            return;
-        };
-        if thread.selection.is_empty() {
-            return;
-        }
-        let channel = thread.channel.clone();
-        let on_action = Self::dialog_on_action(Some(thread.split), cx);
-        let mut assets = Assets {
-            on_action: &on_action,
-            on_layout: None,
-            selection: None,
-            can_reply: false,
-            images: &mut self.images,
-            badges: &self.session.emotes.badges,
-            channel: &channel,
-        };
-        let reply_context = std::mem::replace(&mut self.style.reply_context, false);
-        let text = thread
-            .selection
-            .text(&thread.shown, &self.style, &mut assets);
-        self.style.reply_context = reply_context;
-        if let Some(text) = text {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        }
-    }
-
     /// "Subscribe to thread".
     fn toggle_thread_subscription(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(Dialog::Thread(thread)) = self.dialogs.get_mut(id) else {
@@ -272,34 +250,6 @@ impl ChatWindow {
             }
         }
         cx.notify();
-    }
-
-    /// The thread's message at `index`.
-    fn thread_message(&mut self, id: u64, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Dialog::Thread(thread)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
-            return div().into_any_element();
-        };
-        let Some(message) = thread.shown.get(index).cloned() else {
-            return div().into_any_element();
-        };
-        let channel = thread.channel.clone();
-        let on_action = Self::dialog_on_action(Some(thread.split), cx);
-        let on_layout = thread.selection.on_layout();
-        let selection = thread.selection.items(&thread.shown, index);
-        let mut assets = Assets {
-            on_action: &on_action,
-            can_reply: false,
-            on_layout: Some(&on_layout),
-            selection,
-            images: &mut self.images,
-            badges: &self.session.emotes.badges,
-            channel: &channel,
-        };
-        // In the thread, replies don't say what they reply to.
-        let reply_context = std::mem::replace(&mut self.style.reply_context, false);
-        let row = message_row(message.seq, &message, &self.style, &mut assets);
-        self.style.reply_context = reply_context;
-        row
     }
 
     pub(super) fn render_reply_thread(
@@ -394,37 +344,11 @@ impl ChatWindow {
                 })
         });
         let this = cx.weak_entity();
-        let messages = div()
-            .id(("thread-messages", id))
-            .flex_1()
-            .overflow_hidden()
-            // Dragging selects text.
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    if let Some(Dialog::Thread(t)) = this.dialogs.get_mut(id) {
-                        t.selection.press(event.position);
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_move(
-                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    let held = event.pressed_button == Some(gpui::MouseButton::Left);
-                    if let Some(Dialog::Thread(t)) = this.dialogs.get_mut(id)
-                        && t.selection.drag(event.position, held)
-                    {
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.thread_selection_end(id, cx)),
-            )
-            .on_mouse_up_out(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.thread_selection_end(id, cx)),
+        let messages = self
+            .selectable_messages(
+                id,
+                div().id(("thread-messages", id)).flex_1().overflow_hidden(),
+                cx,
             )
             .bg(theme_color(self.theme.messages.backgrounds.regular))
             .font_family(self.style.font.clone())
@@ -433,7 +357,7 @@ impl ChatWindow {
                 list(thread.list.clone(), move |index, _, cx| {
                     this.upgrade().map_or_else(
                         || div().into_any_element(),
-                        |this| this.update(cx, |this, cx| this.thread_message(id, index, cx)),
+                        |this| this.update(cx, |this, cx| this.dialog_row(id, index, cx)),
                     )
                 })
                 .size_full(),

@@ -536,9 +536,34 @@ impl ChatWindow {
             navigated: false,
         };
         self.set_reply(split, Some(target), cx);
-        if let Some(entry) = self.inputs.get(&split) {
-            window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+        self.focus_split_input(split, window, cx);
+    }
+
+    /// Puts the keys in `split`'s input. From a dialog's window (`window`
+    /// is not the main one) the main window takes them on its next draw.
+    pub(super) fn focus_split_input(
+        &mut self,
+        split: SplitId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.inputs.get(&split) else {
+            return;
+        };
+        let handle = entry.input.read(cx).focus_handle(cx);
+        let here = window.window_handle();
+        if !self.dialogs.open.values().any(|o| o.window == Some(here)) {
+            window.focus(&handle, cx);
+            return;
         }
+        self.focus_split = Some(split);
+        self.focus_input = true;
+        if let Some(main) = self.window_handle {
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+        cx.notify();
     }
 
     /// The id of the message `split`'s reply was walked to with
