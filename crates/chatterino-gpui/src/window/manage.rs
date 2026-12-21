@@ -89,6 +89,8 @@ pub(super) fn close_tab(window: &mut layout::Window, index: usize) {
         return;
     }
     let was_selected = window.tabs.remove(index).selected;
+    // A group left with one tab ends.
+    chatterino_core::tab_groups::dissolve_lone_groups(&mut window.tabs);
     if window.tabs.is_empty() {
         window.tabs.push(Tab::new(SplitTree::default()));
     }

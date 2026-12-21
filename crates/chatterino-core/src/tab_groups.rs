@@ -284,10 +284,17 @@ pub fn set_group(tabs: &mut Vec<Tab>, index: usize, group: Option<String>) -> us
         return index;
     }
     let anchor_group = group.clone().or_else(|| tabs[index].group.clone());
+    let old_group = tabs[index].group.clone();
     if tabs[index].group != group {
         tabs[index].pinned = false;
     }
-    tabs[index].group = group;
+    tabs[index].group = group.clone();
+    // The group it left keeps only one chat: that one is a plain tab again.
+    if old_group != group
+        && let Some(old) = old_group
+    {
+        dissolve_if_alone(tabs, &old);
+    }
     let Some(anchor_group) = anchor_group else {
         return index;
     };
@@ -304,6 +311,23 @@ pub fn set_group(tabs: &mut Vec<Tab>, index: usize, group: Option<String>) -> us
     let to = if last > index { last } else { last + 1 };
     tabs.insert(to, tab);
     to
+}
+
+/// A group left with a single tab is no group: that tab goes back to being
+/// a plain tab.
+pub fn dissolve_if_alone(tabs: &mut [Tab], name: &str) {
+    let mut members = tabs.iter_mut().filter(|t| t.group.as_deref() == Some(name));
+    if let (Some(only), None) = (members.next(), members.next()) {
+        only.group = None;
+        only.pinned = false;
+    }
+}
+
+/// Ends every group with a single tab (after tabs were closed).
+pub fn dissolve_lone_groups(tabs: &mut [Tab]) {
+    for name in group_names(tabs) {
+        dissolve_if_alone(tabs, &name);
+    }
 }
 
 /// Drops the tab at `dragged` onto the tab at `target`: it joins the
@@ -468,16 +492,16 @@ mod tests {
 
     #[test]
     fn a_grouped_tab_put_among_loose_ones_leaves_its_group() {
-        let mut t = tabs(&[Some("g"), Some("g"), None]);
+        let mut t = tabs(&[Some("g"), Some("g"), Some("g"), None]);
         let uid = t[0].uid;
         let drop = Drop::Insert {
-            target: 2,
+            target: 3,
             after: true,
         };
         assert!(apply_drop(&mut t, &Drag::Tab(0), drop));
         // It left the group and sits after the loose tab, at the end.
-        assert_eq!(t[2].uid, uid);
-        assert_eq!(t[2].group, None);
+        assert_eq!(t[3].uid, uid);
+        assert_eq!(t[3].group, None);
         assert_eq!(t[0].group.as_deref(), Some("g"));
     }
 
@@ -513,6 +537,23 @@ mod tests {
             t.iter().map(|x| x.uid).collect::<Vec<_>>(),
             [uids[1], uids[2], uids[0]]
         );
+    }
+
+    #[test]
+    fn a_group_left_with_one_tab_ends() {
+        let mut t = tabs(&[Some("g"), Some("g"), None]);
+        set_group(&mut t, 0, None);
+        assert!(t.iter().all(|x| x.group.is_none()));
+        let mut t = tabs(&[Some("g"), Some("g"), Some("h"), Some("h")]);
+        assert!(apply_drop(&mut t, &Drag::Tab(0), Drop::Merge(2)));
+        assert_eq!(
+            t.iter().filter(|x| x.group.as_deref() == Some("h")).count(),
+            3
+        );
+        assert!(t.iter().all(|x| x.group.as_deref() != Some("g")));
+        let mut t = tabs(&[Some("g"), None]);
+        dissolve_lone_groups(&mut t);
+        assert!(t[0].group.is_none());
     }
 
     #[test]
