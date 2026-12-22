@@ -23,4 +23,4 @@ mod store;
 pub use loopback::{Loopback, LoopbackOptions, RedirectHost, SignInError};
 pub use pkce::{Pkce, random_state};
 pub use secret::Secret;
-pub use store::{MAX_ENTRY_CHARS, SecretStore, StoreError};
+pub use store::{EntryLock, MAX_ENTRY_CHARS, SecretStore, StoreError};

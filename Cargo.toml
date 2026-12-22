@@ -17,6 +17,7 @@ chatterino-gpui = { path = "crates/chatterino-gpui" }
 chatterino-helix = { path = "crates/chatterino-helix" }
 chatterino-irc = { path = "crates/chatterino-irc" }
 chatterino-kick = { path = "crates/chatterino-kick" }
+chatterino-kick-api = { path = "crates/chatterino-kick-api" }
 chatterino-eventsub = { path = "crates/chatterino-eventsub" }
 chatterino-liveupdates = { path = "crates/chatterino-liveupdates" }
 chatterino-session = { path = "crates/chatterino-session" }
@@ -72,6 +73,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
+unicode-segmentation = "1"
 url = "2"
 webbrowser = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
