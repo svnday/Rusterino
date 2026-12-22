@@ -52,6 +52,9 @@ in the next stable release.
   could take gigabytes. Emotes use their smaller size instead.
 - **Tabs that didn't light up**: a message that arrived together with a chat's
   history, or was replaced right away, didn't mark its tab.
+- **Tab groups without a color** (both renderers): right-click a group and pick
+  Group Color > None, or turn off "Show tab group colors" in the General
+  settings for all groups at once. Their line then looks like any other tab's.
 - **Smaller gaps around emotes** (GPUI): emotes made their line, and the space
   above the message, taller than Chatterino does. Now they overlap their line
   a little, as in Chatterino, so messages sit closer together.
