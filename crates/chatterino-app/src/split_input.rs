@@ -24,8 +24,8 @@
 //! editing and become spaces on send.
 
 use chatterino_core::completion::{
-    self, CommandItem, CompletionKind, CompletionSettings, CompletionSources, PopupItem,
-    TabCompletion,
+    self, CommandItem, CompletionKind, CompletionSettings, CompletionSources, PluginCompletions,
+    PopupItem, TabCompletion,
 };
 use chatterino_core::input_history::{HistorySearch, InputHistory, SearchStatus};
 use chatterino_core::{Channel, Message};
@@ -881,9 +881,17 @@ impl SplitInput {
         };
         let prefix = self.ignored_prefix();
         let tab = &mut self.tab;
-        let Some((text, new_cursor)) =
-            completion::press_tab(&self.text, cursor, tab, forward, &prefix, &sources)
-        else {
+        let request = completion::completion_request(&self.text, cursor, tab.as_ref(), &prefix);
+        let done = completion::press_tab(
+            &self.text,
+            cursor,
+            tab,
+            forward,
+            request.as_ref(),
+            PluginCompletions::default(),
+            &sources,
+        );
+        let Some((text, new_cursor)) = done else {
             return;
         };
         self.text = text;

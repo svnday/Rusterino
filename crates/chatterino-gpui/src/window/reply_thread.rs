@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use chatterino_core::Message;
-use chatterino_core::completion::{CompletionSources, TabCompletion, press_tab};
+use chatterino_core::completion::{self, CompletionSources, PluginCompletions, TabCompletion};
 use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_core::platform;
@@ -167,9 +167,18 @@ impl ChatWindow {
                     commands: &commands::completion_items(&self.commands),
                     settings: chatterino_session::completion_settings(&self.session.settings),
                 };
-                if let Some((text, cursor)) =
-                    press_tab(&text, cursor, &mut thread.tab, forward, "", &sources)
-                {
+                let tab = &mut thread.tab;
+                let request = completion::completion_request(&text, cursor, tab.as_ref(), "");
+                let done = completion::press_tab(
+                    &text,
+                    cursor,
+                    tab,
+                    forward,
+                    request.as_ref(),
+                    PluginCompletions::default(),
+                    &sources,
+                );
+                if let Some((text, cursor)) = done {
                     thread
                         .input
                         .update(cx, |input, cx| input.set_text_and_cursor(&text, cursor, cx));

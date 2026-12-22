@@ -254,10 +254,11 @@ fn commands_path() -> Option<PathBuf> {
     settings_dir().map(|d| d.join("commands.json"))
 }
 
-/// The commands tab completion offers: custom, then built-in, then
-/// Twitch's (`CommandSource::initializeItems`).
+/// The commands tab completion offers: those of plugins, then custom, then
+/// built-in, then Twitch's (`CommandSource::initializeItems`).
 pub fn completion_items(commands: &Commands) -> Vec<chatterino_core::completion::CommandItem> {
     chatterino_core::completion::command_items(
+        commands.plugin_commands().iter().map(String::as_str),
         commands.custom_commands().iter().map(|c| c.name.as_str()),
         commands.builtin_names().iter().map(String::as_str),
     )
@@ -324,6 +325,8 @@ pub fn run_input(
             }
             command(host, &ctx)
         }
+        // Nothing registers any yet.
+        Execution::Plugin { .. } => String::new(),
     };
     host.send_reply(channel, &send, reply_to);
 }
