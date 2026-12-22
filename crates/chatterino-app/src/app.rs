@@ -960,6 +960,7 @@ impl ChatterinoApp {
         self.select_tab(index);
         if let Some(split) = split {
             self.focused = Some(split);
+            self.focus_input = HashSet::from([split]);
         }
     }
 

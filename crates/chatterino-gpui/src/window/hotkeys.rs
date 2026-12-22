@@ -221,7 +221,8 @@ impl ChatWindow {
             .inputs
             .iter()
             .find(|(_, split)| split.input.focus_handle(cx).is_focused(window))
-            .map(|(id, _)| *id);
+            .map(|(id, _)| *id)
+            .or_else(|| self.searching_emotes_for(window, cx));
         match focused {
             Some(id) if shown(id) => self.focus_split = focused,
             // It was dropped in another window, say. An input that isn't
