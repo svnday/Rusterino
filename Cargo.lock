@@ -1187,6 +1187,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatterino-kick"
+version = "0.3.0"
+dependencies = [
+ "chatterino-providers",
+ "chatterino-twitch",
+ "chrono",
+ "fastrand",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+]
+
+[[package]]
 name = "chatterino-liveupdates"
 version = "0.3.0"
 dependencies = [
