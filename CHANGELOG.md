@@ -25,6 +25,11 @@ in the next stable release.
   download by hand to get this version.
 - **Updates that fail say why**, installed or portable, and can be tried again
   from the update popup.
+- **Huge animated images** (GPUI): an image whose frames would take more than
+  20 MB of memory isn't loaded any more, as in Chatterino. A small GIF file
+  could take gigabytes. Emotes use their smaller size instead.
+- **Tabs that didn't light up**: a message that arrived together with a chat's
+  history, or was replaced right away, didn't mark its tab.
 
 ## 0.4.0
 

@@ -143,36 +143,6 @@ impl SplitInput {
     }
 }
 
-/// One Tab press: starts a completion or steps the running one, and
-/// gives the new text and cursor (in characters) when there is a match.
-pub(super) fn complete(
-    text: &str,
-    cursor: usize,
-    tab: &mut Option<TabCompletion>,
-    forward: bool,
-    ignored_prefix: &str,
-    sources: &CompletionSources<'_>,
-) -> Option<(String, usize)> {
-    match tab.as_mut() {
-        Some(tab) => tab.step(forward),
-        None => {
-            let (query, _) = completion::text_under_cursor(text, cursor);
-            if query.chars().count() <= 1 {
-                return None;
-            }
-            let first = completion::is_first_word(text, cursor, ignored_prefix);
-            let completions = completion::tab_completions(&query, first, sources);
-            // An empty list still counts as a completion in progress.
-            *tab = Some(TabCompletion {
-                completions,
-                row: 0,
-            });
-        }
-    }
-    let current = tab.as_ref()?.current()?;
-    Some(completion::insert_tab_completion(text, cursor, current))
-}
-
 impl ChatWindow {
     pub(super) fn input_event(
         &mut self,
@@ -273,7 +243,8 @@ impl ChatWindow {
             .as_ref()
             .map(|reply| format!("{} ", reply.prefix()))
             .unwrap_or_default();
-        let done = complete(&text, cursor, &mut entry.tab, forward, &prefix, &sources);
+        let tab = &mut entry.tab;
+        let done = completion::press_tab(&text, cursor, tab, forward, &prefix, &sources);
         if let Some((text, cursor)) = done {
             entry.input.update(cx, |input, cx| {
                 input.set_text_and_cursor(&text, cursor, cx);
@@ -746,35 +717,7 @@ impl ChatWindow {
 
 #[cfg(test)]
 mod tests {
-    use chatterino_core::Channel;
-    use chatterino_core::completion::{CommandItem, CompletionSettings};
-
     use super::*;
-
-    #[test]
-    fn tab_cycles_through_the_matching_commands() {
-        let channel = Channel::new("forsen");
-        let commands: Vec<CommandItem> = ["ban", "banid", "me"]
-            .iter()
-            .map(|name| CommandItem {
-                name: (*name).to_owned(),
-                prefix: "/".to_owned(),
-            })
-            .collect();
-        let sources = CompletionSources {
-            channel: &channel,
-            commands: &commands,
-            settings: CompletionSettings::default(),
-        };
-        let mut tab = None;
-        let (first, cursor) = complete("/ba", 3, &mut tab, true, "", &sources).unwrap();
-        assert!(first.starts_with("/ban"), "{first}");
-        let (second, cursor) = complete(&first, cursor, &mut tab, true, "", &sources).unwrap();
-        assert_ne!(first, second);
-        assert!(second.starts_with("/ban"), "{second}");
-        let (back, _) = complete(&second, cursor, &mut tab, false, "", &sources).unwrap();
-        assert_eq!(back, first);
-    }
 
     #[test]
     fn reply_prefix_comes_and_goes() {
@@ -816,18 +759,5 @@ mod tests {
         assert_eq!(popup_first_row(19, 20), 12);
         // Fewer rows than fit: all of them.
         assert_eq!(popup_first_row(2, 3), 0);
-    }
-
-    #[test]
-    fn one_letter_does_not_complete() {
-        let channel = Channel::new("forsen");
-        let sources = CompletionSources {
-            channel: &channel,
-            commands: &[],
-            settings: CompletionSettings::default(),
-        };
-        let mut tab = None;
-        assert_eq!(complete("a", 1, &mut tab, true, "", &sources), None);
-        assert!(tab.is_none());
     }
 }

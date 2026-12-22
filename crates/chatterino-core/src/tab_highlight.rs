@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Channel, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL};
+use crate::{Channel, MENTIONS_CHANNEL, Message, MessageLog, WHISPERS_CHANNEL};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HighlightState {
@@ -17,7 +17,7 @@ pub enum HighlightState {
     Highlighted,
 }
 
-/// What a new message in `channel` asks of its tab (`messageAddedAtEnd`);
+/// What a new message in `channel` asks of its tab (`messageAppended`);
 /// `None` for messages flagged `DoNotTriggerNotification`: history, system
 /// lines other than sub notices, and whispers copied into other channels.
 pub fn request_for(
@@ -46,8 +46,8 @@ pub fn request_for(
 /// Remembers how far each channel was scanned and the state of each tab.
 #[derive(Debug, Default)]
 pub struct TabHighlights {
-    /// Per channel: its log identity and how many pushes were seen.
-    seen: HashMap<String, (u64, u64, u64)>,
+    /// Per channel: its message log at the last scan.
+    seen: HashMap<String, MessageLog>,
     /// Per tab, the channels that asked it to highlight
     /// (`highlightSources_`).
     states: HashMap<u64, HashMap<String, HighlightState>>,
@@ -55,27 +55,24 @@ pub struct TabHighlights {
 
 impl TabHighlights {
     /// The strongest request among messages added to `channel` since the
-    /// last scan. The first scan, and one after the log was restructured
-    /// (history inserted), only notes the position.
+    /// last scan, also of those that were replaced or removed by now. The
+    /// first scan only notes the position.
     pub fn scan(&mut self, channel: &Channel, highlight_mentions: bool) -> HighlightState {
         let log = channel.message_log();
-        let key = (log.channel, log.structure, log.pushed);
-        let previous = self.seen.insert(channel.name.clone(), key);
-        let Some((id, structure, pushed)) = previous else {
+        let Some(seen) = self.seen.insert(channel.name.clone(), log) else {
             return HighlightState::None;
         };
-        if id != log.channel || structure != log.structure {
+        if seen.channel != log.channel {
             return HighlightState::None;
         }
-        let new = log.pushed.saturating_sub(pushed) as usize;
-        channel
-            .messages
-            .iter()
-            .rev()
-            .take(new)
-            .filter_map(|m| request_for(m, &channel.name, highlight_mentions))
-            .max()
-            .unwrap_or_default()
+        let highlighted = log.asked_highlight > seen.asked_highlight;
+        if highlighted && (highlight_mentions || channel.name != MENTIONS_CHANNEL) {
+            HighlightState::Highlighted
+        } else if highlighted || log.asked_new > seen.asked_new {
+            HighlightState::NewMessage
+        } else {
+            HighlightState::None
+        }
     }
 
     /// `NotebookTab::updateHighlightState`: `channel` raises a tab that
@@ -166,6 +163,38 @@ mod tests {
         tabs.scan(&channel, true);
         channel.push(msg(true, true));
         assert_eq!(tabs.scan(&channel, true), HighlightState::None);
+    }
+
+    #[test]
+    fn a_new_line_counts_whatever_happens_to_it() {
+        let mut tabs = TabHighlights::default();
+        let mut channel = Channel::new("a");
+        tabs.scan(&channel, true);
+        // Replaced before anyone looked, by one that is no highlight.
+        channel.push(msg(true, false));
+        channel.replace_at(0, msg(false, false));
+        assert_eq!(tabs.scan(&channel, true), HighlightState::Highlighted);
+        // Older chat was loaded in the same moment.
+        channel.push(msg(false, false));
+        channel.add_messages_at_start(vec![msg(true, true)]);
+        assert_eq!(tabs.scan(&channel, true), HighlightState::NewMessage);
+        assert_eq!(tabs.scan(&channel, true), HighlightState::None);
+    }
+
+    #[test]
+    fn a_changed_old_line_marks_nothing() {
+        for name in ["a", MENTIONS_CHANNEL] {
+            let mut tabs = TabHighlights::default();
+            let mut channel = Channel::new("");
+            channel.name = name.to_owned();
+            channel.push(msg(false, false));
+            channel.push(msg(true, false));
+            tabs.scan(&channel, true);
+            channel.replace_at(0, msg(true, false));
+            channel.replace_at(1, msg(true, false));
+            channel.update_message(1, |m| m.highlighted = false);
+            assert_eq!(tabs.scan(&channel, true), HighlightState::None, "{name}");
+        }
     }
 
     #[test]

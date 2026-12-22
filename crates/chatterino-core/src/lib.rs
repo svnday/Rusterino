@@ -88,10 +88,11 @@ use highlights::{
 };
 use ignores::{IgnoreParams, IgnoreSettings};
 use platform::Platform;
+use tab_highlight::HighlightState;
 
 pub use message::{Header, HeaderKind, Message, MessageKind, Rare, RareParts, Rgb, Sender};
 pub use message_id::{IdText, MessageId};
-pub use words::{Button, EmoteSets, Layers, Mention, Word, WordAction};
+pub use words::{Button, EmoteSets, Layers, Mention, TwitchGif, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
 const FIRST_SEQ: u64 = 1 << 40;
@@ -403,6 +404,11 @@ pub struct MessageLog {
     /// Bumped when messages were greyed out where they are, which isn't a
     /// structure change.
     pub greyed_out: u64,
+    /// Messages appended at the back, ever, that asked their tab to show
+    /// "new messages" and "highlighted" ([`tab_highlight::request_for`]).
+    /// What happens to a message after that doesn't change these.
+    pub asked_new: u64,
+    pub asked_highlight: u64,
     /// The numbers of the channel's cold messages ([`cold::ColdLog`]):
     /// `cold_first..cold_end`. Neither ever goes down. While the channel
     /// uses cold storage, every message dropped from the front of the
@@ -425,6 +431,8 @@ impl MessageLog {
             pushed: 0,
             removed: 0,
             greyed_out: 0,
+            asked_new: 0,
+            asked_highlight: 0,
             cold_first: 0,
             cold_end: 0,
         }
@@ -564,14 +572,22 @@ impl Channel {
         }
         message.seq = next_seq();
         message.shrink();
-        self.make_room();
-        self.messages.push_back(Arc::new(message));
-        self.log.pushed += 1;
+        self.append(Arc::new(message));
     }
 
     /// Adds a message another channel holds, keeping its number
     /// (`MessageContext::Repost`): not logged, no name color noted.
     pub fn push_shared(&mut self, message: Arc<Message>) {
+        self.append(message);
+    }
+
+    fn append(&mut self, message: Arc<Message>) {
+        // `highlightMentions` is asked when the tabs are marked.
+        match tab_highlight::request_for(&message, &self.name, true) {
+            Some(HighlightState::Highlighted) => self.log.asked_highlight += 1,
+            Some(HighlightState::NewMessage) => self.log.asked_new += 1,
+            Some(HighlightState::None) | None => {}
+        }
         self.make_room();
         self.messages.push_back(message);
         self.log.pushed += 1;

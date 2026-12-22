@@ -56,10 +56,17 @@ pub enum Word {
     /// Plain words in Technorino's markdown styles ([`crate::markdown`]),
     /// markers left out: a range of the message text.
     Styled { start: u32, end: u32, style: u8 },
-    /// A Twitch GIF power-up (`TwitchGifElement`): its GIPHY id, and its
-    /// text in the message (`start..end`), shown as a link when GIFs are
-    /// turned off.
-    TwitchGif { id: Box<str>, start: u32, end: u32 },
+    /// A Twitch GIF power-up (`TwitchGifElement`).
+    TwitchGif(Box<TwitchGif>),
+}
+
+/// A Twitch GIF power-up in a message: its GIPHY id, and its text in the
+/// message (`start..end`), shown as a link when GIFs are turned off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TwitchGif {
+    pub id: Box<str>,
+    pub start: u32,
+    pub end: u32,
 }
 
 /// `addTwitchGif`: where a Twitch GIF links to.
@@ -434,11 +441,11 @@ pub fn split_with(
             && let Some(id) = range.gif_id()
         {
             // `addTwitchGif`.
-            words.push(Word::TwitchGif {
+            words.push(Word::TwitchGif(Box::new(TwitchGif {
                 id: id.into(),
                 start: byte_at(range.start) as u32,
                 end: byte_at(range.end + 1) as u32,
-            });
+            })));
             current = range.end + 1;
             continue;
         }
@@ -735,16 +742,21 @@ mod tests {
         );
         let text = "Hello Kappa lol";
         let words = split(text, &ranges, &none, &none);
-        let gif = Word::TwitchGif {
+        let gif = Word::TwitchGif(Box::new(TwitchGif {
             id: "g1D".into(),
             start: 0,
             end: 5,
-        };
+        }));
         assert_eq!(words[0], gif);
         assert!(matches!(&words[1], Word::Emote { .. }), "{words:?}");
         // The entry without a URL stays text.
         assert_eq!(words[2].plain(text), Some("lol"));
         assert_eq!(words.len(), 3);
+    }
+
+    #[test]
+    fn a_word_stays_small() {
+        assert!(size_of::<Word>() <= 24, "{} bytes", size_of::<Word>());
     }
 
     #[test]

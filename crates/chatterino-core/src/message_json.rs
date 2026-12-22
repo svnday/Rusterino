@@ -220,13 +220,14 @@ fn word_json(word: &Word, text: &str) -> Value {
                 ("LayeredEmoteElement", *trailing_space, None)
             }
         }
-        Word::TwitchGif { id, start, end } => {
-            let text = text.get(*start as usize..*end as usize).unwrap_or_default();
+        Word::TwitchGif(gif) => {
+            let text = text.get(gif.start as usize..gif.end as usize);
+            let text = text.unwrap_or_default();
             out.insert("words".into(), json!([text]));
             (
                 "TwitchGifElement",
                 true,
-                Some(("Url", crate::words::twitch_gif_link(id))),
+                Some(("Url", crate::words::twitch_gif_link(&gif.id))),
             )
         }
         // The image; the amount after it is a `TextElement` of its own.

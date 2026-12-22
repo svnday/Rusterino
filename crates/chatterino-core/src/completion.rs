@@ -842,6 +842,36 @@ impl TabCompletion {
     }
 }
 
+/// One Tab (`forward`) or Shift+Tab press: starts a completion or steps the
+/// running one. Returns the new text and cursor (a char index) when there is
+/// a match. `ignored_prefix` is the `@user ` of an inline reply.
+pub fn press_tab(
+    text: &str,
+    cursor: usize,
+    tab: &mut Option<TabCompletion>,
+    forward: bool,
+    ignored_prefix: &str,
+    sources: &CompletionSources<'_>,
+) -> Option<(String, usize)> {
+    match tab.as_mut() {
+        Some(tab) => tab.step(forward),
+        None => {
+            let (query, _) = text_under_cursor(text, cursor);
+            if query.chars().count() <= 1 {
+                return None;
+            }
+            let first = is_first_word(text, cursor, ignored_prefix);
+            // An empty list still counts as a completion in progress.
+            *tab = Some(TabCompletion {
+                completions: tab_completions(&query, first, sources),
+                row: 0,
+            });
+        }
+    }
+    let current = tab.as_ref()?.current()?;
+    Some(insert_tab_completion(text, cursor, current))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1137,5 +1167,51 @@ mod tests {
         assert_eq!(t.current(), Some("c "));
         t.step(true);
         assert_eq!(t.current(), Some("a "));
+    }
+
+    #[test]
+    fn tab_cycles_through_the_matching_commands() {
+        let channel = Channel::new("forsen");
+        let commands: Vec<CommandItem> = ["ban", "banid", "me"]
+            .iter()
+            .map(|name| CommandItem {
+                name: (*name).to_owned(),
+                prefix: "/".to_owned(),
+            })
+            .collect();
+        let sources = CompletionSources {
+            channel: &channel,
+            commands: &commands,
+            settings: CompletionSettings::default(),
+        };
+        let mut tab = None;
+        let (first, cursor) = press_tab("/ba", 3, &mut tab, true, "", &sources).unwrap();
+        assert!(first.starts_with("/ban"), "{first}");
+        let (second, cursor) = press_tab(&first, cursor, &mut tab, true, "", &sources).unwrap();
+        assert_ne!(first, second);
+        assert!(second.starts_with("/ban"), "{second}");
+        let (back, _) = press_tab(&second, cursor, &mut tab, false, "", &sources).unwrap();
+        assert_eq!(back, first);
+
+        // After a reply's `@name `, a command still counts as the first word.
+        let mut tab = None;
+        let reply = press_tab("@Bob /ba", 8, &mut tab, true, "@Bob ", &sources);
+        assert!(reply.unwrap().0.starts_with("@Bob /ban"));
+        let mut tab = None;
+        assert_eq!(press_tab("hi /ba", 6, &mut tab, true, "", &sources), None);
+        assert!(tab.is_some(), "nothing found, but Tab was pressed");
+    }
+
+    #[test]
+    fn one_letter_does_not_complete() {
+        let channel = Channel::new("forsen");
+        let sources = CompletionSources {
+            channel: &channel,
+            commands: &[],
+            settings: CompletionSettings::default(),
+        };
+        let mut tab = None;
+        assert_eq!(press_tab("a", 1, &mut tab, true, "", &sources), None);
+        assert!(tab.is_none());
     }
 }
