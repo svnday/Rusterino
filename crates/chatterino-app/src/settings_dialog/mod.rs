@@ -20,6 +20,7 @@ pub mod notifications;
 pub mod plugins;
 pub mod table;
 pub mod view;
+pub mod youtube;
 
 pub use chatterino_session::settings_pages::{dev, external_tools, general, gpui};
 
@@ -31,8 +32,10 @@ use eframe::egui;
 
 use view::{Action, Item, PageContext, PageView};
 
+use crate::images::ImageStore;
 use chatterino_session::settings_pages::tabs::{Gap, TABS, TabEntry};
 pub use chatterino_session::settings_pages::tabs::{Preference, Tab};
+use chatterino_session::youtube_account::YouTubeAccount;
 
 macro_rules! icon {
     ($name:literal) => {
@@ -52,6 +55,7 @@ fn icon(file: &str) -> egui::ImageSource<'static> {
         "moderation.svg" => icon!("moderation.svg"),
         "notification2.svg" => icon!("notification2.svg"),
         "externaltools.svg" => icon!("externaltools.svg"),
+        "youtube.svg" => icon!("youtube.svg"),
         "plugins.svg" => icon!("plugins.svg"),
         _ => icon!("about.svg"),
     }
@@ -111,6 +115,7 @@ pub struct SettingsDialog {
     moderation: moderation::ModerationPage,
     hotkeys: hotkeys::HotkeysPage,
     commands: commands::CommandsPage,
+    youtube: youtube::YouTubePage,
     plugins: plugins::PluginsPage,
     accounts_table: table::EditableTable,
     /// The Accounts page's Add was clicked: open the login dialog.
@@ -153,6 +158,7 @@ impl Default for SettingsDialog {
             moderation: moderation::ModerationPage::default(),
             hotkeys: hotkeys::HotkeysPage::default(),
             commands: commands::CommandsPage::default(),
+            youtube: youtube::YouTubePage::default(),
             plugins: plugins::PluginsPage::default(),
             accounts_table: table::EditableTable::default(),
             login_requested: false,
@@ -209,17 +215,23 @@ impl SettingsDialog {
                 self.selected = Tab::General;
                 self.search = "Streamer Mode".to_owned();
             }
+            Preference::YouTube => self.selected = Tab::YouTube,
             Preference::About => self.selected = Tab::About,
-            Preference::None => {}
+            Preference::None => return,
         }
+        // Else the tab clicked last, maybe an earlier time, would win.
+        self.last_selected_by_user = Some(self.selected);
     }
 
     /// Draws the dialog in its own window. Returns how it was closed, if it
-    /// closed this frame.
+    /// closed this frame. `account` and `images` are for the YouTube page,
+    /// whose changes take effect at once, whatever button closes the dialog.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         settings: &mut Settings,
+        account: &mut YouTubeAccount,
+        images: &mut ImageStore,
         page_ctx: &PageContext,
     ) -> Option<Closed> {
         if !self.open {
@@ -238,22 +250,33 @@ impl SettingsDialog {
                     egui::Window::new("Rusterino Settings")
                         .default_size([915.0, 600.0])
                         .collapsible(false)
-                        .show(ctx, |ui| closed = self.contents(ui, settings, page_ctx));
+                        .show(ctx, |ui| {
+                            closed = self.contents(ui, settings, account, images, page_ctx)
+                        });
                 } else {
                     egui::CentralPanel::default()
                         .frame(
                             egui::Frame::central_panel(ctx.style())
                                 .fill(egui::Color32::from_gray(0x22)),
                         )
-                        .show(ctx, |ui| closed = self.contents(ui, settings, page_ctx));
+                        .show(ctx, |ui| {
+                            closed = self.contents(ui, settings, account, images, page_ctx)
+                        });
                     if ctx.input(|i| i.viewport().close_requested()) {
                         closed = Some(Closed::Window);
                     }
                 }
             },
         );
+        if matches!(closed, Some(Closed::Ok)) && !self.youtube.save_typed(account) {
+            self.search.clear();
+            self.selected = Tab::YouTube;
+            self.last_selected_by_user = Some(Tab::YouTube);
+            closed = None;
+        }
         if let Some(how) = &closed {
             self.close(settings, how);
+            self.youtube.close(ctx);
         }
         closed
     }
@@ -281,6 +304,8 @@ impl SettingsDialog {
         &mut self,
         ui: &mut egui::Ui,
         settings: &mut Settings,
+        account: &mut YouTubeAccount,
+        images: &mut ImageStore,
         page_ctx: &PageContext,
     ) -> Option<Closed> {
         let mut closed = None;
@@ -329,6 +354,7 @@ impl SettingsDialog {
                     Tab::Moderation => moderation::filter(&query),
                     Tab::Hotkeys => hotkeys_match,
                     Tab::Commands => commands_match,
+                    Tab::YouTube => youtube::matches(&query),
                     Tab::Plugins => plugins::filter(&query),
                     _ => false,
                 };
@@ -462,6 +488,10 @@ impl SettingsDialog {
                 Tab::Filters => self.filters.show(ui, settings, &query),
                 Tab::Hotkeys => self.hotkeys.show(ui, settings, &query),
                 Tab::Commands => self.commands.show(ui, &query),
+                Tab::YouTube => {
+                    let actions = self.youtube.show(ui, settings, account, images, page_ctx);
+                    pending.extend(actions);
+                }
                 Tab::Plugins => self.plugins.show(ui, settings),
             });
 
@@ -834,6 +864,7 @@ mod tests {
                 "Moderation",
                 "Live Notifications",
                 "External tools",
+                "YouTube",
                 "Plugins",
                 "GPUI",
                 "GPUI Customization",
@@ -872,5 +903,8 @@ mod tests {
         dialog.show_dialog(&mut settings, Preference::About);
         assert_eq!(dialog.search, "");
         assert_eq!(dialog.selected, Tab::About);
+        dialog.show_dialog(&mut settings, Preference::YouTube);
+        assert_eq!(dialog.selected, Tab::YouTube);
+        assert_eq!(dialog.last_selected_by_user, Some(Tab::YouTube));
     }
 }

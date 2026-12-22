@@ -16,6 +16,8 @@ pub enum Tab {
     Moderation,
     LiveNotifications,
     ExternalTools,
+    /// Rusterino's: sending and moderating on YouTube.
+    YouTube,
     Plugins,
     Gpui,
     /// Rusterino's GPUI theme customizer.
@@ -33,6 +35,7 @@ pub enum Preference {
     Accounts,
     ModerationActions,
     Highlights,
+    YouTube,
     About,
 }
 
@@ -66,7 +69,7 @@ const fn t(tab: Tab, name: &'static str, icon: &'static str, gap: Gap) -> TabEnt
 }
 
 /// `SettingsDialog::addTabs`, in the same order and sections.
-pub const TABS: [TabEntry; 16] = [
+pub const TABS: [TabEntry; 17] = [
     t(Tab::General, "General", "about.svg", Gap::None),
     t(Tab::Accounts, "Accounts", "accounts.svg", Gap::Section),
     t(Tab::Nicknames, "Nicknames", "accounts.svg", Gap::None),
@@ -93,6 +96,7 @@ pub const TABS: [TabEntry; 16] = [
         "externaltools.svg",
         Gap::None,
     ),
+    t(Tab::YouTube, "YouTube", "youtube.svg", Gap::None),
     t(Tab::Plugins, "Plugins", "plugins.svg", Gap::None),
     t(Tab::Gpui, "GPUI", "plugins.svg", Gap::Section),
     t(
@@ -113,6 +117,7 @@ pub fn preferred(preference: Preference) -> Option<(Tab, &'static str)> {
         Preference::Highlights => Some((Tab::Highlights, "")),
         Preference::ModerationActions => Some((Tab::Moderation, "")),
         Preference::StreamerMode => Some((Tab::General, "Streamer Mode")),
+        Preference::YouTube => Some((Tab::YouTube, "")),
         Preference::About => Some((Tab::About, "")),
     }
 }
@@ -155,6 +160,7 @@ mod tests {
                 "Moderation",
                 "Live Notifications",
                 "External tools",
+                "YouTube",
                 "Plugins",
                 "GPUI",
                 "GPUI Customization",

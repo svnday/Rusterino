@@ -4,7 +4,8 @@
 
 use chatterino_session::settings_pages::view::rich_segments;
 use gpui::{
-    AnyView, App, Div, ElementId, Rgba, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+    AnyView, App, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb,
 };
 
 /// `settings.qss`: titles and the selected tab (`#4FC3F7`).
@@ -23,6 +24,7 @@ pub const CONTROL_HOVER: u32 = 0x4a4a4a;
 pub const BORDER: u32 = 0x555555;
 pub const TEXT: u32 = 0xffffff;
 pub const LINK: u32 = 0x4fc3f7;
+pub const WARNING: u32 = 0xffb74d;
 
 pub fn color(hex: u32) -> Rgba {
     rgb(hex)
@@ -59,7 +61,22 @@ pub fn button(
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    let hover = color(CONTROL_HOVER);
+    button_in(id, label, enabled, [CONTROL_BG, CONTROL_HOVER, BORDER])
+}
+
+/// A push button for the next thing to do, which stands out.
+pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    button_in(id, label, true, [0x1e5a75, 0x27749a, TITLE])
+}
+
+/// `colors`: the background, the same under the pointer, and the border.
+fn button_in(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    [background, hover, border]: [u32; 3],
+) -> Stateful<Div> {
+    let hover = color(hover);
     div()
         .id(id)
         .flex_none()
@@ -67,8 +84,8 @@ pub fn button(
         .py(px(3.0))
         .rounded(px(3.0))
         .border_1()
-        .border_color(color(BORDER))
-        .bg(color(CONTROL_BG))
+        .border_color(color(border))
+        .bg(color(background))
         .when(enabled, |b| b.cursor_pointer().hover(move |s| s.bg(hover)))
         .when(!enabled, |b| b.opacity(0.5))
         .child(label.into())
@@ -161,6 +178,23 @@ pub fn rich_text(id: impl Into<ElementId>, rich: &str, text_color: u32) -> State
         }
     }
     out
+}
+
+/// Something to know beforehand: a box with a warning color at its left.
+pub fn note(id: impl Into<ElementId>, heading: &'static str, rich: &str) -> Div {
+    div()
+        .px(px(10.0))
+        .py(px(8.0))
+        .border_l_2()
+        .border_color(color(WARNING))
+        .bg(color(CONTROL_BG))
+        .child(
+            div()
+                .text_color(color(WARNING))
+                .font_weight(FontWeight::BOLD)
+                .child(heading),
+        )
+        .child(rich_text(id, rich, TEXT))
 }
 
 /// A one-line text field's frame; the [`crate::input::ChatInput`] goes in it.

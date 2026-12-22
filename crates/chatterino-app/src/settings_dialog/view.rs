@@ -69,32 +69,8 @@ impl PageView {
                 .show(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(content_width - 12.0);
-                        let mut title_tops = Vec::new();
-                        let mut first_title = true;
-                        for (n, item) in items.iter().enumerate() {
-                            if !filtered.visible[n] {
-                                continue;
-                            }
-                            if let Item::Title(text) = item {
-                                if !first_title {
-                                    ui.add_space(16.0);
-                                }
-                                first_title = false;
-                                let r = ui.label(
-                                    egui::RichText::new(format!("{text}:"))
-                                        .size(24.0)
-                                        .color(TITLE_COLOR),
-                                );
-                                title_tops.push((n, r.rect.top()));
-                                if self.scroll_to == Some(n) {
-                                    r.scroll_to_me(Some(egui::Align::TOP));
-                                    self.scroll_to = None;
-                                }
-                                continue;
-                            }
-                            self.item(ui, n, item, settings, ctx, &mut actions);
-                        }
-                        title_tops
+                        let visible = |n: usize| filtered.visible[n];
+                        self.items(ui, items, visible, settings, ctx, &mut actions)
                     })
                     .inner
                 });
@@ -142,6 +118,40 @@ impl PageView {
             let _ = titles;
         });
         actions
+    }
+
+    /// Draws the visible items without scrolling, for a page that scrolls
+    /// them along with other things. Returns the titles drawn and their
+    /// tops.
+    pub fn items(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &[Item],
+        visible: impl Fn(usize) -> bool,
+        settings: &mut Settings,
+        ctx: &PageContext,
+        actions: &mut Vec<Action>,
+    ) -> Vec<(usize, f32)> {
+        let mut title_tops = Vec::new();
+        for (n, item) in items.iter().enumerate() {
+            if !visible(n) {
+                continue;
+            }
+            if let Item::Title(text) = item {
+                if !title_tops.is_empty() {
+                    ui.add_space(16.0);
+                }
+                let r = title(ui, text);
+                title_tops.push((n, r.rect.top()));
+                if self.scroll_to == Some(n) {
+                    r.scroll_to_me(Some(egui::Align::TOP));
+                    self.scroll_to = None;
+                }
+                continue;
+            }
+            self.item(ui, n, item, settings, ctx, actions);
+        }
+        title_tops
     }
 
     fn item(
@@ -392,6 +402,15 @@ impl PageView {
     }
 }
 
+/// The heading of a group.
+pub fn title(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.label(
+        egui::RichText::new(format!("{text}:"))
+            .size(24.0)
+            .color(TITLE_COLOR),
+    )
+}
+
 /// Label on the left, control on the right (the C++ `QHBoxLayout` with a
 /// stretch between them).
 fn row(
@@ -417,6 +436,23 @@ fn hint_icon(ui: &mut egui::Ui, tooltip: &str) {
         .sense(egui::Sense::hover()),
     )
     .on_hover_text(tooltip);
+}
+
+/// Something to know beforehand: a box with a warning color at its left.
+pub fn note(ui: &mut egui::Ui, heading: &str, rich: &str) {
+    let color = ui.visuals().warn_fg_color;
+    let shown = egui::Frame::new()
+        .fill(egui::Color32::from_gray(0x33))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(egui::RichText::new(heading).color(color).strong());
+            rich_label(ui, rich, egui::Color32::WHITE);
+        });
+    let edge = shown.response.rect;
+    ui.painter()
+        .rect_filled(edge.with_max_x(edge.left() + 2.0), 0.0, color);
 }
 
 /// Draws text with `<a href>` links as clickable hyperlinks.
