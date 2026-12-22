@@ -5,6 +5,7 @@
 //! in the app.
 
 use crate::layout::{SplitId, Tab};
+use crate::platform::short_name;
 
 /// A tab and its splits, as the switcher sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +30,7 @@ impl TabEntry {
                 .iter()
                 .map(|s| {
                     let name = match s.kind.as_str() {
-                        "twitch" => s.channel.clone(),
+                        _ if s.platform().is_some() => short_name(&s.channel).to_owned(),
                         "" => String::new(),
                         kind => format!("/{kind}"),
                     };

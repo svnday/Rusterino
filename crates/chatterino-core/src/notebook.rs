@@ -345,7 +345,7 @@ mod tests {
     fn tab(channel: &str, title: Option<&str>) -> Tab {
         let mut tree = SplitTree::default();
         tree.insert(
-            Split::twitch(1, channel),
+            Split::chat(1, channel),
             None,
             crate::layout::Direction::Right,
         );

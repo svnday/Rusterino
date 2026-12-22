@@ -864,7 +864,7 @@ impl TwitchServices {
             // TwitchIrcServer::onDisconnected -> markDisconnected
             ClientEvent::Disconnected { .. } => {
                 for channel in &mut state.channels {
-                    if !event.affects_channel(&channel.name) {
+                    if !channel.is_twitch() || !event.affects_channel(&channel.name) {
                         continue;
                     }
                     channel.mark_disconnected();
@@ -876,7 +876,7 @@ impl TwitchServices {
                     if !history.load {
                         break;
                     }
-                    if !event.affects_channel(&channel.name) {
+                    if !channel.is_twitch() || !event.affects_channel(&channel.name) {
                         continue;
                     }
                     if let Some(req) = channel.reconnect_messages_request(

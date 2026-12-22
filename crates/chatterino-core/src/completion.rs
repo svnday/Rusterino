@@ -168,7 +168,7 @@ fn add_emotes(out: &mut Vec<EmoteItem>, map: &EmoteMap, provider_name: &'static 
 /// `EmoteSource::initializeFromChannel`.
 pub fn emote_items(channel: &Channel) -> Vec<EmoteItem> {
     let mut out = Vec::new();
-    if !channel.is_special() {
+    if channel.is_twitch() {
         add_emotes(&mut out, &channel.follower_emotes, "Local Twitch Emotes");
         if let Ok(own) = channel.own_twitch_emotes.read() {
             add_emotes(&mut out, &own.emotes, "Twitch Emote");

@@ -60,7 +60,7 @@ fn list_roles(app: &mut dyn CommandHost, ctx: &CommandContext, roles: Roles) -> 
         .session()
         .state
         .channel(&ctx.channel)
-        .filter(|c| !c.is_special())
+        .filter(|c| c.is_twitch())
     else {
         let text = match roles {
             Roles::Mods => "The /mods command only works in Twitch Channels.",
@@ -133,7 +133,7 @@ pub fn get_founders(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
         .session()
         .state
         .channel(&ctx.channel)
-        .is_none_or(|c| c.is_special())
+        .is_none_or(|c| !c.is_twitch())
     {
         app.add_system_message(
             &ctx.channel,
@@ -174,8 +174,16 @@ pub fn open_logs(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
         .unwrap_or_default();
     let channel = match ctx.words.get(2) {
         Some(channel) => strip_channel_name(channel).to_owned(),
-        // Special splits (/mentions, /whispers) have no channel to look in.
-        None if ctx.channel.starts_with('/') => String::new(),
+        // Special splits (/mentions, /whispers) have no channel to look in,
+        // and the log sites only know Twitch.
+        None if app
+            .session()
+            .state
+            .channel(&ctx.channel)
+            .is_none_or(|c| !c.is_twitch()) =>
+        {
+            String::new()
+        }
         None => ctx.channel.clone(),
     };
     if user.is_empty() || channel.is_empty() {

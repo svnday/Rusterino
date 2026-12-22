@@ -5,6 +5,8 @@
 //! Left out until their features exist: "Reset
 //! /watching" and "Reload subscriber emotes" (no Twitch user emotes yet).
 
+use crate::platform::split_key;
+
 /// What a menu entry does when picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
@@ -148,7 +150,10 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
                 .iter()
                 .enumerate()
                 .map(|(i, child)| MenuEntry::Item {
-                    label: format!("{child} (Twitch)"),
+                    label: {
+                        let (platform, name) = split_key(child);
+                        format!("{name} ({})", platform.name())
+                    },
                     shortcut: String::new(),
                     action: A::SetContext(i),
                     checked: Some(ctx.multi_active == i),

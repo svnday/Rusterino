@@ -29,9 +29,7 @@ impl ChatWindow {
         {
             return;
         }
-        let shows = |s: &chatterino_core::layout::Split| {
-            s.kind == "twitch" && s.channel.eq_ignore_ascii_case(channel)
-        };
+        let shows = |s: &chatterino_core::layout::Split| s.shows_chat(channel);
         let own = self.find_split(from).is_some_and(shows).then_some(from);
         let found = self.session.layout.windows.iter().find_map(|window| {
             window.tabs.iter().enumerate().find_map(|(index, tab)| {

@@ -13,6 +13,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::multi_channel::{self, IndicatorMode};
+use crate::platform::{Platform, normalize_key, short_name, split_key};
 
 /// Identifies a split while the app runs. Not saved.
 pub type SplitId = u64;
@@ -21,9 +22,12 @@ pub type SplitId = u64;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Split {
     pub id: SplitId,
-    /// `twitch`, `mentions`, `watching`, `whispers`, `live`, `automod`,
-    /// `multi` or `misc`; empty for a split with no channel yet.
+    /// `twitch` or another [`Platform::id`], `mentions`, `watching`,
+    /// `whispers`, `live`, `automod`, `multi` or `misc`; empty for a split
+    /// with no channel yet.
     pub kind: String,
+    /// The chat's key ([`crate::platform`]): its site is always the one
+    /// `kind` names. [`Split::set_chat`] sets both.
     pub channel: String,
     /// A `multi` split's channels (chatterino7's `MultiChannel`).
     pub multi: Option<MultiSpec>,
@@ -35,14 +39,12 @@ pub struct Split {
 }
 
 impl Split {
-    pub fn twitch(id: SplitId, channel: &str) -> Self {
+    /// A split showing the chat with this key ([`crate::platform`]): a
+    /// Twitch login, or another site's chat. Empty for none yet.
+    pub fn chat(id: SplitId, channel: &str) -> Self {
         Self {
             id,
-            kind: if channel.is_empty() {
-                String::new()
-            } else {
-                "twitch".to_owned()
-            },
+            kind: chat_kind(channel),
             channel: channel.to_owned(),
             multi: None,
             moderation_mode: false,
@@ -55,7 +57,7 @@ impl Split {
 
     /// A multi-channel split (`SplitDescriptor` with type `multi`).
     pub fn multi(id: SplitId, spec: MultiSpec) -> Self {
-        let mut split = Self::twitch(id, "");
+        let mut split = Self::chat(id, "");
         split.kind = "multi".to_owned();
         split.channel =
             multi_channel::channel_name(spec.children.iter().map(String::as_str), false);
@@ -63,9 +65,54 @@ impl Split {
         split
     }
 
-    /// The Twitch channel this split shows, if it shows one.
-    pub fn twitch_channel(&self) -> Option<&str> {
-        (self.kind == "twitch" && !self.channel.is_empty()).then_some(self.channel.as_str())
+    /// Shows another chat in this split, by its key.
+    pub fn set_chat(&mut self, channel: &str) {
+        self.kind = chat_kind(channel);
+        self.channel = channel.to_owned();
+        self.multi = None;
+    }
+
+    /// The site whose chat this split shows; `None` for a special or
+    /// merged split, or without a channel.
+    pub fn platform(&self) -> Option<Platform> {
+        Platform::from_id(&self.kind).filter(|_| !self.channel.is_empty())
+    }
+
+    /// The site whose logo the split's header shows: Twitch goes without
+    /// saying.
+    pub fn header_logo(&self) -> Option<Platform> {
+        self.platform().filter(|&p| p != Platform::Twitch)
+    }
+
+    /// The key of the chat this split shows, on whichever site, if it
+    /// shows one.
+    pub fn chat_channel(&self) -> Option<&str> {
+        self.platform().map(|_| self.channel.as_str())
+    }
+
+    /// Whether this split shows the chat with this key (not merged with
+    /// others).
+    pub fn shows_chat(&self, channel: &str) -> bool {
+        self.chat_channel()
+            .is_some_and(|c| normalize_key(c) == normalize_key(channel))
+    }
+
+    /// The sites this split's chats are on: more than one only when they
+    /// are merged.
+    pub fn platforms(&self) -> impl Iterator<Item = Platform> {
+        let merged = self.multi.iter().filter(|_| self.kind == "multi");
+        self.platform()
+            .into_iter()
+            .chain(merged.flat_map(|m| m.children.iter().map(|c| Platform::of(c))))
+    }
+}
+
+/// `Split::kind` for a chat's key.
+fn chat_kind(channel: &str) -> String {
+    if channel.is_empty() {
+        String::new()
+    } else {
+        Platform::of(channel).id().to_owned()
     }
 }
 
@@ -73,8 +120,7 @@ impl Split {
 /// `activeIndex` in its `data`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MultiSpec {
-    /// Twitch channels, lowercase, in the order picked. Kick children of a
-    /// chatterino7 layout are dropped: Kick isn't supported.
+    /// The chats' keys ([`crate::platform`]), in the order picked.
     pub children: Vec<String>,
     pub indicator: IndicatorMode,
     pub active: usize,
@@ -198,6 +244,18 @@ impl SplitTree {
         }
     }
 
+    /// The sites this tab's chats are on, each once, for its logos.
+    pub fn platforms(&self) -> Vec<Platform> {
+        let mut platforms: Vec<_> = self
+            .splits()
+            .into_iter()
+            .flat_map(Split::platforms)
+            .collect();
+        platforms.sort_unstable();
+        platforms.dedup();
+        platforms
+    }
+
     /// `refreshTabTitle`: the channel names, or "empty".
     pub fn title(&self) -> String {
         // A multi-channel split's `getLocalizedName` is `a, b`.
@@ -207,7 +265,7 @@ impl SplitTree {
             .map(|s| match &s.multi {
                 Some(m) if s.kind == "multi" && m.children.is_empty() => "empty".to_owned(),
                 Some(m) if s.kind == "multi" => {
-                    multi_channel::channel_name(m.children.iter().map(String::as_str), true)
+                    multi_channel::channel_name(m.children.iter().map(|c| short_name(c)), true)
                 }
                 _ => match s.kind.as_str() {
                     "mentions" => "Mentions".to_owned(),
@@ -215,7 +273,7 @@ impl SplitTree {
                     "live" => "Live".to_owned(),
                     "activity" => "Activity".to_owned(),
                     "whispers" => "Whispers".to_owned(),
-                    _ => s.channel.clone(),
+                    _ => short_name(&s.channel).to_owned(),
                 },
             })
             .filter(|c| !c.is_empty())
@@ -859,6 +917,13 @@ fn parse_split(obj: &Map<String, Value>, ids: &mut Ids) -> Split {
         data_str("name")
     };
     let kind = data_str("type");
+    // Saved without the site, which is the `type`.
+    let channel = match Platform::from_id(&kind) {
+        Some(platform) if platform != Platform::Twitch && !channel.trim().is_empty() => {
+            platform.key(&channel)
+        }
+        _ => channel,
+    };
     let multi = (kind == "multi").then(|| parse_multi(data));
     Split {
         id: ids.next_id(),
@@ -892,10 +957,12 @@ fn parse_multi(data: Option<&Map<String, Value>>) -> MultiSpec {
         .map(|children| {
             children
                 .iter()
-                .filter(|c| c.get("platform").and_then(Value::as_str) == Some("Twitch"))
-                .filter_map(|c| c.get("channel").and_then(Value::as_str))
-                .map(|c| c.trim().trim_start_matches('#').to_lowercase())
-                .filter(|c| !c.is_empty())
+                .filter_map(|c| {
+                    let get = |k: &str| c.get(k).and_then(Value::as_str);
+                    let platform = Platform::from_name(get("platform")?)?;
+                    let key = platform.key(get("channel")?);
+                    (!short_name(&key).is_empty()).then_some(key)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -977,13 +1044,17 @@ fn encode_split(s: &Split) -> Value {
     let mut data = Map::new();
     data.insert("type".into(), json!(s.kind));
     if !s.channel.is_empty() {
-        data.insert("name".into(), json!(s.channel));
+        let name = s.chat_channel().map_or(s.channel.as_str(), short_name);
+        data.insert("name".into(), json!(name));
     }
     if let Some(multi) = s.multi.as_ref().filter(|_| s.kind == "multi") {
         let children: Vec<Value> = multi
             .children
             .iter()
-            .map(|c| json!({"platform": "Twitch", "channel": c}))
+            .map(|c| {
+                let (platform, channel) = split_key(c);
+                json!({"platform": platform.name(), "channel": channel})
+            })
             .collect();
         data.insert("children".into(), json!(children));
         data.insert("indicatorMode".into(), json!(multi.indicator.name()));
@@ -1009,7 +1080,7 @@ mod tests {
     fn tree(ids: &mut Ids, names: &[&str]) -> SplitTree {
         let mut t = SplitTree::default();
         for n in names {
-            t.insert(Split::twitch(ids.next_id(), n), None, Direction::Right);
+            t.insert(Split::chat(ids.next_id(), n), None, Direction::Right);
         }
         t
     }
@@ -1055,14 +1126,14 @@ mod tests {
         let mut ids = Ids::default();
         let mut t = tree(&mut ids, &["a", "b"]);
         let b = t.splits()[1].id;
-        t.insert(Split::twitch(ids.next_id(), "c"), Some(b), Direction::Below);
+        t.insert(Split::chat(ids.next_id(), "c"), Some(b), Direction::Below);
         assert_eq!(channels(t.root.as_ref().unwrap()), "h(a v(b c))");
         // Appending to the tab adds to the horizontal root.
-        t.insert(Split::twitch(ids.next_id(), "d"), None, Direction::Right);
+        t.insert(Split::chat(ids.next_id(), "d"), None, Direction::Right);
         assert_eq!(channels(t.root.as_ref().unwrap()), "h(a v(b c) d)");
         // Above a split inside the vertical container inserts next to it.
         let c = t.splits()[2].id;
-        t.insert(Split::twitch(ids.next_id(), "e"), Some(c), Direction::Above);
+        t.insert(Split::chat(ids.next_id(), "e"), Some(c), Direction::Above);
         assert_eq!(channels(t.root.as_ref().unwrap()), "h(a v(b e c) d)");
     }
 
@@ -1071,7 +1142,7 @@ mod tests {
         let mut ids = Ids::default();
         let mut t = tree(&mut ids, &["a", "b"]);
         let b = t.splits()[1].id;
-        t.insert(Split::twitch(ids.next_id(), "c"), Some(b), Direction::Below);
+        t.insert(Split::chat(ids.next_id(), "c"), Some(b), Direction::Below);
         let c = t.splits()[2].id;
         assert_eq!(t.remove(c).unwrap().channel, "c");
         assert_eq!(channels(t.root.as_ref().unwrap()), "h(a b)");
@@ -1144,7 +1215,7 @@ mod tests {
         let splits = w.tabs[0].splits.splits();
         assert_eq!(splits[0].flex_h, 1.5);
         assert_eq!(splits[1].kind, "mentions");
-        assert_eq!(splits[2].twitch_channel(), Some("pajlada"));
+        assert_eq!(splits[2].chat_channel(), Some("pajlada"));
 
         // Round trip.
         let again = WindowLayout::parse(&layout.to_json(), &mut Ids::default()).unwrap();
@@ -1177,7 +1248,7 @@ mod tests {
         let layout = WindowLayout::parse(text, &mut ids).unwrap();
         let splits = layout.windows[0].tabs[0].splits.splits();
         let multi = splits[0].multi.as_ref().unwrap();
-        assert_eq!(multi.children, ["b", "a"]);
+        assert_eq!(multi.children, ["b", "kick:k", "a"]);
         assert_eq!(multi.indicator, IndicatorMode::ChannelName);
         assert_eq!(multi.active, 1);
 
@@ -1188,10 +1259,54 @@ mod tests {
         assert_eq!(split.multi.as_ref(), Some(multi));
         let json = layout.to_json();
         assert!(json.contains(r#""platform": "Twitch""#), "{json}");
+        assert!(json.contains(r#""platform": "Kick""#), "{json}");
+        assert!(!json.contains("kick:k\""), "{json}");
+        assert_eq!(
+            layout.windows[0].tabs[0].splits.platforms(),
+            [Platform::Twitch, Platform::Kick]
+        );
+        assert_eq!(layout.windows[0].tabs[0].splits.title(), "a, b, k");
 
         let made = Split::multi(9, multi.clone());
-        assert_eq!(made.channel, "a,b");
-        assert!(made.twitch_channel().is_none());
+        assert_eq!(made.channel, "a,b,kick:k");
+        assert!(made.chat_channel().is_none());
+    }
+
+    #[test]
+    fn other_sites_chats_round_trip() {
+        let text = r#"{"windows":[{"type":"main","tabs":[{"splits2":{"type":"horizontal","items":[
+            {"type":"split","data":{"type":"youtube","name":"@Early"}},
+            {"type":"split","data":{"type":"youtube","name":"watch/aB-c_9"}},
+            {"type":"split","data":{"type":"kick","name":"Xqc"}},
+            {"type":"split","data":{"type":"twitch","name":"xqc"}}]}}]}]}"#;
+        let layout = WindowLayout::parse(text, &mut Ids::default()).unwrap();
+        let keys = |layout: &WindowLayout| -> Vec<String> {
+            let splits = layout.windows[0].tabs[0].splits.splits();
+            splits
+                .iter()
+                .map(|s| s.chat_channel().unwrap().to_owned())
+                .collect()
+        };
+        let expected = ["youtube:@early", "youtube:watch/aB-c_9", "kick:xqc", "xqc"];
+        assert_eq!(keys(&layout), expected);
+        let json = layout.to_json();
+        assert!(json.contains(r#""name": "@early""#), "{json}");
+        let again = WindowLayout::parse(&json, &mut Ids::default()).unwrap();
+        assert_eq!(keys(&again), expected);
+
+        let tree = &layout.windows[0].tabs[0].splits;
+        assert_eq!(tree.platforms(), Platform::ALL);
+        let splits = tree.splits();
+        assert!(splits[2].shows_chat("kick:XQC") && !splits[2].shows_chat("xqc"));
+        assert!(splits[3].shows_chat("#xqc") && !splits[3].shows_chat("kick:xqc"));
+
+        let mut split = Split::chat(1, "xqc");
+        split.set_chat("kick:xqc");
+        assert_eq!(
+            (split.kind.as_str(), split.platform()),
+            ("kick", Some(Platform::Kick))
+        );
+        assert_eq!(Split::chat(1, "").platform(), None);
     }
 
     #[test]
@@ -1207,7 +1322,7 @@ mod tests {
         let text = r#"{"windows":[{"type":"main","tabs":[{"splits2":{"type":"split","data":{"type":""}}}]}]}"#;
         let layout = WindowLayout::parse(text, &mut Ids::default()).unwrap();
         let split = layout.windows[0].tabs[0].splits.splits()[0].clone();
-        assert_eq!(split.twitch_channel(), None);
+        assert_eq!(split.chat_channel(), None);
     }
 
     #[test]

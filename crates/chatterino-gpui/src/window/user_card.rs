@@ -622,7 +622,7 @@ impl ChatWindow {
             ));
         }
         // Not for special channels, where the URLs would be invalid.
-        if !info.channel.starts_with('/') {
+        if info.on_twitch() {
             let url = viewercard_url(&info.channel, &info.user_name);
             second = second.child(
                 button("usercard".into(), "Usercard".into(), true)
@@ -645,7 +645,7 @@ impl ChatWindow {
             );
         }
         // Moltorino's "Logs view" (and back to "Messages").
-        if logs_view && !info.channel.starts_with('/') && !info.user_name.is_empty() {
+        if logs_view && info.on_twitch() && !info.user_name.is_empty() {
             let (label, tip) = if info.logs.shown {
                 ("Messages", "Return to recent messages")
             } else {

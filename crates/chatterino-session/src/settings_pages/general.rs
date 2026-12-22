@@ -290,6 +290,11 @@ pub fn layout() -> Vec<Item> {
         Widget::checkbox("Mark tabs with live channels", &keys::SHOW_TAB_LIVE)
             .tooltip("Shows a red dot in the top right corner of a tab to indicate one of the channels in the tab is live."),
     );
+    l.add(
+        Widget::checkbox("Show platform logo on tabs", &keys::SHOW_TAB_PLATFORM_LOGO)
+            .keywords(&["youtube", "twitch", "kick", "icon"])
+            .tooltip("Shows a logo next to each tab's name: purple for Twitch, red for YouTube, green for Kick. Useful when the same streamer's chats are open on more than one site."),
+    );
 
     l.title("Chat");
     l.add(Widget::dropdown(

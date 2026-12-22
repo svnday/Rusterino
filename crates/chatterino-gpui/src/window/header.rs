@@ -2,6 +2,8 @@
 //! buttons, and the main menu on "⋮" or a right click.
 
 use chatterino_core::layout::Split;
+use chatterino_core::notebook_layout::TAB_LOGO;
+use chatterino_core::platform::Platform;
 use chatterino_core::split_header::{HeaderSettings, header_text};
 use chatterino_core::split_menu::MenuAction;
 use std::sync::{Arc, LazyLock};
@@ -148,6 +150,12 @@ impl ChatWindow {
                                 cx.notify();
                             }))
                     })
+                    // Whose chat it is, for sites other than Twitch.
+                    .when_some(split.header_logo(), |title, platform| {
+                        title
+                            .gap(px(5.0))
+                            .child(img(platform_logo(platform)).flex_none().size(px(TAB_LOGO)))
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -209,6 +217,13 @@ pub(super) fn text_tooltip(text: SharedString, cx: &mut App) -> gpui::AnyView {
 /// An SVG from `resources/buttons`, drawn once.
 fn icon(bytes: &'static [u8]) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()))
+}
+
+/// The logo of a chat's site.
+pub(super) fn platform_logo(platform: Platform) -> Arc<Image> {
+    static LOGOS: LazyLock<[Arc<Image>; Platform::ALL.len()]> =
+        LazyLock::new(|| Platform::ALL.map(|p| icon(p.logo_svg())));
+    LOGOS[platform as usize].clone()
 }
 
 static MODERATION_ON_DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {

@@ -241,7 +241,7 @@ list the VIPs of this channel."
 /// without one, `Some(None)` when it isn't a Twitch channel.
 fn channel_context(app: &dyn CommandHost, name: &str) -> Option<Option<IncompleteUser>> {
     let channel = app.session().state.channel(name)?;
-    if channel.is_special() {
+    if !channel.is_twitch() {
         return Some(None);
     }
     Some(Some(IncompleteUser {

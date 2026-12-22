@@ -19,6 +19,7 @@ use chatterino_core::layout::{
     Direction, MultiSpec, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
 };
 use chatterino_core::multi_channel::{IndicatorMode, MultiChannel};
+use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
@@ -1173,7 +1174,7 @@ impl ChatterinoApp {
             tab.splits
                 .splits()
                 .into_iter()
-                .find(|s| s.kind == "twitch" && s.channel.eq_ignore_ascii_case(name))
+                .find(|s| s.shows_chat(name))
                 .map(|s| (tab.uid.0, s.id))
         });
         match found {
@@ -1210,7 +1211,7 @@ impl ChatterinoApp {
         {
             return;
         }
-        let shows = |s: &Split| s.kind == "twitch" && s.channel.eq_ignore_ascii_case(channel);
+        let shows = |s: &Split| s.shows_chat(channel);
         let own = self.find_split(from).is_some_and(shows).then_some(from);
         let found = self
             .session
@@ -1244,7 +1245,7 @@ impl ChatterinoApp {
     fn new_tab_with_channel(&mut self, channel: &str) {
         let mut tree = SplitTree::default();
         tree.insert(
-            Split::twitch(self.session.ids.next_id(), channel),
+            Split::chat(self.session.ids.next_id(), channel),
             None,
             Direction::Right,
         );
@@ -1320,7 +1321,7 @@ impl ChatterinoApp {
         let (relative, direction) =
             relative.map_or((None, Direction::Right), |(r, d)| (Some(r), d));
         self.selected_tree()
-            .insert(Split::twitch(id, ""), relative, direction);
+            .insert(Split::chat(id, ""), relative, direction);
         self.focused = Some(id);
         self.open_channel_dialog(id, "Open channel", true);
     }
@@ -1797,7 +1798,7 @@ impl ChatterinoApp {
     pub(crate) fn split_showing(&self, channel: &str) -> Option<SplitId> {
         let shows = |id: SplitId| {
             self.find_split(id)
-                .and_then(|s| s.twitch_channel())
+                .and_then(|s| s.chat_channel())
                 .is_some_and(|c| Channel::normalize_name(c) == channel)
         };
         if let Some(id) = self.focused.filter(|id| shows(*id)) {
@@ -2141,7 +2142,7 @@ impl ChatterinoApp {
             } => {
                 let id = self.session.ids.next_id();
                 self.selected_tree()
-                    .insert(Split::twitch(id, &name), None, Direction::Right);
+                    .insert(Split::chat(id, &name), None, Direction::Right);
                 self.focused = Some(id);
                 self.sync_channels();
             }
@@ -2156,7 +2157,7 @@ impl ChatterinoApp {
                 self.select_tab(index);
                 let id = self.session.ids.next_id();
                 self.selected_tree()
-                    .insert(Split::twitch(id, &name), None, Direction::Right);
+                    .insert(Split::chat(id, &name), None, Direction::Right);
                 self.focused = Some(id);
                 self.sync_channels();
             }
@@ -2462,7 +2463,7 @@ impl ChatterinoApp {
         if let Some((node, direction)) = add_at {
             let id = self.session.ids.next_id();
             self.selected_tree()
-                .insert_at(Split::twitch(id, ""), node.as_deref(), direction);
+                .insert_at(Split::chat(id, ""), node.as_deref(), direction);
             self.focused = Some(id);
             self.open_channel_dialog(id, "Open channel", true);
         }
@@ -2649,7 +2650,7 @@ impl ChatterinoApp {
         }
         // `thumbnailSizeStream`: a live channel's tooltip shows the stream.
         let thumbnail = channel
-            .filter(|c| c.live.status.live && !c.is_special())
+            .filter(|c| c.live.status.live && c.is_twitch())
             .and_then(|c| {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -2803,9 +2804,12 @@ impl ChatterinoApp {
         // otherwise cut with an ellipsis.
         {
             let right = header_ui.min_rect().min.x.min(header.max.x) - 4.0;
+            // Whose chat it is, for sites other than Twitch.
+            let logo = split.header_logo();
+            let left = header.min.x + 6.0 + logo.map_or(0.0, |_| TAB_LOGO + 5.0);
             let area = egui::Rect::from_min_max(
-                egui::pos2(header.min.x + 6.0, header.min.y),
-                egui::pos2(right.max(header.min.x + 6.0), header.max.y),
+                egui::pos2(left, header.min.y),
+                egui::pos2(right.max(left), header.max.y),
             );
             let mut job = egui::text::LayoutJob::simple_singleline(
                 title.clone(),
@@ -2821,6 +2825,10 @@ impl ChatterinoApp {
             let mut x = header.center().x - galley.size().x / 2.0;
             x = x.clamp(area.min.x, (area.max.x - galley.size().x).max(area.min.x));
             let pos = egui::pos2(x, header.center().y - galley.size().y / 2.0);
+            if let Some(platform) = logo {
+                let left = egui::pos2(x - TAB_LOGO - 5.0, header.center().y);
+                notebook::paint_logos(ui, &[platform], left);
+            }
             ui.painter()
                 .with_clip_rect(area)
                 .galley(pos, galley, rgba(header_text));
@@ -2904,10 +2912,8 @@ impl ChatterinoApp {
             String::new()
         } else if split.kind == "multi" {
             format!("Send message in {name}...")
-        } else if let Some(account) = &self.session.account {
-            format!("Send message as {} in {name}...", account.login)
         } else {
-            "Log in to send messages...".to_owned()
+            self.session.input_placeholder(&name)
         };
         let mut input_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -3480,7 +3486,7 @@ impl ChatterinoApp {
                 .state
                 .channels
                 .iter()
-                .filter(|c| !c.is_special() && self.has_mod_rights(c))
+                .filter(|c| c.is_twitch() && self.has_mod_rights(c))
                 .map(|c| c.name.to_ascii_lowercase())
                 .collect(),
         );
@@ -3876,7 +3882,7 @@ fn split_channel_name(split: &Split) -> Option<String> {
         "live" => Some(LIVE_CHANNEL.to_owned()),
         "activity" => Some(chatterino_core::ACTIVITY_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
-        _ => split.twitch_channel().map(Channel::normalize_name),
+        _ => split.chat_channel().map(Channel::normalize_name),
     }
 }
 

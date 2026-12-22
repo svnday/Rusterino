@@ -134,7 +134,7 @@ impl ChatWindow {
             + 2.0 * PAD;
         let widest = members
             .iter()
-            .map(|&i| text_width(&tabs[i].title, window) + 40.0 + 2.0 * PAD)
+            .map(|&i| text_width(&tabs[i].title, window) + tabs[i].logos_width() + 40.0 + 2.0 * PAD)
             .fold(0.0, f32::max);
         let width = anchor
             .w
@@ -359,7 +359,7 @@ impl ChatWindow {
                     .text_color(theme_color(colors.text))
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(title.clone()),
+                    .children(info.label()),
             );
         // Picked with Ctrl+click.
         if self.in_multi(uid) {

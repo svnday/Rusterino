@@ -10,6 +10,7 @@ use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
 use chatterino_core::layout::{Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout};
 use chatterino_core::paths::Paths;
+use chatterino_core::platform::{Platform, split_key};
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
 use chatterino_core::user_data::UserDataStore;
 use chatterino_core::{Channel, ChatState, Message, WHISPERS_CHANNEL};
@@ -192,11 +193,7 @@ impl Session {
             let window = layout.main_window_mut();
             for channel in extra_channels {
                 let mut tree = SplitTree::default();
-                tree.insert(
-                    Split::twitch(ids.next_id(), channel),
-                    None,
-                    Direction::Right,
-                );
+                tree.insert(Split::chat(ids.next_id(), channel), None, Direction::Right);
                 window.tabs.push(Tab::new(tree));
             }
             if window.tabs.is_empty() {
@@ -274,7 +271,7 @@ impl Session {
         self.events = events;
         self.state.connected = false;
         self.state.status = "Connecting...".to_owned();
-        for channel in &self.state.channels {
+        for channel in self.state.channels.iter().filter(|c| c.is_twitch()) {
             let _ = self.client.join(&channel.name);
         }
     }
@@ -297,15 +294,33 @@ impl Session {
         while i < self.state.channels.len() {
             if wanted.contains(&self.state.channels[i].name) {
                 i += 1;
-            } else if let Some(channel) = self.state.close(i) {
+            } else if let Some(channel) = self.state.close(i)
+                && channel.is_twitch()
+            {
                 let _ = self.client.part(&channel.name);
             }
         }
         for name in &wanted {
             if self.state.channel(name).is_none() {
-                self.state.open(name);
-                let _ = self.client.join(name);
+                let opened = self.state.open(name);
+                if self.state.channels[opened].is_twitch() {
+                    let _ = self.client.join(name);
+                }
             }
+        }
+    }
+
+    /// `Split::updateInputPlaceholder`: what the empty input box of the
+    /// chat `key` says, with Technorino's channel name.
+    pub fn input_placeholder(&self, key: &str) -> String {
+        let (platform, name) = split_key(key);
+        if platform != Platform::Twitch {
+            // As `send_reply` says.
+            return format!("{} chat is read-only", platform.name());
+        }
+        match &self.account {
+            Some(account) => format!("Send message as {} in {name}...", account.login),
+            None => "Log in to send messages...".to_owned(),
         }
     }
 
@@ -320,6 +335,17 @@ impl Session {
             // typed in the whispers channel.
             if channel.name == WHISPERS_CHANNEL && !message.trim().is_empty() {
                 channel.push(Message::system("Use /w <username> <message> to whisper"));
+            }
+            return;
+        }
+        if !channel.is_twitch() {
+            // Nothing below may see it: the text would go to a Twitch
+            // channel of that name.
+            if !message.trim().is_empty() {
+                let site = channel.platform().name();
+                channel.push(Message::system(&format!(
+                    "Sending messages to {site} isn't supported yet."
+                )));
             }
             return;
         }
@@ -614,7 +640,8 @@ impl Session {
                             let text = format!(
                                 "Your login token expires in {days} day(s). Log in again from the account menu to keep using Twitch features."
                             );
-                            for channel in &mut self.state.channels {
+                            for channel in self.state.channels.iter_mut().filter(|c| c.is_twitch())
+                            {
                                 channel.push(Message::system(&text));
                             }
                         }
@@ -647,7 +674,7 @@ fn split_channels(split: &Split) -> impl Iterator<Item = String> {
     // A multi-channel split joins each of its channels.
     let multi = split.multi.iter().filter(|_| split.kind == "multi");
     split
-        .twitch_channel()
+        .chat_channel()
         .map(Channel::normalize_name)
         .into_iter()
         .chain(multi.flat_map(|m| m.children.iter().cloned()))
@@ -716,11 +743,7 @@ fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> Window
         .enumerate()
         .map(|(i, channel)| {
             let mut tree = SplitTree::default();
-            tree.insert(
-                Split::twitch(ids.next_id(), channel),
-                None,
-                Direction::Right,
-            );
+            tree.insert(Split::chat(ids.next_id(), channel), None, Direction::Right);
             let mut tab = Tab::new(tree);
             tab.selected = i == legacy.selected;
             tab

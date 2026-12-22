@@ -5,7 +5,10 @@
 
 use chatterino_core::layout::{Rect as CoreRect, SplitTree, Tab};
 use chatterino_core::notebook::{self as nb, CloseScope, LiveStatus, Visibility};
-use chatterino_core::notebook_layout::{self as nl, TAB_HEIGHT, TabLocation};
+use chatterino_core::notebook_layout::{
+    self as nl, TAB_HEIGHT, TAB_LOGO, TAB_LOGO_GAP, TabLocation,
+};
+use chatterino_core::platform::Platform;
 use chatterino_core::tab_groups::{self, Drag, StripItem};
 use chatterino_core::tab_highlight::HighlightState;
 use chatterino_settings::enums::{
@@ -159,10 +162,33 @@ struct TabInfo {
     group: Option<String>,
     /// Set for a tab group's item in the strip.
     is_group: bool,
+    /// The logos before its name; empty unless they are turned on.
+    logos: Vec<Platform>,
     /// How many Ctrl+click picks its menu acts on (2 or more), else 0.
     picks: usize,
     /// Whether any of those picks is in a group.
     picks_grouped: bool,
+}
+
+/// How much room a tab's logos take before its name.
+fn logos_width(logos: &[Platform]) -> f32 {
+    logos.len() as f32 * (TAB_LOGO + TAB_LOGO_GAP)
+}
+
+/// Draws a tab's logos from `left`, the middle of the first one's left
+/// edge.
+pub(super) fn paint_logos(ui: &egui::Ui, logos: &[Platform], left: egui::Pos2) {
+    for (i, platform) in logos.iter().enumerate() {
+        let x = left.x + i as f32 * (TAB_LOGO + TAB_LOGO_GAP);
+        egui::Image::from_bytes(
+            format!("bytes://platform-{}.svg", platform.id()),
+            platform.logo_svg(),
+        )
+        .paint_at(
+            ui,
+            Rect::from_min_size(pos2(x, left.y - TAB_LOGO / 2.0), vec2(TAB_LOGO, TAB_LOGO)),
+        );
+    }
 }
 
 /// The "Tab visibility" entries.
@@ -301,6 +327,7 @@ impl ChatterinoApp {
     }
 
     fn tab_infos(&self) -> Vec<TabInfo> {
+        let logos = self.session.settings.get(&keys::SHOW_TAB_PLATFORM_LOGO);
         self.window()
             .tabs
             .iter()
@@ -334,6 +361,11 @@ impl ChatterinoApp {
                     pinned: tab.pinned,
                     group: tab.group.clone(),
                     is_group: false,
+                    logos: if logos {
+                        tab.splits.platforms()
+                    } else {
+                        Vec::new()
+                    },
                     picks: picks.len(),
                     picks_grouped,
                 }
@@ -438,7 +470,9 @@ impl ChatterinoApp {
             .map(|(g, (_, info))| {
                 let x = style.show_x && !info.is_group;
                 let extra = if x { 32.0 } else { 16.0 } / divider;
-                (g.size().x + extra).floor().clamp(TAB_HEIGHT, 150.0)
+                (g.size().x + logos_width(&info.logos) + extra)
+                    .floor()
+                    .clamp(TAB_HEIGHT, 150.0)
             })
             .collect();
         // The notebook's own buttons: settings, then the account. Only the
@@ -1183,11 +1217,15 @@ impl ChatterinoApp {
         if draw_x {
             text_rect.max.x -= TAB_HEIGHT / 2.0;
         }
-        let x = if galley.size().x > text_rect.width() {
+        let logos = logos_width(&tab.logos);
+        let content = galley.size().x + logos;
+        let x = if content > text_rect.width() {
             text_rect.left()
         } else {
-            text_rect.center().x - galley.size().x / 2.0
+            text_rect.center().x - content / 2.0
         };
+        paint_logos(ui, &tab.logos, pos2(x, text_rect.center().y));
+        let x = x + logos;
         let y = text_rect.center().y - galley.size().y / 2.0;
         painter
             .with_clip_rect(text_rect.intersect(rect))
@@ -1877,6 +1915,7 @@ fn group_info(
         pinned: false,
         group: Some(name.to_owned()),
         is_group: true,
+        logos: Vec::new(),
         picks: 0,
         picks_grouped: false,
     }
@@ -1895,6 +1934,7 @@ fn header_info(name: &str) -> TabInfo {
         pinned: false,
         group: Some(name.to_owned()),
         is_group: true,
+        logos: Vec::new(),
         picks: 0,
         picks_grouped: false,
     }
@@ -1999,6 +2039,7 @@ impl ChatterinoApp {
                                 )
                                 .size()
                                 .x
+                                + logos_width(&group.tabs[i].logos)
                                 + 40.0
                         })
                         .fold(0.0, f32::max);
@@ -2054,8 +2095,12 @@ impl ChatterinoApp {
                                 colors.line.regular
                             };
                             painter.rect_filled(chip.with_max_y(chip.top() + 2.0), 0.0, rgba(line));
+                            paint_logos(ui, &tab.logos, chip.left_center() + vec2(10.0, 0.0));
                             painter.with_clip_rect(chip.shrink2(vec2(8.0, 0.0))).galley(
-                                pos2(chip.left() + 10.0, chip.center().y - galley.size().y / 2.0),
+                                pos2(
+                                    chip.left() + 10.0 + logos_width(&tab.logos),
+                                    chip.center().y - galley.size().y / 2.0,
+                                ),
                                 galley,
                                 Color32::PLACEHOLDER,
                             );

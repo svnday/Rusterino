@@ -56,7 +56,7 @@ pub fn uptime(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
         .session()
         .state
         .channel(&ctx.channel)
-        .filter(|c| !c.is_special())
+        .filter(|c| c.is_twitch())
     else {
         app.add_system_message(
             &ctx.channel,
@@ -177,7 +177,7 @@ streamlink. If no argument is specified, open the current Twitch channel instead
             .session()
             .state
             .channel(&ctx.channel)
-            .filter(|c| !c.is_special() && !ctx.channel.is_empty())
+            .filter(|c| c.is_twitch() && !ctx.channel.is_empty())
         {
             Some(_) => ctx.channel.clone(),
             None => {

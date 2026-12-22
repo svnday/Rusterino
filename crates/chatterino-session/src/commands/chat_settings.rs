@@ -91,7 +91,7 @@ fn prepare(
         return None;
     };
     let channel = app.session().state.channel(&ctx.channel)?;
-    if channel.is_special() {
+    if !channel.is_twitch() {
         app.add_system_message(
             &ctx.channel,
             &format!("The {command} command only works in Twitch channels."),

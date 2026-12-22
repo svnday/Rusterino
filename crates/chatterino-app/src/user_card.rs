@@ -599,11 +599,11 @@ fn card_ui(
             });
         }
         // Not for special channels, where the URL would be invalid.
-        if !card.channel.starts_with('/') && ui.button("Usercard").clicked() {
+        if card.on_twitch() && ui.button("Usercard").clicked() {
             open_url(&viewercard_url(&card.channel, &card.user_name));
         }
         // Technorino's Logs and "7TV User" buttons.
-        if !card.channel.starts_with('/')
+        if card.on_twitch()
             && ui
                 .add_enabled(!card.user_name.is_empty(), egui::Button::new("Logs"))
                 .clicked()
@@ -617,7 +617,7 @@ fn card_ui(
             open_url(&seventv::user_page(id));
         }
         // Moltorino's "Logs view" (and back to "Messages").
-        if env.logs_view && !card.channel.starts_with('/') && !card.user_name.is_empty() {
+        if env.logs_view && card.on_twitch() && !card.user_name.is_empty() {
             let label = if card.logs.shown {
                 "Messages"
             } else {

@@ -30,6 +30,7 @@ use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory}
 use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::pause::{self, PauseReason, Pauses};
+use chatterino_core::platform;
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
@@ -3742,7 +3743,7 @@ impl LayoutCtx<'_> {
             lines.part = Part::ChannelName;
             self.text(
                 &mut lines,
-                &format!("#{}", msg.channel),
+                &platform::tag(&msg.channel),
                 colors.system,
                 true,
             );

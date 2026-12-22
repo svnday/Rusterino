@@ -6,6 +6,7 @@ use chatterino_twitch::{Badge, ChatMessage, EmoteRange};
 use chrono::{DateTime, Local, TimeZone, Utc};
 
 use crate::highlights::{MessageTraits, Rgba};
+use crate::platform::Platform;
 use crate::words::{self, EmoteSets, Word};
 use crate::{MessageId, color, intern};
 
@@ -161,7 +162,9 @@ pub struct Message {
     /// `MessageFlag::DoNotTriggerNotification`: doesn't highlight its tab.
     /// Set for Chatterino's own system lines.
     pub no_notification: bool,
-    /// The channel it was sent in, shown as `#channel` in `/mentions`.
+    /// The key ([`crate::platform`]) of the chat it was sent in, shown as
+    /// `#channel` in `/mentions`. In a merged split this is where the
+    /// message came from, not the split.
     pub channel: Arc<str>,
     /// Greyed out after a timeout, ban or deletion.
     pub disabled: bool,
@@ -199,6 +202,12 @@ pub struct Message {
 }
 
 impl Message {
+    /// The site this message is from. A user's ID, name or badges mean
+    /// something only there; see [`Platform::user_key`].
+    pub fn platform(&self) -> Platform {
+        Platform::of(&self.channel)
+    }
+
     /// A channel point redemption without user input
     /// (`makeChannelPointRewardMessage`): only its reward header. Stored
     /// as a system line, but Qt Chatterino doesn't flag it `System`.

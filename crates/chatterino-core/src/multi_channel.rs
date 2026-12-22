@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use crate::platform::short_name;
 use crate::{Channel, Message, MessageLog};
 
 /// How a multi-channel split marks where a message is from
@@ -20,8 +21,7 @@ use crate::{Channel, Message, MessageLog};
 pub enum IndicatorMode {
     None,
     /// A platform badge on messages from another platform than the
-    /// context channel's. Every channel here is on Twitch, so it shows
-    /// nothing.
+    /// context channel's.
     #[default]
     PlatformBadgeIfUnselected,
     /// A platform badge on every message.
@@ -96,7 +96,7 @@ pub fn merged_name(children: &[String]) -> String {
 /// One multi-channel split's merged messages and context channel.
 #[derive(Debug)]
 pub struct MultiChannel {
-    /// The channels, lowercase without `#`, in the order picked.
+    /// The chats' keys ([`crate::platform`]), in the order picked.
     pub children: Vec<String>,
     pub indicator: IndicatorMode,
     active: usize,
@@ -131,7 +131,7 @@ impl MultiChannel {
         if self.children.is_empty() {
             return "empty".to_owned();
         }
-        channel_name(self.children.iter().map(String::as_str), true)
+        channel_name(self.children.iter().map(|c| short_name(c)), true)
     }
 
     /// The context channel's index (`activeChannelIndex`).

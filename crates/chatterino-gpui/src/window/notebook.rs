@@ -12,7 +12,10 @@ use std::collections::{HashMap, HashSet};
 
 use chatterino_core::layout::{Rect, Split};
 use chatterino_core::notebook::{self as nb, LiveStatus, Visibility};
-use chatterino_core::notebook_layout::{self as nl, NotebookLayout, TAB_HEIGHT, TabLocation};
+use chatterino_core::notebook_layout::{
+    self as nl, NotebookLayout, TAB_HEIGHT, TAB_LOGO, TAB_LOGO_GAP, TabLocation,
+};
+use chatterino_core::platform::Platform;
 use chatterino_core::tab_groups::{self, StripItem};
 use chatterino_core::tab_highlight::HighlightState;
 use chatterino_core::theme::TabColors;
@@ -22,7 +25,7 @@ use chatterino_settings::enums::{
 use chatterino_settings::keys;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, ScrollEvent, SharedString, Window, div, point, prelude::*, px,
+    Point, ScrollEvent, SharedString, Window, div, img, point, prelude::*, px,
 };
 
 mod menus;
@@ -124,6 +127,37 @@ struct TabInfo {
     group: Option<String>,
     /// Set for a tab group's item in the strip.
     is_group: bool,
+    /// The logos before its name; empty unless they are turned on.
+    logos: Vec<Platform>,
+}
+
+impl TabInfo {
+    /// How much room the logos take.
+    fn logos_width(&self) -> f32 {
+        self.logos.len() as f32 * (TAB_LOGO + TAB_LOGO_GAP)
+    }
+
+    /// The logos and the name, cut at the end when there isn't room.
+    fn label(&self) -> impl Iterator<Item = AnyElement> {
+        let logos = self.logos.iter().map(|&platform| {
+            img(super::header::platform_logo(platform))
+                .flex_none()
+                .size(px(TAB_LOGO))
+                .mr(px(TAB_LOGO_GAP))
+                .into_any_element()
+        });
+        let title = SharedString::from(self.title.clone());
+        let title = if self.logos.is_empty() {
+            title.into_any_element()
+        } else {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .child(title)
+                .into_any_element()
+        };
+        logos.chain([title]).collect::<Vec<_>>().into_iter()
+    }
 }
 
 /// A window's tab bar, laid out.
@@ -175,6 +209,7 @@ impl ChatWindow {
 
     /// The current window's tabs, as the strip shows them.
     fn tab_infos(&self) -> Vec<TabInfo> {
+        let logos = self.session.settings.get(&keys::SHOW_TAB_PLATFORM_LOGO);
         self.window()
             .tabs
             .iter()
@@ -196,6 +231,11 @@ impl ChatWindow {
                     pinned: tab.pinned,
                     group: tab.group.clone(),
                     is_group: false,
+                    logos: if logos {
+                        tab.splits.platforms()
+                    } else {
+                        Vec::new()
+                    },
                 }
             })
             .collect()
@@ -383,7 +423,7 @@ impl ChatWindow {
             .iter()
             .map(|(_, info)| {
                 let extra = if show_x && !info.is_group { 32.0 } else { 16.0 } / divider;
-                (text_width(&info.title, window) + extra)
+                (text_width(&info.title, window) + info.logos_width() + extra)
                     .floor()
                     .clamp(TAB_HEIGHT, 150.0)
             })
@@ -989,7 +1029,7 @@ impl ChatWindow {
                     .whitespace_nowrap()
                     .text_size(px(TAB_FONT_SIZE))
                     .text_color(text_color)
-                    .child(SharedString::from(info.title.clone())),
+                    .children(info.label()),
             );
         // Picked with Ctrl+click.
         if matches!(item, StripItem::Tab(_)) && self.in_multi(info.uid) {
@@ -1603,6 +1643,7 @@ fn group_info(
         pinned: false,
         group: Some(name.to_owned()),
         is_group: true,
+        logos: Vec::new(),
     }
 }
 
@@ -1618,6 +1659,7 @@ fn header_info(name: &str) -> TabInfo {
         pinned: false,
         group: Some(name.to_owned()),
         is_group: true,
+        logos: Vec::new(),
     }
 }
 

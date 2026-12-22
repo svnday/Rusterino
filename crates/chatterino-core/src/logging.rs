@@ -19,6 +19,7 @@ use std::thread::JoinHandle;
 use chrono::{DateTime, Datelike, Local, Timelike};
 
 use crate::Message;
+use crate::platform::{Platform, split_key};
 
 pub const PLATFORM: &str = "Twitch";
 
@@ -176,8 +177,16 @@ impl Drop for Logger {
 }
 
 /// `LoggingChannel`'s sub directory: `Twitch/Channels/<name>`, or
-/// `Twitch/Whispers` and so on for the special channels.
+/// `Twitch/Whispers` and so on for the special channels. Other sites have
+/// a folder of their own: `YouTube/Channels/<name>`.
 pub fn channel_dir(base: &Path, channel: &str) -> PathBuf {
+    let (platform, id) = split_key(channel);
+    if platform != Platform::Twitch {
+        return base
+            .join(platform.name())
+            .join("Channels")
+            .join(safe_file_name(id));
+    }
     let mut dir = base.join(PLATFORM);
     if channel.starts_with("/whispers") {
         dir.push("Whispers");
@@ -204,8 +213,7 @@ pub fn format_line(
 ) -> String {
     let mut line = String::new();
     if channel.starts_with("/mentions") || channel.starts_with("/automod") {
-        line.push('#');
-        line.push_str(&message.channel);
+        line.push_str(&crate::platform::tag(&message.channel));
         line.push(' ');
     }
     if settings.timestamp_format != "Disable" {
@@ -373,8 +381,29 @@ fn opening_line(now: DateTime<Local>) -> String {
 }
 
 /// A log file name for a channel: the special channels lose their slash.
-fn file_stem(channel: &str) -> &str {
-    channel.trim_start_matches('/')
+fn file_stem(channel: &str) -> String {
+    match split_key(channel) {
+        (Platform::Twitch, name) => name.trim_start_matches('/').to_owned(),
+        (_, id) => safe_file_name(id),
+    }
+}
+
+/// Another site's chat ID as a file name: IDs come from links people
+/// paste, and Windows refuses some characters.
+fn safe_file_name(id: &str) -> String {
+    let name: String = id
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    // Windows drops trailing dots and spaces, and `..` is no name.
+    match name.trim_matches(['.', ' ']) {
+        "" => "_".to_owned(),
+        name => name.to_owned(),
+    }
 }
 
 struct OpenLog {
@@ -504,6 +533,19 @@ mod tests {
         assert_eq!(
             channel_dir(base, "/mentions"),
             Path::new("/logs/Twitch/Mentions")
+        );
+        assert_eq!(
+            channel_dir(base, "youtube:watch/a_b"),
+            Path::new("/logs/YouTube/Channels/watch_a_b")
+        );
+        // Nothing in a pasted name leaves the log folder.
+        assert_eq!(
+            channel_dir(base, "kick:../../x"),
+            Path::new("/logs/Kick/Channels/_.._x")
+        );
+        assert_eq!(
+            channel_dir(base, "kick:.."),
+            Path::new("/logs/Kick/Channels/_")
         );
     }
 

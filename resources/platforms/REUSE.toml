@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 svnday
+# SPDX-License-Identifier: CC0-1.0
+
+version = 1
+
+[[annotations]]
+# The sites' own logos, only used to say which site a chat is on. The
+# trademarks are their owners'.
+path = "*.svg"
+SPDX-FileCopyrightText = "Simple Icons contributors <https://simpleicons.org>"
+SPDX-License-Identifier = "CC0-1.0"

@@ -555,7 +555,7 @@ impl ChatWindow {
         let Some(c) = self.session.state.channel(channel) else {
             return false;
         };
-        !c.is_special()
+        c.is_twitch()
             && (c.has_mod_rights()
                 || self
                     .session

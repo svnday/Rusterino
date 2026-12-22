@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use chatterino_core::format_time::long_friendly_duration;
 use chatterino_core::highlights::BlacklistUser;
 use chatterino_core::layout::SplitId;
+use chatterino_core::platform::Platform;
 use chatterino_core::{Channel, ChatState, Message, MessageKind};
 use chatterino_helix::{Helix, User};
 use chatterino_providers::ivr::{self, Subage};
@@ -145,6 +146,13 @@ pub struct CardInfo {
 
 impl CardInfo {
     /// `UserInfoPopup::setData`: `name` may be `id:<user id>`.
+    /// Whether the card is for a Twitch channel's chat: not a special
+    /// channel, and not another site's. What links to Twitch or the log
+    /// sites is only offered there.
+    pub fn on_twitch(&self) -> bool {
+        !self.channel.starts_with('/') && Platform::of(&self.channel) == Platform::Twitch
+    }
+
     pub fn new(id: u64, name: &str, channel: &str, split: SplitId, show_pronouns: bool) -> Self {
         let (user_name, user_id) = match name.strip_prefix("id:") {
             Some(user_id) => (String::new(), user_id.to_owned()),
@@ -549,6 +557,10 @@ impl CardLoader {
 
     /// `updateUserData`: the user, then everything that needs their ID.
     pub fn fetch(&self, card: &CardInfo, options: &FetchOptions<'_>) {
+        // Twitch would answer with whoever has that name there.
+        if Platform::of(&card.channel) != Platform::Twitch {
+            return;
+        }
         let id = card.id;
         let (user_name, user_id, channel) = (
             card.user_name.clone(),
@@ -557,7 +569,7 @@ impl CardLoader {
         );
         let room = options.state.channel(&channel);
         let room_id = room.and_then(|c| c.room_state.room_id.clone());
-        let is_twitch_channel = room.is_some() && !channel.starts_with('/');
+        let is_twitch_channel = room.is_some_and(chatterino_core::Channel::is_twitch);
         // Followage needs the broadcaster's or a moderator's token.
         let can_see_followage = room.is_some_and(|c| {
             c.is_mod
