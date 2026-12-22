@@ -183,6 +183,8 @@ jobs:
           prerelease: false
           make_latest: true
           generate_release_notes: true
+          # Keeps notes written on GitHub's release form, above these.
+          append_body: true
           body: |
             ### Which file do I download?
 
