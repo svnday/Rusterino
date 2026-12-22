@@ -79,7 +79,8 @@ pub struct SiteReply {
 }
 
 /// Why a message is special: a Super Chat, a subscription, a gift. Shown
-/// like Twitch's sub messages, with a line above the text.
+/// like Twitch's sub messages, with a line above the text, or as just the
+/// line if there is no text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SiteNotice {
     /// The line above, e.g. `Bob subscribed for 3 months.`
@@ -87,6 +88,9 @@ pub struct SiteNotice {
     /// The background, instead of the one set for subscriptions. Not used
     /// when those aren't highlighted.
     pub accent: Option<Rgb>,
+    /// Only a line: it doesn't count as a subscription, so it isn't
+    /// highlighted as one.
+    pub quiet: bool,
 }
 
 /// A user a line names.
@@ -222,28 +226,40 @@ impl Channel {
                 self.set_send_wait(0);
             }
         }
-        let thread = self.reply_thread(&m, h);
         let mut msg = self.build_chat(&m);
-        let mut badges = site.badges.clone();
-        badges.extend(self.external_badges(&msg));
-        msg.set_external_badges(badges);
-        msg.reply = self.reply_context(&m, thread.as_deref(), h).map(Box::new);
         let mut traits = MessageTraits::default();
-        if let Some(t) = thread.as_deref().and_then(|t| self.threads.get(t)) {
-            traits.subscribed_thread = t.subscribed();
-        }
+        let mut only_a_line = false;
         if let Some(notice) = &site.notice {
-            traits.subscription = true;
+            traits.subscription = !notice.quiet;
             let user = SiteUser {
                 id: &site.user_id,
                 login: &site.login,
                 name: &site.name,
             };
-            msg.set_header(Some(Header {
-                kind: HeaderKind::Subscription,
-                words: line_words(&notice.text, &[(user, Some(msg.name_color))]),
-                reward: None,
-            }));
+            let words = line_words(&notice.text, &[(user, Some(msg.name_color))]);
+            only_a_line = m.text.trim().is_empty();
+            if only_a_line {
+                msg.kind = MessageKind::System;
+                msg.text = notice.text.trim().into();
+                msg.words = words;
+                msg.no_notification = notice.quiet;
+            } else {
+                msg.set_header(Some(Header {
+                    kind: HeaderKind::Subscription,
+                    words,
+                    reward: None,
+                }));
+            }
+        }
+        if !only_a_line {
+            let mut badges = site.badges.clone();
+            badges.extend(self.external_badges(&msg));
+            msg.set_external_badges(badges);
+            let thread = self.reply_thread(&m, h);
+            msg.reply = self.reply_context(&m, thread.as_deref(), h).map(Box::new);
+            if let Some(t) = thread.as_deref().and_then(|t| self.threads.get(t)) {
+                traits.subscribed_thread = t.subscribed();
+            }
         }
         let mut own_alerts = Vec::new();
         h.apply(
@@ -256,7 +272,9 @@ impl Channel {
         if let Some(notice) = &site.notice {
             accent(&mut msg, notice);
         }
-        self.apply_similarity(&mut msg, h, &mut own_alerts);
+        if !only_a_line {
+            self.apply_similarity(&mut msg, h, &mut own_alerts);
+        }
         alerts.append(&mut own_alerts);
         Some(msg)
     }
@@ -437,10 +455,11 @@ impl ChatState {
                 m
             })
             .collect();
+        // The app's own lines (`connected`) have no ID and don't count.
         let first = channel
             .messages
             .iter()
-            .find(|m| m.kind == MessageKind::Chat)
+            .find(|m| m.id.is_some())
             .map(|m| m.time);
         let (before, between): (Vec<_>, Vec<_>) = history
             .iter()
@@ -470,6 +489,10 @@ impl ChatState {
         };
         let channel = chat.channel;
         let mut msg = channel.line_with_users(Message::system(&notice.text), users);
+        if notice.quiet {
+            channel.push(msg);
+            return;
+        }
         msg.no_notification = false;
         let traits = MessageTraits {
             subscription: true,
@@ -610,6 +633,7 @@ fn position(channel: &Channel, id: &str) -> Option<usize> {
 fn accent(msg: &mut Message, notice: &SiteNotice) {
     if let Some([r, g, b]) = notice.accent
         && msg.highlighted
+        && !notice.quiet
     {
         let a = ACCENT_ALPHA;
         msg.set_highlight_color(Some(Rgba { r, g, b, a }));
@@ -904,6 +928,7 @@ mod tests {
         m.notice = Some(SiteNotice {
             text: "Big Bob, a member, subscribed for 3 months.".into(),
             accent: Some([1, 2, 3]),
+            quiet: false,
         });
         state.add_site_message(KEY, &m);
         let m = &kick(&state).messages[0];
@@ -922,7 +947,7 @@ mod tests {
 
         let gift = SiteNotice {
             text: "Bob gifted a subscription to Alice!".into(),
-            accent: None,
+            ..SiteNotice::default()
         };
         state.add_site_notice(KEY, &gift, &[user("Bob"), user("Alice")]);
         let m = &kick(&state).messages[1];
@@ -932,6 +957,59 @@ mod tests {
         assert_eq!(shown(&m.words).1, ["bob", "alice"]);
         assert!(state.mentions.messages.is_empty());
         assert!(state.alerts.is_empty());
+    }
+
+    #[test]
+    fn notices_without_a_message_are_one_line() {
+        let mut state = state();
+        let mut sticker = message("1", "Bob", "");
+        sticker.notice = Some(SiteNotice {
+            text: "Bob sent a sticker for $5.".into(),
+            accent: Some([1, 2, 3]),
+            quiet: false,
+        });
+        state.add_site_message(KEY, &at(10, sticker.clone()));
+        assert!(!state.add_site_message(KEY, &sticker), "already there");
+        let m = &kick(&state).messages[0];
+        assert_eq!(m.kind, MessageKind::System);
+        assert_eq!(&*m.text, "Bob sent a sticker for $5.");
+        assert_eq!(shown(&m.words).1, ["bob"]);
+        assert!(m.rare.header.is_none() && m.highlighted && m.traits.subscription);
+        assert_eq!(m.time, Utc.timestamp_opt(1_760_000_010, 0).unwrap());
+        // Another one isn't taken for spam, and older chat goes before it.
+        sticker.id = "2".into();
+        state.add_site_message(KEY, &at(11, sticker));
+        assert!(!kick(&state).messages[1].similar);
+        state.add_site_history(KEY, &[at(5, message("0", "Alice", "first"))]);
+        assert_eq!(texts(kick(&state))[0], "first");
+        assert!(state.delete_site_message(KEY, "1"));
+        assert!(kick(&state).messages[1].disabled);
+        assert!(state.delete_site_author(KEY, "3"));
+        assert!(kick(&state).messages[2].disabled);
+    }
+
+    #[test]
+    fn quiet_notices_are_not_highlighted() {
+        let mut state = state();
+        let mut m = message("1", "Bob", "hi");
+        let notice = SiteNotice {
+            text: "Bob was gifted a membership by Alice.".into(),
+            accent: Some([1, 2, 3]),
+            quiet: true,
+        };
+        m.notice = Some(notice.clone());
+        state.add_site_message(KEY, &m);
+        (m.id, m.text) = ("2".into(), String::new());
+        state.add_site_message(KEY, &m);
+        state.add_site_notice(KEY, &notice, &[user("Bob"), user("Alice")]);
+        let messages = &kick(&state).messages;
+        assert!(
+            messages
+                .iter()
+                .all(|m| !m.highlighted && !m.traits.subscription)
+        );
+        assert!(messages[0].rare.header.is_some());
+        assert!(messages[1].no_notification && messages[2].no_notification);
     }
 
     #[test]
