@@ -403,7 +403,14 @@ pub struct Assets<'a> {
     pub channel: &'a str,
     /// How a merged chat says where its messages are from.
     pub marks: Option<Marks>,
+    /// A message cut to its first lines: how many of its items are on
+    /// them. The others keep their room but aren't drawn.
+    pub shown_items: Option<usize>,
 }
+
+/// Half of `COMPACT_EMOTES_OFFSET`: how far an emote reaches past its
+/// line, above and below.
+const EMOTE_OVERHANG: f32 = 2.0;
 
 /// How tightly chat rows are packed (Settings > GPUI > Message density).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -500,6 +507,13 @@ impl Style {
     /// A text line's height.
     pub fn line_height(&self) -> Pixels {
         self.font_size * self.density.line_factor()
+    }
+
+    /// How far an emote reaches past its line, above and below, so that
+    /// it doesn't push lines and messages apart (as `isCompactEmote`).
+    /// Not past the message's padding: the next message would cover it.
+    fn emote_overhang(&self) -> Pixels {
+        px((EMOTE_OVERHANG * self.zoom).min(self.density.row_padding()))
     }
 
     /// This style for a channel's rows: without timestamps while the
@@ -1148,7 +1162,12 @@ impl Row<'_, '_> {
         if self.texts.is_some() {
             self.next_text = Some(emote.name.clone());
         }
-        let mut holder = div().flex_none().relative().w(px(size[0])).h(px(size[1]));
+        let mut holder = div()
+            .flex_none()
+            .relative()
+            .w(px(size[0]))
+            .h(px(size[1]))
+            .my(-self.style.emote_overhang());
         // `removeSpacesBetweenEmotes`: hug the emote image before.
         let emoji = emote.provider == chatterino_providers::Provider::Emoji;
         if self.style.remove_emote_spaces && self.after_emote && !emoji {
@@ -1522,6 +1541,10 @@ impl Row<'_, '_> {
                 .selection
                 .as_ref()
                 .is_some_and(|range| range.contains(&self.count));
+        let hidden = self
+            .assets
+            .shown_items
+            .is_some_and(|shown| self.count >= shown);
         self.count += 1;
         self.after_emote = false;
         let element = if std::mem::take(&mut self.hug_next) {
@@ -1529,6 +1552,16 @@ impl Row<'_, '_> {
                 .flex_none()
                 .max_w_full()
                 .ml(-(self.style.font_size * 0.28))
+                .child(element)
+                .into_any_element()
+        } else {
+            element
+        };
+        let element = if hidden {
+            div()
+                .flex_none()
+                .max_w_full()
+                .invisible()
                 .child(element)
                 .into_any_element()
         } else {
@@ -1848,6 +1881,24 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     }
 }
 
+/// About how tall the tallest line of a message's row is: of text and
+/// badges, or of its tallest emote.
+pub fn tallest_line(msg: &Message, style: &Style) -> Pixels {
+    let badge = px(chatterino_providers::twitch::BADGE_SIZE[1] * style.zoom);
+    let mut height = style.line_height().max(badge);
+    if style.emote_images {
+        for word in &msg.words {
+            if let Word::Emote { emote, layers, .. } = word {
+                for emote in std::iter::once(emote).chain(layers) {
+                    let emote = px(emote.images.size[1] * style.emote_scale * style.zoom);
+                    height = height.max(emote - style.emote_overhang() * 2.0);
+                }
+            }
+        }
+    }
+    height
+}
+
 /// Technorino's client detection color for a sender's client.
 fn client_color(style: &Style, client: Client) -> Option<Rgba> {
     let [webchat, android, ios, mobile] = style.client_colors?;
@@ -2067,4 +2118,34 @@ fn reply_curve(color: Rgba, height: Pixels) -> impl IntoElement {
     .flex_none()
     .w(px(18.0))
     .h(height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(density: Density, zoom: f32) -> Style {
+        let mut style = Style::new(&Theme::default(), "", 13.0 * zoom);
+        style.density = density;
+        style.zoom = zoom;
+        style
+    }
+
+    #[test]
+    fn emotes_reach_past_their_line_as_in_chatterino() {
+        // `COMPACT_EMOTES_OFFSET`: 4 px less line height, half on each side.
+        assert_eq!(style(Density::Normal, 1.0).emote_overhang(), px(2.0));
+        assert_eq!(style(Density::Comfortable, 1.0).emote_overhang(), px(2.0));
+        assert_eq!(style(Density::Comfortable, 1.5).emote_overhang(), px(3.0));
+    }
+
+    #[test]
+    fn emotes_stay_within_their_message() {
+        for density in [Density::Compact, Density::Normal, Density::Comfortable] {
+            for zoom in [0.5, 1.0, 2.0, 4.0] {
+                let overhang = style(density, zoom).emote_overhang();
+                assert!(overhang <= px(density.row_padding()), "{density:?} {zoom}");
+            }
+        }
+    }
 }

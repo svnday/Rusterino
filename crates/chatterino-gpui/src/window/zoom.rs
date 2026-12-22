@@ -1,14 +1,21 @@
 //! Zoom (`uiScale`, Ctrl + / Ctrl - / Ctrl 0 and the "zoom" hotkey):
-//! scales the chat's text and images, and the tabs. Like egui, keyboard
-//! zoom lasts for this run, and a changed "UI scale" setting replaces it.
+//! scales the chat's text and images, the tabs, the title bar and what is
+//! above each chat (its header, pinned message and polls). Like egui,
+//! keyboard zoom lasts for this run, and a changed "UI scale" setting
+//! replaces it.
 
-use gpui::{Context, KeyDownEvent};
+use gpui::{Context, KeyDownEvent, Pixels, px};
 
 use super::ChatWindow;
 
 const MIN_ZOOM: f32 = 0.2;
 const MAX_ZOOM: f32 = 10.0;
 const STEP: f32 = 0.1;
+
+/// A length at zoom 1 to pixels at `zoom`.
+pub(super) fn zoomed(zoom: f32) -> impl Fn(f32) -> Pixels + Copy {
+    move |length| px(length * zoom)
+}
 
 #[derive(Default)]
 pub(super) struct Zoom {

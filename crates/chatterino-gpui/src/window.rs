@@ -83,7 +83,6 @@ use crate::images::Images;
 use crate::input::{Cancelled, ChatInput, InputColors, InputEvent, Submit};
 use crate::message::{Assets, OnAction, OnLayout, Style, message_row, theme_color};
 
-const HEADER_HEIGHT: f32 = 26.0;
 const INPUT_HEIGHT: f32 = 36.0;
 const INPUT_MAX_HEIGHT: f32 = 150.0;
 
@@ -870,6 +869,9 @@ impl ChatWindow {
         }
         .for_channel(live);
         let style = &*style;
+        let shown_items = message
+            .as_ref()
+            .and_then(|(seq, _, message)| self.shown_items(split, *seq, message, style));
         let mut assets = Assets {
             on_action,
             on_layout: Some(on_layout),
@@ -879,6 +881,7 @@ impl ChatWindow {
             badges: &self.session.emotes.badges,
             channel,
             marks,
+            shown_items,
         };
         match message {
             Some((seq, ordinal, message)) => {
@@ -1099,7 +1102,7 @@ impl ChatWindow {
         let reply_bar = self.reply_bar(split.id, cx);
         // The emote picker lies over the bottom of the chat, above the
         // reply line and the input however tall they are.
-        let chat_height = rect.h - HEADER_HEIGHT - INPUT_HEIGHT;
+        let chat_height = rect.h - header::header_height(self.style.zoom) - INPUT_HEIGHT;
         let picker = self.emote_picker(split.id, [rect.w, chat_height], cx);
         let chat = div()
             .relative()

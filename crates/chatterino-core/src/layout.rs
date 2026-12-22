@@ -1004,6 +1004,8 @@ pub struct MoltorinoGroup {
     pub name: String,
     /// The color picked for it.
     pub color: Option<[u8; 4]>,
+    /// Whether it was picked to have none.
+    pub no_color: bool,
     /// Its tabs don't light up, and their channels make no sound.
     pub muted: bool,
 }
@@ -1035,11 +1037,13 @@ pub fn moltorino_groups(window: &Map<String, Value>) -> Vec<MoltorinoGroup> {
             Some(name)
         };
         let color = text(group, "color");
-        let custom = !matches!(&*text(group, "colorMode"), "theme" | "none");
+        let mode = text(group, "colorMode").to_lowercase();
+        let custom = !matches!(mode.as_str(), "theme" | "none");
         groups.push(MoltorinoGroup {
             id,
             name: name.unwrap_or_default(),
             color: custom.then(|| crate::theme::parse_color(&color)).flatten(),
+            no_color: mode == "none",
             muted: (group.get("muted").and_then(Value::as_bool)).unwrap_or(false),
         });
     }
@@ -1860,7 +1864,7 @@ mod tests {
         let text = r##"{"windows":[{"type":"main","tabGroups":[
             {"id":"a","name":" Friends ","colorMode":"custom","color":"#ff4cc478"},
             {"id":"b","name":"Friends","colorMode":"theme","color":"#ff4cc478","muted":true},
-            {"id":"c","name":""},
+            {"id":"c","name":"","colorMode":"none"},
             {"id":"c","name":"the same id again"},
             {"id":"d","name":"Group 1"},
             {"id":"","name":"no id"}],
@@ -1921,6 +1925,8 @@ mod tests {
         let groups = moltorino_groups(window["windows"][0].as_object().unwrap());
         assert_eq!(groups[0].color, Some([0x4c, 0xc4, 0x78, 0xff]));
         assert!(groups[1..].iter().all(|g| g.color.is_none()));
+        let without: Vec<_> = groups.iter().map(|g| g.no_color).collect();
+        assert_eq!(without, [false, false, true, false]);
         let muted = moltorino_muted_channels(window["windows"].as_array().unwrap());
         assert_eq!(muted, ["kick:quiet"], "the other one is open elsewhere too");
     }

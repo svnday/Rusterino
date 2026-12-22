@@ -147,12 +147,7 @@ impl ChatWindow {
                 .child(label)
         };
         let mut buttons = div().flex().justify_end().gap(px(6.0));
-        if snap.status == updates::Status::UpdateAvailable {
-            let label = if updates::install_kind() == updates::InstallKind::Manual {
-                "Yes"
-            } else {
-                "Install"
-            };
+        if let Some(label) = snap.install_label() {
             buttons = buttons.child(button("update-install", label).on_click(cx.listener(
                 |this, _, _, cx| {
                     updates::install();

@@ -26,7 +26,9 @@ cleanup() { kill "${pids[@]}" 2>/dev/null; }
 trap cleanup EXIT
 
 rm -f "/tmp/.X${DISPLAY#:}-lock"
-Xvfb "$DISPLAY" -screen 0 1280x800x24 >/dev/null 2>&1 &
+# -noreset: when the app is started again, Xvfb would otherwise reset because its
+# last client left, and drop the new app if it connects just then.
+Xvfb "$DISPLAY" -screen 0 1280x800x24 -noreset >/dev/null 2>&1 &
 pids+=($!)
 sleep 2
 FAKE_LOG=$HOME/fake.log

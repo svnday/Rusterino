@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use chatterino_core::layout::{Rect, Split};
 use chatterino_core::notebook::{self as nb, LiveStatus, Visibility};
 use chatterino_core::notebook_layout::{
-    self as nl, NotebookLayout, TAB_LOGO, TAB_LOGO_GAP, TabLocation, tab_height,
+    self as nl, NameMargins, NotebookLayout, TAB_LOGO, TAB_LOGO_GAP, TabLocation, tab_height,
 };
 use chatterino_core::platform::Platform;
 use chatterino_core::tab_groups::{self, StripItem};
@@ -41,17 +41,13 @@ use super::looks::TabShape;
 /// The widest the connection status in the tab bar gets.
 const STATUS_MAX_WIDTH: f32 = 140.0;
 use super::manage::PromptKind;
+use super::zoom::zoomed;
 use crate::message::theme_color;
 
 /// The tabs' text size.
 pub(super) const TAB_FONT_SIZE: f32 = 12.0;
 /// Wheel movement, in pixels, that switches one tab.
 const WHEEL_STEP: f32 = 20.0;
-
-/// A length at zoom 1 to pixels at `zoom`.
-fn zoomed(zoom: f32) -> impl Fn(f32) -> Pixels + Copy {
-    move |length| px(length * zoom)
-}
 
 /// The tab bars' state between frames.
 #[derive(Default)]
@@ -160,16 +156,13 @@ impl TabInfo {
                 .mr(z(TAB_LOGO_GAP))
                 .into_any_element()
         });
-        let title = SharedString::from(self.title.clone());
-        let title = if self.logos.is_empty() {
-            title.into_any_element()
-        } else {
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .child(title)
-                .into_any_element()
-        };
+        // In a box that can shrink: centered text that is too long would lose
+        // its start as well as its end.
+        let title = div()
+            .min_w_0()
+            .overflow_hidden()
+            .child(SharedString::from(self.title.clone()))
+            .into_any_element();
         logos.chain([title]).collect::<Vec<_>>().into_iter()
     }
 }
@@ -191,6 +184,8 @@ pub(super) struct NotebookView {
     show_x: bool,
     show_live: bool,
     compact: bool,
+    /// "Center tab names": how wide each item's logos and name are.
+    centered: Option<Vec<f32>>,
     /// Whether the window is active: tabs of inactive windows use the
     /// theme's "unfocused" colors.
     focused: bool,
@@ -318,8 +313,14 @@ impl ChatWindow {
         if !state.connected && !state.status.is_empty() {
             let status = state.status.clone();
             // Capped, so a long error doesn't push the buttons over the
-            // tabs in a narrow window; the full text is its tooltip.
-            let width = (text_width(&status, zoom, window) + 16.0 * zoom).min(STATUS_MAX_WIDTH);
+            // tabs in a narrow window; the full text is its tooltip. The
+            // title bar makes its buttons fit itself.
+            let widest = if super::title_bar::custom_frame() {
+                STATUS_MAX_WIDTH * zoom
+            } else {
+                STATUS_MAX_WIDTH
+            };
+            let width = (text_width(&status, zoom, window) + 16.0 * zoom).min(widest);
             let tooltip = SharedString::from(status.clone());
             buttons.push((
                 width,
@@ -372,14 +373,16 @@ impl ChatWindow {
 
     /// Where a popup `width` wide goes under the account button.
     pub(super) fn account_popup_origin(&self, width: f32) -> Point<Pixels> {
-        match self.notebook.account_button {
-            Some(rect) => point(px((rect.x + rect.w - width).max(0.0)), px(rect.y + rect.h)),
-            // Under the bar the other buttons are in.
-            None if super::title_bar::custom_frame() => {
-                point(px(0.0), px(super::title_bar::title_height()))
-            }
-            None => point(px(0.0), px(tab_height(self.style.zoom))),
-        }
+        let button = self.notebook.account_button;
+        let left = button.map_or(0.0, |rect| (rect.x + rect.w - width).max(0.0));
+        let top = if super::title_bar::custom_frame() {
+            // The bar the button is in. It may have another height than
+            // when the button was last drawn.
+            super::title_bar::title_height(self.style.zoom)
+        } else {
+            button.map_or_else(|| tab_height(self.style.zoom), |rect| rect.y + rect.h)
+        };
+        point(px(left), px(top))
     }
 
     /// Lays out the current window's tab bar in a window this big.
@@ -444,11 +447,22 @@ impl ChatWindow {
             .collect();
         // `minimumTabWidth`.
         let divider = if compact { 1.5 } else { 1.0 };
+        let center = s.get(&keys::CENTER_TAB_NAMES);
+        let names: Vec<f32> = items
+            .iter()
+            .map(|(_, info)| info.label_width(zoom, window))
+            .collect();
         let widths: Vec<f32> = items
             .iter()
-            .map(|(_, info)| {
-                let extra = if show_x && !info.is_group { 32.0 } else { 16.0 } / divider;
-                (info.label_width(zoom, window) + extra * zoom)
+            .zip(&names)
+            .map(|((_, info), name)| {
+                let x = show_x && !info.is_group;
+                let mut extra: f32 = if x { 32.0 } else { 16.0 } * zoom / divider;
+                if center {
+                    let margins = NameMargins::new(compact, x, zoom);
+                    extra = extra.max(margins.centered_extra(zoom));
+                }
+                (name + extra)
                     .floor()
                     .clamp(tab_height(zoom), (150.0 * zoom).floor())
             })
@@ -461,7 +475,7 @@ impl ChatWindow {
         let top = if docked {
             0.0
         } else {
-            super::title_bar::title_height()
+            super::title_bar::title_height(zoom)
         };
         let height = (height - top).max(0.0);
         let mut layout = nl::layout(&nl::LayoutInput {
@@ -491,6 +505,7 @@ impl ChatWindow {
             show_x,
             show_live,
             compact,
+            centered: center.then_some(names),
             focused: window.is_window_active(),
             panel: None,
         };
@@ -986,13 +1001,16 @@ impl ChatWindow {
         } else {
             line_color
         };
-        // Each group has its own color: its item and its tabs carry it.
-        let line_color = match &info.group {
-            Some(name) if !(shape == TabShape::Pill && info.selected) => {
-                tab_groups::group_color(&self.session.settings.get(&keys::TAB_GROUP_COLORS), name)
-            }
-            _ => line_color,
-        };
+        // Each group has its own color, unless it is turned off: its item
+        // and its tabs carry it.
+        let settings = &self.session.settings;
+        let group_color = info
+            .group
+            .as_ref()
+            .filter(|_| !(shape == TabShape::Pill && info.selected))
+            .filter(|_| settings.get(&keys::SHOW_TAB_GROUP_COLORS))
+            .and_then(|name| tab_groups::group_color(&settings.get(&keys::TAB_GROUP_COLORS), name));
+        let line_color = group_color.unwrap_or(line_color);
         // A group holding the selected tab still shows its other tabs'
         // unread state in its text.
         let text_color = theme_color(match info.highlight {
@@ -1014,8 +1032,10 @@ impl ChatWindow {
         });
         let group_name = SharedString::from(format!("tab-{window_uid}-{i}"));
         let draw_x = view.show_x && !info.is_group;
-        let divider = if view.compact { 1.5 } else { 1.0 };
-        let text_offset = (4.0 * zoom / divider).floor();
+        let mut margins = NameMargins::new(view.compact, draw_x, zoom);
+        if let Some(name) = view.centered.as_ref().and_then(|names| names.get(i)) {
+            margins.left = margins.centered_left(rect.w, *name);
+        }
         // No hints while something is dragged: the drag says its own.
         let hint = match item {
             _ if self.notebook.drag.is_some() => None,
@@ -1048,12 +1068,8 @@ impl ChatWindow {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(text_offset))
-                    .right(px(if draw_x {
-                        rect.h / 2.0 + text_offset
-                    } else {
-                        text_offset
-                    }))
+                    .left(px(margins.left))
+                    .right(px(margins.right))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1101,7 +1117,8 @@ impl ChatWindow {
                     .id(("close-tab", uid))
                     .absolute()
                     .text_size(z(TAB_FONT_SIZE))
-                    .right(z(4.0))
+                    // `getCompactReducer`.
+                    .right(z(if view.compact { 1.0 } else { 4.0 }))
                     .top(px((rect.h - 16.0 * zoom) / 2.0 - zoom + offset))
                     .size(z(16.0))
                     .flex()

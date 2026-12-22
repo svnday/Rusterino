@@ -6,7 +6,7 @@
 use chatterino_core::layout::{Rect as CoreRect, SplitTree, Tab};
 use chatterino_core::notebook::{self as nb, CloseScope, LiveStatus, Visibility};
 use chatterino_core::notebook_layout::{
-    self as nl, TAB_HEIGHT, TAB_LOGO, TAB_LOGO_GAP, TabLocation,
+    self as nl, NameMargins, TAB_HEIGHT, TAB_LOGO, TAB_LOGO_GAP, TabLocation,
 };
 use chatterino_core::platform::Platform;
 use chatterino_core::tab_groups::{self, Drag, StripItem};
@@ -215,8 +215,9 @@ struct MenuInfo {
     vertical: bool,
     /// The tab groups in use.
     groups: Vec<String>,
-    /// The colors chosen for tab groups (the setting's JSON).
-    group_colors: String,
+    /// The colors chosen for tab groups (the setting's JSON); `None` when
+    /// groups have no colors.
+    group_colors: Option<String>,
 }
 
 impl NotebookUi {
@@ -230,6 +231,14 @@ impl NotebookUi {
 }
 
 impl ChatterinoApp {
+    /// The colors chosen for tab groups, unless they are turned off.
+    fn group_colors(&self) -> Option<String> {
+        let settings = &self.session.settings;
+        settings
+            .get(&keys::SHOW_TAB_GROUP_COLORS)
+            .then(|| settings.get(&keys::TAB_GROUP_COLORS))
+    }
+
     /// `/appearance/tabVisibility` plus "Hide all tabs".
     fn tab_visibility(&self) -> Visibility {
         if self.notebook.tabs_hidden {
@@ -400,14 +409,15 @@ impl ChatterinoApp {
             }),
             vertical: location.is_vertical(),
             groups: tab_groups::group_names(&self.window().tabs),
-            group_colors: self.session.settings.get(&keys::TAB_GROUP_COLORS),
+            group_colors: self.group_colors(),
         };
         let style = TabStyleInfo {
             location,
             show_x: self.session.settings.get(&keys::SHOW_TAB_CLOSE_BUTTON),
             show_live: self.session.settings.get(&keys::SHOW_TAB_LIVE),
-            group_colors: self.session.settings.get(&keys::TAB_GROUP_COLORS),
+            group_colors: self.group_colors(),
             compact: self.session.settings.get(&keys::TAB_STYLE) == TabStyle::Compact,
+            center_names: self.session.settings.get(&keys::CENTER_TAB_NAMES),
             focused: ui.input(|i| i.viewport().focused.unwrap_or(true)),
             font: egui::TextStyle::Body.resolve(ui.style()),
         };
@@ -467,7 +477,11 @@ impl ChatterinoApp {
             .zip(&items)
             .map(|(g, (_, info))| {
                 let x = style.show_x && !info.is_group;
-                let extra = if x { 32.0 } else { 16.0 } / divider;
+                let mut extra: f32 = if x { 32.0 } else { 16.0 } / divider;
+                if style.center_names {
+                    let margins = NameMargins::new(style.compact, x, 1.0);
+                    extra = extra.max(margins.centered_extra(1.0));
+                }
                 (g.size().x + logos_width(&info.logos) + extra)
                     .floor()
                     .clamp(TAB_HEIGHT, 150.0)
@@ -1100,7 +1114,6 @@ impl ChatterinoApp {
             HighlightState::NewMessage if tab.is_group => theme.new_message.text,
             _ => colors.text,
         });
-        let divider: f32 = if style.compact { 1.5 } else { 1.0 };
         let response = ui.interact(
             rect,
             ui.scope_id().with(("notebook-tab", tab.uid)),
@@ -1170,9 +1183,14 @@ impl ChatterinoApp {
                 colors.backgrounds.unfocused
             }),
         );
-        let line = if let Some(group) = tab.group.as_deref() {
-            // Each group has its own color.
-            tab_groups::group_color(&style.group_colors, group)
+        // Each group has its own color, unless it is turned off.
+        let group_color = tab
+            .group
+            .as_deref()
+            .zip(style.group_colors.as_deref())
+            .and_then(|(group, saved)| tab_groups::group_color(saved, group));
+        let line = if let Some(color) = group_color {
+            color
         } else if hovered {
             colors.line.hover
         } else if style.focused {
@@ -1205,20 +1223,20 @@ impl ChatterinoApp {
         }
 
         // The title: centered, or left-aligned and cut when too long.
-        let text_offset = (4.0 / divider).floor();
-        let mut text_rect = translate_for(
+        let logos = logos_width(&tab.logos);
+        let content = galley.size().x + logos;
+        let mut margins = NameMargins::new(style.compact, draw_x, 1.0);
+        if style.center_names {
+            margins.left = margins.centered_left(rect.width(), content);
+        }
+        let text_rect = translate_for(
             Rect::from_min_max(
-                pos2(rect.left() + text_offset, rect.top()),
-                pos2(rect.right() - text_offset, rect.top() + TAB_HEIGHT),
+                pos2(rect.left() + margins.left, rect.top()),
+                pos2(rect.right() - margins.right, rect.top() + TAB_HEIGHT),
             ),
             location,
             if tab.selected { -1.0 } else { -2.0 },
         );
-        if draw_x {
-            text_rect.max.x -= TAB_HEIGHT / 2.0;
-        }
-        let logos = logos_width(&tab.logos);
-        let content = galley.size().x + logos;
         let x = if content > text_rect.width() {
             text_rect.left()
         } else {
@@ -1695,10 +1713,13 @@ struct TabStyleInfo {
     show_x: bool,
     show_live: bool,
     compact: bool,
+    /// "Center tab names".
+    center_names: bool,
     focused: bool,
     font: egui::FontId,
-    /// The colors chosen for tab groups (the setting's JSON).
-    group_colors: String,
+    /// The colors chosen for tab groups (the setting's JSON); `None` when
+    /// groups have no colors.
+    group_colors: Option<String>,
 }
 
 /// The tab's right-click menu (`NotebookTab::NotebookTab`).
@@ -2311,25 +2332,12 @@ fn group_menu_ui(
         events.push(Event::Together(name.to_owned()));
         ui.close();
     }
-    ui.menu_button("Group Color", |ui| {
-        let chosen = tab_groups::chosen_color(&menu.group_colors, name);
-        if ui
-            .add_enabled(chosen.is_some(), egui::Button::new("Automatic"))
-            .clicked()
-        {
-            events.push(Event::GroupColor(name.to_owned(), None));
-            ui.close();
-        }
-        for (color, c4) in tab_groups::PALETTE {
-            let text = egui::RichText::new(color).color(rgba(c4));
-            if ui
-                .add_enabled(chosen.as_deref() != Some(color), egui::Button::new(text))
-                .clicked()
-            {
-                events.push(Event::GroupColor(name.to_owned(), Some(color)));
-                ui.close();
-            }
-        }
+    let saved = menu.group_colors.as_deref();
+    // Off in the settings: no group has a color to change.
+    ui.add_enabled_ui(saved.is_some(), |ui| {
+        ui.menu_button("Group Color", |ui| {
+            group_color_menu_ui(ui, name, saved.unwrap_or_default(), events);
+        });
     });
     if ui.button("Rename Group…").clicked() {
         events.push(Event::RenameGroup(name.to_owned()));
@@ -2345,6 +2353,25 @@ fn group_menu_ui(
     }
     ui.separator();
     notebook_menu_ui(ui, menu, events);
+}
+
+/// The "Group Color" submenu; `saved` is the setting's JSON.
+fn group_color_menu_ui(ui: &mut egui::Ui, name: &str, saved: &str, events: &mut Vec<Event>) {
+    let chosen = tab_groups::chosen_color(saved, name);
+    let mut entry = |text: egui::RichText, color: Option<&'static str>| {
+        if ui
+            .add_enabled(chosen.as_deref() != color, egui::Button::new(text))
+            .clicked()
+        {
+            events.push(Event::GroupColor(name.to_owned(), color));
+            ui.close();
+        }
+    };
+    entry("Automatic".into(), None);
+    entry(tab_groups::NO_COLOR.into(), Some(tab_groups::NO_COLOR));
+    for (color, c4) in tab_groups::PALETTE {
+        entry(egui::RichText::new(color).color(rgba(c4)), Some(color));
+    }
 }
 
 /// "Move to Group" in the tab menu.

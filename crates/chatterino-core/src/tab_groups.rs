@@ -654,6 +654,9 @@ pub fn auto_group_color(name: &str) -> [u8; 4] {
     PALETTE[(hasher.finish() % 8) as usize].1
 }
 
+/// Saved in place of a palette name for a group without a color.
+pub const NO_COLOR: &str = "None";
+
 type Colors = std::collections::BTreeMap<String, String>;
 
 fn parse_colors(saved: &str) -> Colors {
@@ -662,14 +665,18 @@ fn parse_colors(saved: &str) -> Colors {
 
 /// A group's color: the palette color the user chose for it (`saved` is
 /// the setting's JSON, group name to palette name), else its automatic one.
-pub fn group_color(saved: &str, name: &str) -> [u8; 4] {
-    let chosen = parse_colors(saved).remove(name);
+/// `None` when the user chose `NO_COLOR`: its tabs look like loose ones.
+pub fn group_color(saved: &str, name: &str) -> Option<[u8; 4]> {
+    let chosen = chosen_color(saved, name);
+    if chosen.as_deref() == Some(NO_COLOR) {
+        return None;
+    }
     chosen
         .and_then(|c| PALETTE.iter().find(|(n, _)| *n == c).map(|(_, rgba)| *rgba))
-        .unwrap_or_else(|| auto_group_color(name))
+        .or_else(|| Some(auto_group_color(name)))
 }
 
-/// The palette name chosen for a group, if any.
+/// The palette name (or `NO_COLOR`) chosen for a group, if any.
 pub fn chosen_color(saved: &str, name: &str) -> Option<String> {
     parse_colors(saved).remove(name)
 }
@@ -722,14 +729,28 @@ mod tests {
 
     #[test]
     fn chosen_colors_save_and_follow_renames() {
-        assert_eq!(group_color("", "A"), auto_group_color("A"));
+        assert_eq!(group_color("", "A"), Some(auto_group_color("A")));
         let s = with_group_color("", "A", Some("Red"));
-        assert_eq!(group_color(&s, "A"), PALETTE[4].1);
+        assert_eq!(group_color(&s, "A"), Some(PALETTE[4].1));
         let s = rename_group_color(&s, "A", "B");
         assert_eq!(chosen_color(&s, "A"), None);
-        assert_eq!(group_color(&s, "B"), PALETTE[4].1);
+        assert_eq!(group_color(&s, "B"), Some(PALETTE[4].1));
         assert_eq!(with_group_color(&s, "B", None), "");
-        assert_eq!(group_color("not json", "A"), auto_group_color("A"));
+        assert_eq!(group_color("not json", "A"), Some(auto_group_color("A")));
+    }
+
+    #[test]
+    fn a_group_can_have_no_color() {
+        let s = with_group_color("", "A", Some(NO_COLOR));
+        assert_eq!(group_color(&s, "A"), None);
+        // The others keep theirs.
+        assert_eq!(group_color(&s, "B"), Some(auto_group_color("B")));
+        let s = rename_group_color(&s, "A", "B");
+        assert_eq!(group_color(&s, "B"), None);
+        // "Automatic" gives it a color again.
+        let s = with_group_color(&s, "B", None);
+        assert_eq!(group_color(&s, "B"), Some(auto_group_color("B")));
+        assert!(PALETTE.iter().all(|(name, _)| *name != NO_COLOR));
     }
 
     #[test]

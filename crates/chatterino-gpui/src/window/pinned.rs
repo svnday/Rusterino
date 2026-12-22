@@ -18,6 +18,7 @@ use gpui::{
 
 use super::ChatWindow;
 use super::header::text_tooltip;
+use super::zoom::zoomed;
 use crate::message::theme_color;
 
 /// `SplitHeader`'s `UNSELECTED_BUTTON_LIGHT` / `_DARK`.
@@ -76,6 +77,7 @@ impl ChatWindow {
         let channel = split_channel_name(split)?;
         self.session.services.pinned(&channel)?;
         let split_id = split.id;
+        let z = zoomed(self.style.zoom);
         let color = if self.banner_visible(split_id) {
             self.theme.accent
         } else if self.theme.is_light {
@@ -89,7 +91,7 @@ impl ChatWindow {
                 .id(("pin-button", split_id))
                 .occlude()
                 .flex_none()
-                .size(px(20.0))
+                .size(z(20.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -103,7 +105,7 @@ impl ChatWindow {
                     }
                     cx.notify();
                 }))
-                .child(img(pin_icon(color)).size(px(16.0)))
+                .child(img(pin_icon(color)).size(z(16.0)))
                 .into_any_element(),
         )
     }
@@ -123,12 +125,13 @@ impl ChatWindow {
         let text = banner_text(pin, &self.session.settings);
         let colors = self.theme.splits.header;
         let split_id = split.id;
+        let z = zoomed(self.style.zoom);
         let hover = theme_color(colors.border);
         let menu = is_mod.then(|| {
             div()
                 .id(("pin-menu", split_id))
                 .flex_none()
-                .px(px(6.0))
+                .px(z(6.0))
                 .rounded(px(3.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
@@ -141,36 +144,47 @@ impl ChatWindow {
         let title = div()
             .flex()
             .items_center()
-            .text_size(px(12.5))
+            .text_size(z(12.5))
             .child("Pinned by ")
             .child(
                 div()
                     .font_weight(FontWeight::BOLD)
+                    // Cut short in a narrow split, so the menu fits.
+                    .min_w_0()
+                    .truncate()
                     .child(SharedString::from(text.pinned_by)),
             )
             .child(div().flex_1())
             .children(menu);
         let message = div()
             .id(("pin-message", split_id))
-            .max_h(px(MESSAGE_MAX_HEIGHT))
+            .max_h(z(MESSAGE_MAX_HEIGHT))
             .overflow_y_scroll()
-            .text_size(px(14.5))
+            .text_size(z(14.5))
             .child(SharedString::from(text.message));
         let footer = div()
             .flex()
-            .text_size(px(12.0))
+            .text_size(z(12.0))
             .text_color(gpui::rgb(MUTED))
-            .child(SharedString::from(text.footer))
-            .child(div().flex_1())
-            .children(text.countdown.map(SharedString::from));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(text.footer)),
+            )
+            .children(
+                text.countdown
+                    .map(|left| div().flex_none().child(SharedString::from(left))),
+            );
         Some(
             div()
                 .flex_none()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
-                .px(px(8.0))
-                .py(px(6.0))
+                .gap(z(3.0))
+                .px(z(8.0))
+                .py(z(6.0))
                 .font_family(self.style.font.clone())
                 .line_height(gpui::relative(1.3))
                 .text_color(theme_color(colors.text))

@@ -132,20 +132,17 @@ impl ChatWindow {
         self.windows.current = Some(uid.0);
         let started = self.perf.draw_start();
         let contents = self.window_contents(window, cx);
-        self.perf.drawn(started);
-        self.windows.current = self.windows.selected;
-        let id = uid.0;
-        let follow = self.follow_mouse(id, cx);
-        let docked = self
-            .session
-            .layout
-            .index_of(uid)
-            .is_some_and(|i| self.session.layout.windows[i].docked.is_some());
-        let title_bar = if docked {
+        // Before the current window changes back: only the main window's
+        // has the account and settings buttons.
+        let title_bar = if self.window().docked.is_some() {
             None
         } else {
             self.title_bar(window, cx)
         };
+        self.perf.drawn(started);
+        self.windows.current = self.windows.selected;
+        let id = uid.0;
+        let follow = self.follow_mouse(id, cx);
         div()
             .size_full()
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))

@@ -29,7 +29,7 @@ use chatterino_core::commands::Command;
 use chatterino_core::filters::FILTERS_PATH;
 use chatterino_core::layout::{moltorino_groups, moltorino_muted_channels};
 use chatterino_core::paths::Paths;
-use chatterino_core::tab_groups::{self, PALETTE};
+use chatterino_core::tab_groups::{self, NO_COLOR, PALETTE};
 use chatterino_core::user_data::{UserData, UserDataStore};
 use chatterino_settings::{SaveResult, Settings, keys};
 use serde_json::{Value, json};
@@ -520,6 +520,9 @@ fn tab_group_colors(windows: &[Value]) -> Vec<(String, &'static str)> {
         .filter_map(Value::as_object)
         .flat_map(moltorino_groups)
         .filter_map(|group| {
+            if group.no_color {
+                return Some((group.name, NO_COLOR));
+            }
             let color = group.color?;
             let distance = |other: [u8; 4]| -> u32 {
                 let channels = color.iter().zip(other).take(3);
