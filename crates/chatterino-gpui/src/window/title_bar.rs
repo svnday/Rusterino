@@ -8,28 +8,57 @@
 //!
 //! The main window's buttons (update, streamer mode, account, settings)
 //! move up here from the tab bar, as in egui.
+//!
+//! The bar follows the zoom, as `BaseWindow`'s does.
 
 use gpui::{Context, Div, Rgba, Window, WindowControlArea, div, prelude::*, px, rgba};
 
 use chatterino_core::layout::Rect;
 
 use super::ChatWindow;
+use super::zoom::zoomed;
 use crate::message::theme_color;
 
 /// Set to use the custom frame outside Windows too (for testing).
 const CUSTOM_FRAME_ENV: &str = "RUSTERINO_CUSTOM_FRAME";
 
-/// `addTitleBarButton` / `addTitleBarLabel`: 30 px high.
+/// `addTitleBarButton` / `addTitleBarLabel`: 30 px high at zoom 1.
 const HEIGHT: f32 = 30.0;
+/// The bar shrinks no further than this: Windows resizes the window from
+/// its top 8 pixels, and the rest has to stay big enough to click.
+const MIN_ZOOM: f32 = 0.5;
+/// What the buttons leave to drag the window by.
+const MIN_DRAG_WIDTH: f32 = 40.0;
 
 /// `BaseWindow::supportsCustomWindowFrame`: on Windows.
 pub(crate) fn custom_frame() -> bool {
     cfg!(windows) || std::env::var_os(CUSTOM_FRAME_ENV).is_some()
 }
 
-/// How much of the window the title bar takes.
-pub(super) fn title_height() -> f32 {
-    if custom_frame() { HEIGHT } else { 0.0 }
+/// How much of the window the title bar takes at `zoom`.
+pub(super) fn title_height(zoom: f32) -> f32 {
+    if custom_frame() {
+        bar_height(zoom)
+    } else {
+        0.0
+    }
+}
+
+fn bar_height(zoom: f32) -> f32 {
+    (HEIGHT * zoom.max(MIN_ZOOM)).round()
+}
+
+/// `TitleBarButtons::setSmallSize`: how wide the system buttons are at
+/// zoom 1. Narrow windows get 30 px.
+fn system_button_width(width: f32, zoom: f32) -> f32 {
+    if width / zoom < 300.0 { 30.0 } else { 46.0 }
+}
+
+/// The zoom for the bar's buttons, `used` wide at `zoom`: less in a window
+/// with only `room` for them (`BaseWindow` can't get that narrow), but not
+/// below 1.
+fn buttons_zoom(zoom: f32, used: f32, room: f32) -> f32 {
+    zoom.min((zoom * room / used).max(1.0))
 }
 
 /// What the window asks the system for: no title bar of its own with the
@@ -65,22 +94,31 @@ impl ChatWindow {
             rgba(0xcccc_ccff)
         };
         let width = window.bounds().size.width.as_f32();
-        // `TitleBarButtons::setSmallSize`: narrow windows get 30 px.
-        let button_width = if width < 300.0 { 30.0 } else { 46.0 };
+        let height = bar_height(self.style.zoom);
+        let z = zoomed(self.style.zoom.max(MIN_ZOOM));
+        // The main window's own buttons sit left of the system ones, as
+        // in egui (`addTitleBarButton`).
+        let mut zoom = self.style.zoom.max(MIN_ZOOM);
+        let button_width = system_button_width(width, zoom);
+        let (mut window_buttons, mut account) = self.window_buttons(zoom, window, cx);
+        let used = window_buttons.iter().map(|(w, _)| w).sum::<f32>() + 3.0 * button_width * zoom;
+        let fitting = buttons_zoom(zoom, used, width - MIN_DRAG_WIDTH);
+        if fitting < zoom {
+            zoom = fitting;
+            (window_buttons, account) = self.window_buttons(zoom, window, cx);
+        }
+        let button_width = button_width * zoom;
         let maximized = window.is_maximized();
         let buttons: Vec<_> = [Button::Minimize, Button::Maximize, Button::Close]
             .into_iter()
-            .map(|button| system_button(button, maximized, button_width, text, cx))
+            .map(|button| system_button(button, maximized, button_width, zoom, text, cx))
             .collect();
-        // The main window's own buttons sit left of the system ones, as
-        // in egui (`addTitleBarButton`).
-        let (window_buttons, account) = self.window_buttons(1.0, window, cx);
         let mut right = width - 3.0 * button_width;
         let mut placed = Vec::with_capacity(window_buttons.len());
         for (i, (w, element)) in window_buttons.into_iter().enumerate().rev() {
             right -= w;
             if account == Some(i) {
-                self.set_account_button_rect(Rect::new(right, 0.0, w, HEIGHT));
+                self.set_account_button_rect(Rect::new(right, 0.0, w, height));
             }
             placed.push(
                 div()
@@ -90,7 +128,7 @@ impl ChatWindow {
                     .flex()
                     .items_center()
                     // The size their widths were measured at.
-                    .text_size(px(super::notebook::TAB_FONT_SIZE))
+                    .text_size(px(super::notebook::TAB_FONT_SIZE * zoom))
                     .child(element),
             );
         }
@@ -98,7 +136,7 @@ impl ChatWindow {
         Some(
             div()
                 .flex_none()
-                .h(px(HEIGHT))
+                .h(px(height))
                 .w_full()
                 .flex()
                 .bg(self.chrome(background))
@@ -110,10 +148,10 @@ impl ChatWindow {
                         .h_full()
                         .flex()
                         .items_center()
-                        .pl(px(8.0))
+                        .pl(z(8.0))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(13.0))
+                        .text_size(z(13.0))
                         .text_color(title)
                         .window_control_area(WindowControlArea::Drag)
                         // Elsewhere (the env var on Linux) the app moves
@@ -127,7 +165,17 @@ impl ChatWindow {
                         })
                         .child(crate::WINDOW_TITLE),
                 )
-                .children(placed)
+                // Cut off on the left when they don't fit even at zoom 1.
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px((width - 3.0 * button_width - MIN_DRAG_WIDTH).max(0.0)))
+                        .h_full()
+                        .flex()
+                        .justify_end()
+                        .overflow_hidden()
+                        .children(placed),
+                )
                 .children(buttons),
         )
     }
@@ -139,6 +187,7 @@ fn system_button(
     button: Button,
     maximized: bool,
     width: f32,
+    zoom: f32,
     color: Rgba,
     cx: &mut Context<ChatWindow>,
 ) -> gpui::Stateful<Div> {
@@ -158,7 +207,7 @@ fn system_button(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.0))
+        .text_size(px(12.0 * zoom))
         .text_color(color)
         .when(close, |d| {
             d.hover(|s| s.bg(rgba(0xe811_23ff)).text_color(rgba(0xffff_ffff)))
@@ -173,4 +222,35 @@ fn system_button(
             Button::Close => window.remove_window(),
         }))
         .child(glyph)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_follows_the_zoom_but_stays_clickable() {
+        assert_eq!(bar_height(1.0), 30.0);
+        assert_eq!(bar_height(1.4), 42.0);
+        assert_eq!(bar_height(0.5), 15.0);
+        assert_eq!(bar_height(0.2), 15.0);
+    }
+
+    #[test]
+    fn narrow_windows_get_small_system_buttons() {
+        assert_eq!(system_button_width(300.0, 1.0), 46.0);
+        assert_eq!(system_button_width(299.0, 1.0), 30.0);
+        // `calcButtonsSizes` compares the width at zoom 1.
+        assert_eq!(system_button_width(500.0, 2.0), 30.0);
+        assert_eq!(system_button_width(200.0, 0.5), 46.0);
+    }
+
+    #[test]
+    fn the_buttons_zoom_only_as_far_as_they_fit() {
+        assert_eq!(buttons_zoom(2.0, 400.0, 860.0), 2.0);
+        assert_eq!(buttons_zoom(2.0, 400.0, 300.0), 1.5);
+        // Never below zoom 1, unless zoomed out.
+        assert_eq!(buttons_zoom(2.0, 400.0, 100.0), 1.0);
+        assert_eq!(buttons_zoom(0.5, 100.0, 50.0), 0.5);
+    }
 }
