@@ -403,6 +403,9 @@ pub struct Assets<'a> {
     pub channel: &'a str,
     /// How a merged chat says where its messages are from.
     pub marks: Option<Marks>,
+    /// A message cut to its first lines: how many of its items are on
+    /// them. The others keep their room but aren't drawn.
+    pub shown_items: Option<usize>,
 }
 
 /// Half of `COMPACT_EMOTES_OFFSET`: how far an emote reaches past its
@@ -1538,6 +1541,10 @@ impl Row<'_, '_> {
                 .selection
                 .as_ref()
                 .is_some_and(|range| range.contains(&self.count));
+        let hidden = self
+            .assets
+            .shown_items
+            .is_some_and(|shown| self.count >= shown);
         self.count += 1;
         self.after_emote = false;
         let element = if std::mem::take(&mut self.hug_next) {
@@ -1545,6 +1552,16 @@ impl Row<'_, '_> {
                 .flex_none()
                 .max_w_full()
                 .ml(-(self.style.font_size * 0.28))
+                .child(element)
+                .into_any_element()
+        } else {
+            element
+        };
+        let element = if hidden {
+            div()
+                .flex_none()
+                .max_w_full()
+                .invisible()
                 .child(element)
                 .into_any_element()
         } else {
@@ -1862,6 +1879,24 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     } else {
         row
     }
+}
+
+/// About how tall the tallest line of a message's row is: of text and
+/// badges, or of its tallest emote.
+pub fn tallest_line(msg: &Message, style: &Style) -> Pixels {
+    let badge = px(chatterino_providers::twitch::BADGE_SIZE[1] * style.zoom);
+    let mut height = style.line_height().max(badge);
+    if style.emote_images {
+        for word in &msg.words {
+            if let Word::Emote { emote, layers, .. } = word {
+                for emote in std::iter::once(emote).chain(layers) {
+                    let emote = px(emote.images.size[1] * style.emote_scale * style.zoom);
+                    height = height.max(emote - style.emote_overhang() * 2.0);
+                }
+            }
+        }
+    }
+    height
 }
 
 /// Technorino's client detection color for a sender's client.

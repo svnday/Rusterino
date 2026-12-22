@@ -420,6 +420,7 @@ impl ChatWindow {
             badges: &self.session.emotes.badges,
             channel: &channel,
             marks,
+            shown_items: None,
         };
         let row = message_row(seq, &message, &style, &mut assets);
         if shadows.is_empty() {
