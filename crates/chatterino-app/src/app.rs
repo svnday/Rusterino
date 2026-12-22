@@ -268,25 +268,23 @@ fn split_overlay(
     action
 }
 
-/// A split picked up by its header (`Split::drag`): out of its tab until
-/// it is dropped, or put back if the drop goes nowhere.
+/// A split picked up by its header (`Split::drag`). It stays in its tab in
+/// the layout, which is only drawn without it, until it is dropped
+/// somewhere else.
 struct SplitDrag {
-    split: Split,
-    /// The uid of the window it came from; only that window ends the drag.
+    split: SplitId,
+    /// The uid of the window it is in; only that window ends the drag.
     window: u64,
     /// The mouse on the screen, in physical pixels, read each frame: the
     /// drop can land in another window.
     pointer: Option<egui::Pos2>,
     /// The uid of the frontmost window under the mouse.
     over: Option<u64>,
-    /// Set when the drag ends this frame: `true` for Escape (back where it
-    /// was), `false` for a release (drop where the preview is).
+    /// Set when the drag ends this frame: `true` for Escape (it stays where
+    /// it was), `false` for a release (drop where the preview is).
     ended: Option<bool>,
     /// The window (uid) and the place in its selected tab it would land.
     hover: Option<(u64, Option<Vec<usize>>, Direction)>,
-    /// The tab it came from, and that tab as it was, to put it back.
-    tab: usize,
-    original: SplitTree,
 }
 
 /// The Ctrl+Alt overlay buttons (`SplitOverlayButton`).
@@ -904,12 +902,14 @@ impl ChatterinoApp {
         if was_focused && !focused {
             left.extend(selected);
         }
+        let held = self.dragged_split();
         let splits: Vec<SplitId> = self
             .window()
             .tabs
             .iter()
             .filter(|t| left.contains(&t.uid.0))
             .flat_map(|t| t.splits.splits().into_iter().map(|s| s.id))
+            .filter(|id| Some(*id) != held)
             .collect();
         for id in splits {
             self.chat_view.mark_read(id);
@@ -1273,15 +1273,11 @@ impl ChatterinoApp {
     /// Joins channels a split shows and leaves ones none shows any more,
     /// like `TwitchIrcServer` does as channels are created and released.
     fn sync_channels(&mut self) {
-        // A dragged split is in no tab until it is dropped, and an
-        // overlay keeps its channel after its split closes.
-        let extra = self
-            .split_drag
-            .as_ref()
-            .map(|d| &d.split)
-            .into_iter()
-            .chain(self.overlays.splits());
-        self.session.sync_channels(extra);
+        // A dragged split may have closed with its tab or window.
+        let layout = &self.session.layout;
+        self.split_drag.take_if(|d| !layout.has_split(d.split));
+        // An overlay keeps its channel after its split closes.
+        self.session.sync_channels(self.overlays.splits());
         let live: HashSet<SplitId> = self
             .session
             .layout
@@ -1289,7 +1285,6 @@ impl ChatterinoApp {
             .iter()
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
-            .chain(self.split_drag.as_ref().map(|d| &d.split))
             .map(|s| s.id)
             .collect();
         self.inputs.retain(|id, _| live.contains(id));
@@ -1831,8 +1826,6 @@ impl ChatterinoApp {
             .iter()
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
-            // In no tab until it is dropped.
-            .chain(self.split_drag.as_ref().map(|d| &d.split))
             .chain(self.overlays.splits());
         let me = self.session.account.as_ref().map(|a| a.login.as_str());
         let rules = FilterRules::new(&self.filter_records, &self.session.settings, me);
@@ -2170,6 +2163,7 @@ impl ChatterinoApp {
     fn update_tab_highlights(&mut self) {
         use chatterino_core::tab_highlight::HighlightState;
         let highlight_mentions = self.session.settings.get(&keys::HIGHLIGHT_MENTIONS);
+        let held = self.dragged_split();
         // Every window's tabs; a channel shown in any window's selected
         // tab counts as seen.
         let tabs: Vec<(u64, bool, bool, Vec<String>)> = self
@@ -2181,6 +2175,7 @@ impl ChatterinoApp {
             .map(|t| {
                 let names = t
                     .splits
+                    .without(held)
                     .splits()
                     .into_iter()
                     .flat_map(split_channel_names)
@@ -2241,12 +2236,11 @@ impl ChatterinoApp {
         ui.allocate_rect(area, Sense::hover());
         let to_egui = |r: Rect| egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h));
         let core_area = Rect::new(area.min.x, area.min.y, area.width(), area.height());
-        let (local_pointer, released, escape) = ui.input(|i| {
+        let (local_pointer, released) = ui.input(|i| {
             (
                 i.pointer.latest_pos(),
                 i.pointer.primary_released()
                     || (self.dragging_split_here() && !i.pointer.primary_down()),
-                i.key_pressed(egui::Key::Escape),
             )
         });
         // SHOW_ADD_SPLIT_REGIONS / SHOW_SPLIT_OVERLAY_MODIFIERS: Ctrl+Alt.
@@ -2254,8 +2248,12 @@ impl ChatterinoApp {
         // A split dragged out of this window: this window ends the drag.
         let own_drag = self.dragging_split_here();
         // A split dragged out of any window: every window shows where it
-        // would land, like Qt's drag and drop between windows.
-        let dragging_split = self.split_drag.is_some();
+        // would land, like Qt's drag and drop between windows. Nothing is
+        // dropped into one docked over a browser.
+        let held = self
+            .dragged_split()
+            .filter(|_| self.window().docked.is_none());
+        let dragging_split = held.is_some();
         let pointer = if dragging_split {
             self.drag_pointer_in(ui)
         } else {
@@ -2287,12 +2285,12 @@ impl ChatterinoApp {
             return;
         }
         // addSpacing: while a split is dragged or Ctrl+Alt is held.
-        let spacing = dragging_split || ctrl_alt;
-        let placement = tree.layout_with_spacing(core_area, 1.0, spacing);
-        let targets = if dragging_split {
-            tree.drop_targets(&placement, core_area)
-        } else {
-            Vec::new()
+        let (placement, targets) = match held {
+            Some(held) => tree.layout_dragging(held, core_area, 1.0),
+            None => {
+                let placement = tree.layout_with_spacing(core_area, 1.0, ctrl_alt);
+                (placement, Vec::new())
+            }
         };
 
         self.sync_multi_channels();
@@ -2402,12 +2400,11 @@ impl ChatterinoApp {
             }
             // Ended after every window has drawn (`end_split_drag`), so the
             // drop uses this frame's preview whichever window it is in.
-            if own_drag && let Some(drag) = &mut self.split_drag {
-                if escape {
-                    drag.ended = Some(true);
-                } else if released {
-                    drag.ended.get_or_insert(false);
-                }
+            if own_drag
+                && released
+                && let Some(drag) = &mut self.split_drag
+            {
+                drag.ended.get_or_insert(false);
             }
         }
 
@@ -2435,60 +2432,32 @@ impl ChatterinoApp {
         }
     }
 
-    /// A split taken out of this window is being dragged.
+    /// The split being dragged, out of any window.
+    fn dragged_split(&self) -> Option<SplitId> {
+        self.split_drag.as_ref().map(|d| d.split)
+    }
+
+    /// A split of this window is being dragged.
     fn dragging_split_here(&self) -> bool {
         self.split_drag
             .as_ref()
             .is_some_and(|d| d.window == self.window().uid.0)
     }
 
-    /// `Split::drag`: takes the split out of its tab until it is dropped.
-    fn start_split_drag(&mut self, id: SplitId) {
-        if self.split_drag.is_some() {
+    /// `Split::drag`. A split docked over a browser stays there: its
+    /// window isn't a `SplitContainer`.
+    fn start_split_drag(&mut self, split: SplitId) {
+        if self.split_drag.is_some() || self.window().docked.is_some() {
             return;
         }
-        let tab = self.selected_tab_index();
-        let window = self.window().uid.0;
-        let tree = &mut self.window_mut().tabs[tab].splits;
-        let original = tree.clone();
-        if let Some(split) = tree.remove(id) {
-            self.split_drag = Some(SplitDrag {
-                split,
-                window,
-                pointer: None,
-                over: None,
-                ended: None,
-                hover: None,
-                tab,
-                original,
-            });
-        }
-    }
-
-    /// `DropOverlay::dropEvent`: into the selected tab.
-    fn drop_split(&mut self, node: Option<&[usize]>, direction: Direction) {
-        let Some(drag) = self.split_drag.take() else {
-            return;
-        };
-        let id = drag.split.id;
-        self.selected_tree().insert_at(drag.split, node, direction);
-        self.focused = Some(id);
-    }
-
-    /// Dropped nowhere: back where it was.
-    fn cancel_split_drag(&mut self) {
-        let Some(drag) = self.split_drag.take() else {
-            return;
-        };
-        let window = self
-            .session
-            .layout
-            .windows
-            .iter_mut()
-            .find(|w| w.uid.0 == drag.window);
-        if let Some(tab) = window.and_then(|w| w.tabs.get_mut(drag.tab)) {
-            tab.splits = drag.original;
-        }
+        self.split_drag = Some(SplitDrag {
+            split,
+            window: self.window().uid.0,
+            pointer: None,
+            over: None,
+            ended: None,
+            hover: None,
+        });
     }
 
     /// One `Split`: header, messages and input.
@@ -3058,15 +3027,6 @@ impl ChatterinoApp {
             self.send_alert();
         }
     }
-
-    /// `WindowManager::save`, whenever the layout changed.
-    fn save_layout(&mut self) {
-        // A dragged split isn't in any tab until it is dropped.
-        if self.split_drag.is_some() {
-            return;
-        }
-        self.session.save_layout();
-    }
 }
 
 impl ChatterinoApp {
@@ -3515,7 +3475,7 @@ impl eframe::App for ChatterinoApp {
         self.session
             .settings
             .set(&keys::FAVOURITE_EMOTES, self.favourite_emotes.clone());
-        self.save_layout();
+        self.session.save_layout();
         self.session.settings.save();
     }
 
@@ -3591,7 +3551,7 @@ impl ChatterinoApp {
     /// The renderer setting now says GPUI (and is saved): starts the app
     /// again and closes this one.
     pub(super) fn restart_into_gpui(&mut self) {
-        self.save_layout();
+        self.session.save_layout();
         let started = std::env::current_exe().and_then(|exe| {
             // An override that picked egui for this run mustn't pick it
             // for the next one too.

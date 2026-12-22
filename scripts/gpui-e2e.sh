@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: CC0-1.0
 #
 # Clicks through the real GPUI app under Xvfb, against the fake Twitch server,
-# and checks what the interactions did (through the clipboard). It catches
-# the "this view has no select / copy / menu" gaps that unit tests can't,
-# because they need a window and a pointer.
+# and checks what the interactions did (through the clipboard, and the saved
+# window layout). It catches the "this view has no select / copy / menu" gaps
+# that unit tests can't, because they need a window and a pointer.
 #
 #   cargo build -p chatterino-app -p chatterino-twitch --bins --examples
 #   scripts/gpui-e2e.sh
@@ -29,14 +29,16 @@ rm -f "/tmp/.X${DISPLAY#:}-lock"
 Xvfb "$DISPLAY" -screen 0 1280x800x24 >/dev/null 2>&1 &
 pids+=($!)
 sleep 2
-"$BIN/examples/fake_twitch" >"$HOME/fake.log" 2>&1 &
+FAKE_LOG=$HOME/fake.log
+"$BIN/examples/fake_twitch" >"$FAKE_LOG" 2>&1 &
 pids+=($!)
 sleep 1
 CHATTERINO_IRC_URL=ws://127.0.0.1:6680 CHATTERINO_MIRROR=http://127.0.0.1:6681 \
   CHATTERINO_RENDERER=gpui TWITCH_LOGIN=tester TWITCH_TOKEN=x \
   TWITCH_USER_ID=1 TWITCH_CLIENT_ID=fake \
   "$BIN/rusterino" demo >"$LOG" 2>&1 &
-pids+=($!)
+app=$!
+pids+=("$app")
 
 # A window by (part of) its title, once it exists.
 wait_window() {
@@ -75,7 +77,7 @@ dump_debug() {
   import -window root -crop 420x640+432+80 +repage "$HOME/win.png" 2>/dev/null \
     && identify -format "%k colors\n" "$HOME/win.png" 2>/dev/null
   echo "--- the window"; ascii_window
-  echo "--- fake twitch log (head)"; head -15 "$HOME/fake.log" | cut -c1-200
+  echo "--- fake twitch log (head)"; head -15 "$FAKE_LOG" | cut -c1-200
   echo "--- windows"
   for w in $(xdotool search --name "" 2>/dev/null); do
     echo "$w [$(xdotool getwindowname "$w" 2>/dev/null)] $(xdotool getwindowgeometry "$w" 2>/dev/null | tr '\n' ' ')"
@@ -117,10 +119,10 @@ read -r mx my mw mh <<<"$(geometry "$main")"
 # Wait until the app has joined (the fake server logs its PubSub topics), then
 # for the demo chat to play its messages; a slow machine takes longer.
 for _ in $(seq 240); do
-  grep -q "PubSub: LISTEN" "$HOME/fake.log" 2>/dev/null && break
+  grep -q "PubSub: LISTEN" "$FAKE_LOG" 2>/dev/null && break
   sleep 0.5
 done
-grep -q "PubSub: LISTEN" "$HOME/fake.log" || die "the app never connected to the fake Twitch"
+grep -q "PubSub: LISTEN" "$FAKE_LOG" || die "the app never connected to the fake Twitch"
 sleep 20
 
 # Is the pointer where we put it, and do clicks arrive? (For a failed run.)
@@ -206,6 +208,78 @@ if [ -n "${card:-}" ]; then
   copy
   expect_clip "user card: triple click selects, Ctrl+C copies" "NewViewer: hello everyone"
 fi
+
+# Dragging a split, in a fresh app with its own folder and window layout.
+# Whatever happens in the middle of a drag, the split has a place in the saved
+# layout: the tab it came from, until it's dropped.
+kill "$app" 2>/dev/null
+wait "$app" 2>/dev/null
+export HOME=$HOME/drag
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
+layout=$XDG_DATA_HOME/rusterino/Settings/window-layout.json
+mkdir -p "$(dirname "$layout")"
+cat >"$layout" <<'JSON'
+{"windows": [{"type": "main", "x": 40, "y": 40, "width": 900, "height": 520, "tabs": [
+  {"title": "B", "selected": true, "splits2": {"type": "horizontal", "items": [
+    {"type": "split", "data": {"type": "twitch", "name": "b1"}},
+    {"type": "split", "data": {"type": "twitch", "name": "b2"}}]}},
+  {"title": "C", "splits2": {"type": "split", "data": {"type": "twitch", "name": "c1"}}}]}]}
+JSON
+LOG=$HOME/app.log
+CHATTERINO_IRC_URL=ws://127.0.0.1:6680 CHATTERINO_MIRROR=http://127.0.0.1:6681 \
+  CHATTERINO_RENDERER=gpui "$BIN/rusterino" >"$LOG" 2>&1 &
+pids+=($!)
+
+# The saved tabs with their splits; a star marks the selected tab.
+saved_layout() {
+  python3 -I -c '
+import json, sys
+def names(node):
+    if node.get("type") == "split":
+        return [node["data"].get("name", "?")]
+    return [name for item in node.get("items", []) for name in names(item)]
+tabs = json.load(open(sys.argv[1]))["windows"][0]["tabs"]
+print(" ".join("%s%s[%s]" % ("*" if t.get("selected") else "", t.get("title", ""),
+                             " ".join(names(t.get("splits2") or {}))) for t in tabs))
+' "$layout" 2>/dev/null
+}
+# The saved layout must come to be $2, within a few seconds.
+expect_layout() {
+  local got=""
+  for _ in $(seq 20); do
+    got=$(saved_layout)
+    [ "$got" = "$2" ] && { echo "ok   $1"; return 0; }
+    sleep 0.25
+  done
+  echo "FAIL $1: wanted [$2], the saved layout is [$got]"
+  failures=$((failures + 1))
+  shot "$1"
+}
+
+main=$(wait_window "Rusterino") || die "the app has no window for the split drag"
+xdotool windowfocus --sync "$main" 2>/dev/null
+read -r mx my mw mh <<<"$(geometry "$main")"
+sleep 5
+
+# Grab b2 by its header (the right half, below the tabs), then go along the
+# tabs until the pointer opens C.
+xdotool mousemove $((mx + mw * 58 / 100)) $((my + 45)); sleep 0.3
+xdotool mousedown 1; sleep 0.2
+for d in 4 10 16 24; do xdotool mousemove $((mx + mw * 58 / 100 + d)) $((my + 45 + d / 2)); sleep 0.15; done
+for x in $(seq 60 8 260); do
+  xdotool mousemove $((mx + x)) $((my + 12)); sleep 0.25
+  case "$(saved_layout)" in *"*C["*) break ;; esac
+done
+expect_layout "split drag: a hovered tab opens, the split still has its place" "B[b1 b2] *C[c1]"
+
+# Ctrl+Shift+W would close the tab, but the keys do nothing during a drag.
+xdotool keydown ctrl keydown shift key w keyup shift keyup ctrl; sleep 1
+expect_layout "split drag: a hotkey doesn't close a tab" "B[b1 b2] *C[c1]"
+
+for x in $((mw / 2)) $((mw - 60)) $((mw - 20)); do xdotool mousemove $((mx + x)) $((my + mh / 2)); sleep 0.3; done
+shot "split drag: over the right side of tab C"
+xdotool mouseup 1
+expect_layout "split drag: the split moves where it's dropped" "B[b1] *C[c1 b2]"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"

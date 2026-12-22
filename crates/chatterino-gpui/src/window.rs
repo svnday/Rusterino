@@ -713,7 +713,7 @@ impl ChatWindow {
         let me = self.session.account.as_ref().map(|a| a.login.as_str());
         let all = all.flat_map(|t| t.splits.splits());
         self.merged.sync(
-            all.chain(self.moving.split()),
+            all,
             &self.session.state,
             FilterRules::new(self.split_filters.records(), &self.session.settings, me),
         );
@@ -1203,13 +1203,16 @@ impl ChatWindow {
             (page.h - margin).max(0.0),
         );
         let selected = self.selected_tab();
-        let dragging = self.dragging_split();
-        let placement = self
-            .window_mut()
-            .tabs
-            .get_mut(selected)
-            .map(|tab| tab.splits.layout_with_spacing(area, gap, dragging))
-            .unwrap_or_default();
+        // Nothing is dropped into a window docked over a browser.
+        let held = self
+            .dragged_split()
+            .filter(|_| self.window().docked.is_none());
+        let tab = self.window_mut().tabs.get_mut(selected);
+        let (placement, targets) = match (tab, held) {
+            (Some(tab), Some(held)) => tab.splits.layout_dragging(held, area, gap),
+            (Some(tab), None) => (tab.splits.layout(area, gap), Vec::new()),
+            (None, _) => Default::default(),
+        };
         let mut body = div().relative().size_full();
         if let Some(tab) = self.window().tabs.get(selected) {
             for split in tab.splits.splits() {
@@ -1218,7 +1221,7 @@ impl ChatWindow {
                 }
             }
             // `SplitContainer` with no splits: a button that adds one.
-            if tab.splits.splits().is_empty() {
+            if placement.splits.is_empty() {
                 body = body.flex().items_center().justify_center().child(
                     div()
                         .id("add-first-split")
@@ -1236,7 +1239,7 @@ impl ChatWindow {
                 );
             }
         }
-        let body = body.child(self.split_overlay(&placement, area, window, cx));
+        let body = body.child(self.split_overlay(&placement, targets, area, window, cx));
         div()
             .size_full()
             // Tooltips that show their image only with Shift follow the key.

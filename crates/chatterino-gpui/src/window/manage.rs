@@ -351,7 +351,7 @@ impl ChatWindow {
     /// After any change to tabs or splits: joins and leaves channels,
     /// drops what belonged to splits that are gone, and saves.
     pub(super) fn layout_changed(&mut self, cx: &mut Context<Self>) {
-        self.stop_moving();
+        self.layout_changed_moving();
         let alive: std::collections::HashSet<SplitId> = self
             .session
             .layout

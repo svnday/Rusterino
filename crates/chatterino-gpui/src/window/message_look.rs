@@ -158,6 +158,8 @@ impl ChatWindow {
             .iter()
             .filter(|t| left.contains(&t.uid.0))
             .flat_map(|t| t.splits.splits().into_iter().map(|s| s.id))
+            // A dragged one left before.
+            .filter(|id| Some(*id) != self.dragged_split())
             .collect();
         for id in splits {
             if let Some(view) = self.splits.get_mut(&id) {
