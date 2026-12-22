@@ -74,5 +74,5 @@ tag from PowerShell, paste the new changelog section there.
 - **Updating failed on someone's PC**: the error is in
   `%APPDATA%\Rusterino\Misc\update-log.txt` (`%APPDATA%\Chatterino2-Rust\...`
   while they are still on 0.1.0) (portable copies: `Misc`
-  inside their folder); after 0.4.0 the update popup shows it too. They can
-  always download the installer or the zip again by hand.
+  inside their folder). After 0.4.0 the update popup shows the last error too.
+  They can always download the installer or the zip again by hand.

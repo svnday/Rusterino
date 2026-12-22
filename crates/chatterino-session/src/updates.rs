@@ -45,6 +45,12 @@ const BETA_TAG: &str = match option_env!("RUSTERINO_BETA_TAG") {
     None => "nightly",
 };
 
+/// In `Misc`: why the last update didn't install, for the next start to show.
+/// The app is closed when an installer fails or a new version doesn't start.
+const FAILURE_FILE: &str = "update-failed.txt";
+/// In `Misc`: every update that failed.
+const LOG_FILE: &str = "update-log.txt";
+
 /// Whether this exe comes from the release workflow, which sets
 /// `RUSTERINO_RELEASE_BUILD`.
 const RELEASE_BUILD: bool = option_env!("RUSTERINO_RELEASE_BUILD").is_some();
@@ -262,6 +268,8 @@ struct State {
     dismissed: bool,
     /// What went wrong, for an error `status`.
     error: Option<String>,
+    /// Why the update before this start didn't install.
+    last_failure: Option<String>,
     /// Set once the updater runs: the app should close.
     quit: bool,
     /// A portable copy replaced its files: start it again after closing.
@@ -281,10 +289,15 @@ static UPDATER: OnceLock<Arc<Updater>> = OnceLock::new();
 /// Starts the updater; without it nothing is checked.
 /// `Updates::deleteOldFiles` runs first.
 pub fn init(runtime: Handle, client: reqwest::Client, repaint: Repaint, misc_dir: Option<PathBuf>) {
+    let mut state = State::default();
     if let Some(dir) = &misc_dir {
         for name in ["Update.exe", "update.zip", "update.ps1"] {
             remove_if_stale(&dir.join(name));
         }
+        convert_old_log(&dir.join(LOG_FILE));
+        let failure = dir.join(FAILURE_FILE);
+        state.last_failure = std::fs::read_to_string(&failure).ok();
+        let _ = std::fs::remove_file(&failure);
     }
     if let InstallKind::Portable { exe } | InstallKind::ExeOnly { exe } = install_kind() {
         // The copy that was updated may still be closing.
@@ -302,7 +315,7 @@ pub fn init(runtime: Handle, client: reqwest::Client, repaint: Repaint, misc_dir
         client,
         repaint,
         misc_dir,
-        state: Mutex::new(State::default()),
+        state: Mutex::new(state),
     }));
 }
 
@@ -315,6 +328,21 @@ fn remove_if_stale(file: &Path) {
         .map(|t| t.elapsed().unwrap_or_default());
     if age.is_ok_and(|age| age > Duration::from_secs(60 * 60)) {
         let _ = std::fs::remove_file(file);
+    }
+}
+
+/// Up to 0.4.0, Windows PowerShell wrote the log as UTF-16; what is added now
+/// is UTF-8.
+fn convert_old_log(log: &Path) {
+    let Ok(bytes) = std::fs::read(log) else {
+        return;
+    };
+    if let Some(text) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        let units: Vec<u16> = text
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let _ = std::fs::write(log, String::from_utf16_lossy(&units));
     }
 }
 
@@ -333,8 +361,7 @@ fn set_status(u: &Updater, status: Status) {
     u.repaint.request_repaint();
 }
 
-/// An update that didn't install: shown in the popup, and kept in
-/// `Misc/update-log.txt` (release builds have no other log).
+/// An update that didn't install: shown in the popup, and kept in the log.
 fn fail(u: &Updater, status: Status, error: String) {
     tracing::warn!("{status:?}: {error}");
     if let Some(misc) = &u.misc_dir {
@@ -345,7 +372,7 @@ fn fail(u: &Updater, status: Status, error: String) {
         let _ = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(misc.join("update-log.txt"))
+            .open(misc.join(LOG_FILE))
             .and_then(|mut file| file.write_all(line.as_bytes()));
     }
     set_status(u, status);
@@ -436,6 +463,10 @@ fn check_inner(beta: bool, background: bool) {
                 .map(Some)
         }
         .await;
+        if snapshot().status == Status::Downloading {
+            // Someone clicked Install meanwhile: don't offer it again.
+            return;
+        }
         match result {
             Ok(Some(online)) => {
                 let available = is_update(current_build(), &online);
@@ -491,11 +522,13 @@ pub struct Snapshot {
     pub dismissed: bool,
     /// What went wrong, for an error status.
     pub error: Option<String>,
+    /// Why the update before this start didn't install.
+    pub last_failure: Option<String>,
 }
 
 impl Snapshot {
-    /// The label of the popup's button that installs the update, if there
-    /// is something to install.
+    /// The label of the button that installs the update, if there is
+    /// something to install.
     pub fn install_label(&self) -> Option<&'static str> {
         match self.status {
             Status::UpdateAvailable if install_kind().installs() => Some("Install"),
@@ -516,6 +549,7 @@ pub fn snapshot() -> Snapshot {
             online: s.online.clone(),
             dismissed: s.dismissed,
             error: s.error.clone(),
+            last_failure: s.last_failure.clone(),
         })
         .unwrap_or_default()
 }
@@ -542,14 +576,19 @@ pub fn status_text(snap: &Snapshot) -> String {
             let version = snap.online.as_ref().map(OnlineVersion::display).unwrap_or_default();
             let question = match install_kind() {
                 InstallKind::InZip => {
-                    "Rusterino was opened from inside its zip, so it can't update itself. \
-                     Extract the zip to a folder and open it from there.\n\n\
+                    "Rusterino is running from a temporary folder, probably because it was \
+                     opened from inside its zip, so it can't update itself. Extract the zip \
+                     to a folder and open it from there.\n\n\
                      Do you want to open the download page?"
                 }
                 InstallKind::Manual => "Do you want to open the download page?",
                 _ => "Do you want to download and install it?",
             };
-            format!("An update ({version}) is available.\n\n{question}")
+            let failure = match &snap.last_failure {
+                Some(why) => format!("The last update didn't install: {}\n\n", why.trim()),
+                None => String::new(),
+            };
+            format!("{failure}An update ({version}) is available.\n\n{question}")
         }
         Status::SearchFailed => "Failed to load version information.".to_owned(),
         Status::Downloading => {
@@ -595,6 +634,9 @@ pub fn install() {
         InstallKind::Portable { .. } | InstallKind::ExeOnly { .. } => online.portable_url,
     };
     set_status(u, Status::Downloading);
+    if let Ok(mut s) = u.state.lock() {
+        s.last_failure = None;
+    }
     let u = Arc::clone(u);
     let runtime = u.runtime.clone();
     runtime.spawn(async move {
@@ -611,7 +653,7 @@ pub fn install() {
         .await;
         let file = match download {
             Ok(file) => file,
-            Err(err) => return fail(&u, Status::DownloadFailed, err.to_string()),
+            Err(err) => return fail(&u, Status::DownloadFailed, download_error(err)),
         };
         // Off the network threads: this writes some 70 MB.
         let blocking = Arc::clone(&u);
@@ -634,6 +676,19 @@ pub fn install() {
             Err((status, error)) => fail(&u, status, error),
         }
     });
+}
+
+/// What went wrong with a download, down to its cause ("... timed out"). The
+/// address is left out: GitHub's is a signed one of over 500 characters.
+fn download_error(err: reqwest::Error) -> String {
+    let err = err.without_url();
+    let mut text = err.to_string();
+    let mut cause = std::error::Error::source(&err);
+    while let Some(err) = cause {
+        text = format!("{text}: {err}");
+        cause = err.source();
+    }
+    text
 }
 
 /// The error status an install ends with, and what went wrong.
@@ -664,15 +719,15 @@ pub fn relaunch() {
     let Some(replaced) = u.state.lock().ok().and_then(|mut s| s.replaced.take()) else {
         return;
     };
-    let start = || std::process::Command::new(&replaced.exe).spawn().map(drop);
+    let start = || portable::retry(|| std::process::Command::new(&replaced.exe).spawn()).map(drop);
     if let Err(err) = start() {
         // An antivirus took the new exe away, say: back to the one that
-        // worked rather than no app at all.
-        fail(
-            u,
-            Status::RunUpdaterFailed,
-            format!("{}: {err}", replaced.exe.display()),
-        );
+        // worked rather than no app at all. It shows why.
+        let why = format!("{}: {err}", replaced.exe.display());
+        if let Some(misc) = &u.misc_dir {
+            let _ = std::fs::write(misc.join(FAILURE_FILE), &why);
+        }
+        fail(u, Status::RunUpdaterFailed, why);
         if let Err(err) = replaced.undo().and_then(|()| start()) {
             fail(
                 u,
@@ -696,7 +751,7 @@ fn run_installer(u: &Updater, installer: &[u8], exe: &Path) -> Result<(), Instal
 }
 
 /// Waits for the app (by process id) to exit, runs the installer, then
-/// starts the app again. Errors go to `update-log.txt` beside it.
+/// starts the app again. Errors go to [`LOG_FILE`] and [`FAILURE_FILE`].
 const INSTALL_SCRIPT: &str = r#"param(
     [int]$ProcessId,
     [string]$File,
@@ -719,7 +774,9 @@ try {
     if ($proc.ExitCode -ne 0) { throw "installer exited with code $($proc.ExitCode), see $($Log).setup.txt" }
 }
 catch {
-    "$(Get-Date -Format o) installer update failed: $_" | Out-File -FilePath $Log -Append -Encoding utf8
+    $failure = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($Log), 'update-failed.txt')
+    [System.IO.File]::WriteAllText($failure, "$_")
+    [System.IO.File]::AppendAllText($Log, "$(Get-Date -Format o) installer update failed: $_`r`n")
 }
 Remove-Item -LiteralPath $File, $PSCommandPath -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath $Exe
@@ -747,7 +804,7 @@ fn run_script(script: &Path, file: &Path, exe: &Path, misc: &Path) -> std::io::R
         .arg("-Exe")
         .arg(exe)
         .arg("-Log")
-        .arg(misc.join("update-log.txt"))
+        .arg(misc.join(LOG_FILE))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(drop)
@@ -896,6 +953,22 @@ mod tests {
     }
 
     #[test]
+    fn a_log_from_powershell_becomes_utf8() {
+        let log = std::env::temp_dir().join(format!("rusterino-log-{}", std::process::id()));
+        let mut old = vec![0xff, 0xfe];
+        old.extend(
+            "2026 J\u{f6}rg\r\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        std::fs::write(&log, old).unwrap();
+        convert_old_log(&log);
+        convert_old_log(&log);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "2026 J\u{f6}rg\r\n");
+        std::fs::remove_file(&log).unwrap();
+    }
+
+    #[test]
     fn a_failed_update_says_why_and_can_be_tried_again() {
         let snap = Snapshot {
             status: Status::WriteFileFailed,
@@ -907,6 +980,15 @@ mod tests {
             "Failed to save the update to disk.\n\nC:/x/rusterino.exe: Access is denied."
         );
         assert_eq!(snap.install_label(), Some("Try again"));
+        // Told by the start after it, when the app had to close for it.
+        let again = Snapshot {
+            status: Status::UpdateAvailable,
+            last_failure: Some("The operation was canceled by the user.\r\n".to_owned()),
+            ..Snapshot::default()
+        };
+        assert!(status_text(&again).starts_with(
+            "The last update didn't install: The operation was canceled by the user.\n\nAn update"
+        ));
         let failed_check = Snapshot {
             status: Status::SearchFailed,
             ..Snapshot::default()

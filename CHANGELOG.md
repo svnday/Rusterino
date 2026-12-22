@@ -21,8 +21,10 @@ in the next stable release.
   swaps in the new version while it is still open and restarts right away.
   Before, it closed for several seconds first, and opening it again in that
   time silently cancelled the update. Copies whose exe was renamed, or that are
-  only the exe without the zip's other files, now update too. If an update
-  fails, the popup says why and lets you try again.
+  only the exe without the zip's other files, can update too, but need one last
+  download by hand to get this version.
+- **Updates that fail say why**, installed or portable, and can be tried again
+  from the update popup.
 
 ## 0.4.0
 

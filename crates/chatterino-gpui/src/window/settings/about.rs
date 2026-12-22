@@ -86,10 +86,10 @@ impl SettingsWindow {
             use chatterino_session::updates::{self, Status};
             let snap = updates::snapshot();
             let text = updates::status_text(&snap).replace("\n\n", " ");
-            let (label, install) = match snap.status {
-                Status::UpdateAvailable => (Some("Install"), true),
-                Status::Searching | Status::Downloading => (None, false),
-                _ => (Some("Check for updates"), false),
+            let (label, install) = match (snap.install_label(), snap.status) {
+                (Some(label), _) => (Some(label), true),
+                (None, Status::Searching | Status::Downloading) => (None, false),
+                (None, _) => (Some("Check for updates"), false),
             };
             version = version.child(
                 div()
@@ -97,11 +97,13 @@ impl SettingsWindow {
                     .flex()
                     .gap(px(8.0))
                     .when(!text.is_empty(), |d| {
-                        d.child(div().text_color(color(TEXT)).child(text))
+                        // `min_w_0`: long texts (an error) wrap.
+                        d.child(div().min_w_0().text_color(color(TEXT)).child(text))
                     })
                     .children(label.map(|label| {
                         div()
                             .id("about-update")
+                            .flex_none()
                             .text_color(color(LINK))
                             .cursor_pointer()
                             .hover(|s| s.underline())

@@ -60,7 +60,7 @@ pub(super) fn install(zip: &[u8], exe: &Path, exe_only: bool) -> io::Result<Repl
 /// Deletes the exes earlier updates left behind; `false` while one is still
 /// in use.
 pub(super) fn remove_old(exe: &Path) -> bool {
-    old_names(exe).fold(true, |all, old| remove(&old) && all)
+    old_names(exe).filter(|old| !remove(old)).count() == 0
 }
 
 /// A file unpacked beside the one it replaces.
@@ -122,15 +122,19 @@ fn swap_exe(exe: &Path) -> io::Result<Replaced> {
     let old = old_names(exe)
         .find(|old| remove(old))
         .ok_or_else(|| io::Error::other("too many copies of Rusterino are running"))?;
-    retry(|| std::fs::rename(exe, &old)).map_err(|err| at(exe, &err))?;
     let replaced = Replaced {
         exe: exe.to_path_buf(),
         old,
     };
-    if let Err(err) = retry(|| std::fs::rename(&new, exe)) {
-        let _ = replaced.undo();
-        return Err(at(exe, &err));
-    }
+    // Both renames or none, and only then a pause: there is always an exe to
+    // start while waiting for whatever has the new one open.
+    retry(|| {
+        std::fs::rename(exe, &replaced.old)?;
+        std::fs::rename(&new, exe).inspect_err(|_| {
+            let _ = replaced.undo();
+        })
+    })
+    .map_err(|err| at(exe, &err))?;
     Ok(replaced)
 }
 
@@ -189,7 +193,7 @@ fn remove(path: &Path) -> bool {
 
 /// An antivirus looking at a file that was just written locks it for a
 /// moment.
-fn retry<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(super) fn retry<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 0..20 {
         if let Ok(done) = action() {
             return Ok(done);
