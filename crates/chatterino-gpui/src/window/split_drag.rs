@@ -5,14 +5,16 @@
 //! The mouse belongs to the window the drag started in until the button
 //! is let go (Windows and X11 capture it), so that window follows the
 //! pointer and keeps it in screen coordinates; every window then shows
-//! where the split would land in it.
+//! where the split would land in it. On Windows a click of another button
+//! ends the capture. The window under the pointer then follows a split,
+//! up to its border, where the drag ends.
 
 use chatterino_core::layout::{
-    self, Direction, DropTarget, Placement, Rect, ResizeHandle, Split, SplitId, SplitTree,
+    self, DropTarget, Landing, Placement, Rect, ResizeHandle, SplitId, TabUid, WindowUid,
 };
 use gpui::{
-    Context, CursorStyle, Div, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
+    Context, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Window, canvas, div, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -29,29 +31,41 @@ pub(super) struct Press {
     at: Point<Pixels>,
 }
 
-/// A split picked up by its header: out of its tab until it is dropped,
-/// or put back if the drop goes nowhere.
+/// A split picked up by its header. It stays in its tab in the layout,
+/// which is only drawn without it, until it is dropped somewhere else.
 pub(super) struct SplitDrag {
-    split: Split,
-    /// The uid of the window it came from.
+    split: SplitId,
+    /// The uid of the window it is in.
     window: u64,
-    /// The tab it came from, and that tab as it was, to put it back.
-    tab: usize,
-    original: SplitTree,
     /// The mouse on the screen, in logical pixels.
     pointer: Point<Pixels>,
-    /// The window (uid) and the place in its selected tab it would land.
     hover: Option<Landing>,
-    /// Each window's drop places as last drawn, with where that window
-    /// is on the screen: the drop is decided where the button comes up.
-    targets: Vec<(u64, Point<Pixels>, Vec<DropTarget>)>,
-    /// Escape puts it back, before any key binding sees the key.
-    _escape: gpui::Subscription,
+    /// Each window's drop places as last drawn: the drop is decided where
+    /// the button comes up.
+    targets: Vec<Places>,
+    /// Escape ends the drag; the other keys do nothing meanwhile.
+    _keys: gpui::Subscription,
 }
 
-/// A window (uid), and a place in its selected tab: next to the node at
-/// a path (`None` is the whole tab).
-type Landing = (u64, Option<Vec<usize>>, Direction);
+/// The drop places in the tab `tab` that the window `window` shows.
+struct Places {
+    window: u64,
+    tab: TabUid,
+    /// Where the window's splits start on the screen.
+    origin: Point<Pixels>,
+    targets: Vec<DropTarget>,
+}
+
+impl Places {
+    fn landing(&self, target: &DropTarget) -> Landing {
+        Landing {
+            window: WindowUid(self.window),
+            tab: self.tab,
+            node: target.node.clone(),
+            direction: target.direction,
+        }
+    }
+}
 
 /// A divider being dragged, in the window `window`.
 pub(super) struct Resize {
@@ -69,21 +83,14 @@ pub(super) enum Moving {
     Divider(Resize),
 }
 
-impl Moving {
-    /// The split being dragged. It is in no tab until it is dropped.
-    pub(super) fn split(&self) -> Option<&Split> {
-        match self {
-            Moving::Split(drag) => Some(&drag.split),
+impl ChatWindow {
+    /// The split being dragged: its tab is drawn without it, and the
+    /// containers make room for drops along their edges (`addSpacing`).
+    pub(super) fn dragged_split(&self) -> Option<SplitId> {
+        match &self.moving {
+            Moving::Split(drag) => Some(drag.split),
             _ => None,
         }
-    }
-}
-
-impl ChatWindow {
-    /// Whether a split is being dragged: the containers make room for
-    /// drops along their edges (`addSpacing`).
-    pub(super) fn dragging_split(&self) -> bool {
-        matches!(self.moving, Moving::Split(_))
     }
 
     /// The header that was pressed got its click because no drag came of
@@ -137,8 +144,14 @@ impl ChatWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        // The input that had the keys may be the dragged split's, which
+        // isn't drawn: no element hears of a modifier let go.
+        self.pause_modifiers_changed(event.modifiers, cx);
         if !event.dragging() {
-            // The button came up where nothing told us.
+            // The button came up where nothing told us, or the mouse is
+            // on a window's border, where Windows doesn't say: where it
+            // was last isn't where the split was let go.
+            self.cancel_split_drag(cx);
             self.mouse_released(
                 uid,
                 (event.position.x.as_f32(), event.position.y.as_f32()),
@@ -166,10 +179,8 @@ impl ChatWindow {
                 }
             }
             Moving::Split(drag) => {
-                if drag.window == uid {
-                    drag.pointer = screen;
-                    cx.notify();
-                }
+                drag.pointer = screen;
+                cx.notify();
             }
             Moving::Divider(resize) => {
                 if resize.window == uid {
@@ -189,47 +200,48 @@ impl ChatWindow {
         }
     }
 
-    /// `Split::drag`: takes the split out of its tab until it is dropped.
+    /// `Split::drag`, for a split the window shows. One docked over a
+    /// browser stays there: its window isn't a `SplitContainer`.
     fn start_split_drag(
         &mut self,
         window: u64,
-        id: SplitId,
+        split: SplitId,
         pointer: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let tab = self
-            .layout_window(window)
-            .map_or(0, |w| w.tabs.iter().position(|t| t.selected).unwrap_or(0));
-        let Some(tree) = self.shown_tab(window).map(|t| &mut t.splits) else {
+        let tab = self.shown_tab(window);
+        let shown = tab.is_some_and(|tab| tab.splits.contains(split));
+        if !shown || self.docked(window) {
             self.moving = Moving::Nothing;
             return;
-        };
-        let original = tree.clone();
+        }
         let this = cx.weak_entity();
-        let escape = cx.intercept_keystrokes(move |event, _, cx| {
-            if is_escape(&event.keystroke) {
-                cx.stop_propagation();
-                this.update(cx, |this, cx| this.cancel_split_drag(cx)).ok();
+        // The drag has the keyboard, as in Qt (`DoDragDrop` on Windows,
+        // `QBasicDrag::eventFilter` on Linux), so no hotkey closes or
+        // moves what is dragged or dropped on.
+        let keys = cx.intercept_keystrokes(move |event, _, cx| {
+            cx.stop_propagation();
+            if event.keystroke.key == "escape" {
+                this.update(cx, |this, cx| {
+                    this.pause_modifiers_changed(event.keystroke.modifiers, cx);
+                    this.cancel_split_drag(cx);
+                })
+                .ok();
             }
         });
-        self.moving = match tree.remove(id) {
-            Some(split) => Moving::Split(Box::new(SplitDrag {
-                split,
-                window,
-                tab,
-                original,
-                pointer,
-                hover: None,
-                targets: Vec::new(),
-                _escape: escape,
-            })),
-            None => Moving::Nothing,
-        };
+        self.moving = Moving::Split(Box::new(SplitDrag {
+            split,
+            window,
+            pointer,
+            hover: None,
+            targets: Vec::new(),
+            _keys: keys,
+        }));
     }
 
     /// The button was let go: a dragged split lands where its drop
     /// preview was, in whichever window (`DropOverlay::dropEvent`), or
-    /// goes back where it was.
+    /// stays where it was.
     fn mouse_released(&mut self, uid: u64, pos: (f32, f32), cx: &mut Context<Self>) {
         if self.tab_drag_released(pos, cx) {
             cx.notify();
@@ -237,7 +249,9 @@ impl ChatWindow {
         let source = match &self.moving {
             Moving::Nothing => return,
             Moving::Pressed(press) => press.window,
-            Moving::Split(drag) => drag.window,
+            // Whichever window hears it: a drag that goes on without the
+            // button keeps the keyboard.
+            Moving::Split(_) => uid,
             Moving::Divider(resize) => resize.window,
         };
         if source != uid {
@@ -251,7 +265,7 @@ impl ChatWindow {
                 }
                 // The header's click isn't a click after a drag.
                 self.drag_ended = true;
-                self.drop_split(*drag);
+                self.drop_split(*drag, cx);
                 self.layout_changed(cx);
             }
             Moving::Divider(_) => {
@@ -279,49 +293,65 @@ impl ChatWindow {
         window.tabs.get_mut(selected)
     }
 
-    /// Before the layout changes some other way, or the window something
-    /// is dragged from closes: a dragged split goes back where it was, so
-    /// it is never missing from the layout.
-    pub(super) fn stop_moving(&mut self) {
-        if let Moving::Split(mut drag) = std::mem::take(&mut self.moving) {
-            drag.hover = None;
-            self.drag_ended = true;
-            self.drop_split(*drag);
+    /// Whether the window `uid` is docked over a browser: splits aren't
+    /// dragged out of it or into it.
+    pub(super) fn docked(&self, uid: u64) -> bool {
+        self.layout_window(uid).is_some_and(|w| w.docked.is_some())
+    }
+
+    /// The layout changed some other way while something was moving. A
+    /// press or a divider was about the old one. A dragged split stays in
+    /// hand, unless it closed with its tab or window.
+    pub(super) fn layout_changed_moving(&mut self) {
+        let layout = &self.session.layout;
+        match &mut self.moving {
+            Moving::Split(drag) if layout.has_split(drag.split) => {
+                let open = |uid: WindowUid| layout.index_of(uid).is_some();
+                drag.targets.retain(|places| open(WindowUid(places.window)));
+                drag.hover.take_if(|landing| !open(landing.window));
+            }
+            Moving::Split(_) => {
+                self.drag_ended = true;
+                self.moving = Moving::Nothing;
+            }
+            _ => self.moving = Moving::Nothing,
         }
     }
 
-    /// Escape while dragging: the split goes back where it was.
+    /// Escape while dragging, or the mouse was lost: the split stays
+    /// where it was.
     fn cancel_split_drag(&mut self, cx: &mut Context<Self>) {
-        if let Moving::Split(mut drag) = std::mem::take(&mut self.moving) {
-            drag.hover = None;
+        if let Moving::Split(_) = self.moving {
+            self.moving = Moving::Nothing;
             self.drag_ended = true;
-            self.drop_split(*drag);
-            self.layout_changed(cx);
+            self.focus_input = true;
+            cx.notify();
         }
     }
 
-    fn drop_split(&mut self, drag: SplitDrag) {
-        let windows = &mut self.session.layout.windows;
-        let id = drag.split.id;
-        let target = drag.hover.and_then(|(uid, node, direction)| {
-            let window = windows.iter_mut().find(|w| w.uid.0 == uid)?;
-            let selected = window.tabs.iter().position(|t| t.selected).unwrap_or(0);
-            Some((uid, window.tabs.get_mut(selected)?, node, direction))
-        });
-        match target {
-            Some((uid, tab, node, direction)) => {
-                tab.splits.insert_at(drag.split, node.as_deref(), direction);
-                self.focus_split = Some(id);
-                // Typing goes to the window it landed in.
-                self.select_window(uid);
-                self.focus_input = true;
-            }
-            None => {
-                let window = windows.iter_mut().find(|w| w.uid.0 == drag.window);
-                if let Some(tab) = window.and_then(|w| w.tabs.get_mut(drag.tab)) {
-                    tab.splits = drag.original;
-                }
-            }
+    fn drop_split(&mut self, drag: SplitDrag, cx: &mut Context<Self>) {
+        let Some(landing) = drag.hover else {
+            return;
+        };
+        if !self.session.layout.move_split(drag.split, &landing) {
+            return;
+        }
+        self.focus_split = Some(drag.split);
+        let uid = landing.window;
+        if uid.0 == drag.window {
+            return;
+        }
+        // Typing goes to the window it landed in.
+        self.select_window(uid.0);
+        let handle = if self.window().main {
+            self.window_handle
+        } else {
+            self.popup_handle(uid)
+        };
+        if let Some(handle) = handle {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
         }
     }
 
@@ -350,7 +380,10 @@ impl ChatWindow {
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                         if phase.bubble() && event.button == MouseButton::Left {
                             let pos = (event.position.x.as_f32(), event.position.y.as_f32());
-                            released.update(cx, |this, cx| this.mouse_released(uid, pos, cx));
+                            released.update(cx, |this, cx| {
+                                this.pause_modifiers_changed(event.modifiers, cx);
+                                this.mouse_released(uid, pos, cx);
+                            });
                         }
                     });
                 },
@@ -361,11 +394,12 @@ impl ChatWindow {
     }
 
     /// Over a window's splits: the dividers, and while a split is dragged,
-    /// where it would land (`DropOverlay`). `area` is where the splits
-    /// are, under the tab bar.
+    /// where it would land (`DropOverlay`), one of `targets`. `area` is
+    /// where the splits are, under the tab bar.
     pub(super) fn split_overlay(
         &mut self,
         placement: &Placement,
+        targets: Vec<DropTarget>,
         area: Rect,
         window: &Window,
         cx: &mut Context<Self>,
@@ -373,15 +407,11 @@ impl ChatWindow {
         let here = self.window().uid.0;
         let colors = &self.theme.splits;
         let mut overlay = div().absolute().size_full();
-        if let Moving::Split(drag) = &self.moving {
+        let shown = self.window().tabs.get(self.selected_tab()).map(|t| t.uid);
+        if let (Moving::Split(drag), Some(tab)) = (&self.moving, shown) {
             let origin = window.bounds().origin + self.page_origin(here);
             let local = drag.pointer - origin;
             let (x, y) = (local.x.as_f32(), local.y.as_f32());
-            let selected = self.selected_tab();
-            let targets = match self.window().tabs.get(selected) {
-                Some(tab) => tab.splits.drop_targets(placement, area),
-                None => Vec::new(),
-            };
             let target = targets
                 .iter()
                 .find(|t| area.contains(x, y) && t.rect.contains(x, y))
@@ -397,15 +427,20 @@ impl ChatWindow {
             // Another window's hover stands until the mouse is over this
             // one's splits.
             if let Moving::Split(drag) = &mut self.moving {
-                drag.targets.retain(|(uid, _, _)| *uid != here);
-                drag.targets.push((here, origin, targets));
+                let places = Places {
+                    window: here,
+                    tab,
+                    origin,
+                    targets,
+                };
                 match target {
-                    Some(t) => drag.hover = Some((here, t.node, t.direction)),
-                    None if drag.hover.as_ref().is_some_and(|h| h.0 == here) => {
-                        drag.hover = None;
+                    Some(t) => drag.hover = Some(places.landing(&t)),
+                    None => {
+                        drag.hover.take_if(|h| h.window.0 == here);
                     }
-                    None => {}
                 }
+                drag.targets.retain(|places| places.window != here);
+                drag.targets.push(places);
             }
             return overlay.cursor(CursorStyle::ClosedHand);
         }
@@ -449,21 +484,14 @@ fn drag_target(drag: &SplitDrag) -> Option<Option<Landing>> {
     if drag.targets.is_empty() {
         return None;
     }
-    let source = drag
-        .targets
-        .iter()
-        .filter(|(uid, _, _)| *uid == drag.window);
-    let others = drag
-        .targets
-        .iter()
-        .filter(|(uid, _, _)| *uid != drag.window);
-    Some(source.chain(others).find_map(|(uid, origin, targets)| {
-        let local = drag.pointer - *origin;
+    let windows = drag.targets.iter();
+    let source = windows.clone().filter(|p| p.window == drag.window);
+    let others = windows.filter(|p| p.window != drag.window);
+    Some(source.chain(others).find_map(|places| {
+        let local = drag.pointer - places.origin;
         let (x, y) = (local.x.as_f32(), local.y.as_f32());
-        targets
-            .iter()
-            .find(|t| t.rect.contains(x, y))
-            .map(|t| (*uid, t.node.clone(), t.direction))
+        let target = places.targets.iter().find(|t| t.rect.contains(x, y))?;
+        Some(places.landing(target))
     }))
 }
 
@@ -475,8 +503,4 @@ fn place(rect: Rect) -> Div {
         .top(px(rect.y))
         .w(px(rect.w))
         .h(px(rect.h))
-}
-
-fn is_escape(keystroke: &Keystroke) -> bool {
-    keystroke.key == "escape" && !keystroke.modifiers.modified()
 }

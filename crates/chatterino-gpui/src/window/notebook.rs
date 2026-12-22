@@ -210,11 +210,13 @@ impl ChatWindow {
     /// The current window's tabs, as the strip shows them.
     fn tab_infos(&self) -> Vec<TabInfo> {
         let logos = self.session.settings.get(&keys::SHOW_TAB_PLATFORM_LOGO);
+        let held = self.dragged_split();
         self.window()
             .tabs
             .iter()
             .map(|tab| {
-                let names = tab.splits.splits().into_iter().flat_map(split_channels);
+                let splits = tab.splits.without(held);
+                let names = splits.splits().into_iter().flat_map(split_channels);
                 let live = LiveStatus::of(names.filter_map(|name| {
                     self.session
                         .state
@@ -223,7 +225,7 @@ impl ChatWindow {
                 }));
                 TabInfo {
                     uid: tab.uid.0,
-                    title: tab.title(),
+                    title: tab.title_with(&splits),
                     selected: tab.selected,
                     highlight: self.tab_highlights.state(tab.uid.0),
                     live,
@@ -232,7 +234,7 @@ impl ChatWindow {
                     group: tab.group.clone(),
                     is_group: false,
                     logos: if logos {
-                        tab.splits.platforms()
+                        splits.platforms()
                     } else {
                         Vec::new()
                     },
@@ -1282,7 +1284,7 @@ impl ChatWindow {
         if !event.dragging() {
             return;
         }
-        if self.dragging_split() {
+        if self.dragged_split().is_some() {
             // Only a tab opens; a group's item doesn't.
             if is_tab && self.selected_tab() != target && self.window().uid.0 == window_uid {
                 self.select_tab(target, cx);

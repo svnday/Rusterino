@@ -10,6 +10,8 @@
 //!   48 px minimum, and the resize handle's flex arithmetic.
 //! - `singletons/WindowManager.cpp`: `save`/`encodeTab`.
 
+use std::borrow::Cow;
+
 use serde_json::{Map, Value, json};
 
 use crate::multi_channel::{self, IndicatorMode};
@@ -212,6 +214,16 @@ pub struct DropTarget {
     pub direction: Direction,
 }
 
+/// Where a dragged split would land: at a [`DropTarget`] of `tab`, the one
+/// `window` showed it for.
+#[derive(Debug, Clone)]
+pub struct Landing {
+    pub window: WindowUid,
+    pub tab: TabUid,
+    pub node: Option<Vec<usize>>,
+    pub direction: Direction,
+}
+
 impl Rect {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
@@ -301,6 +313,25 @@ impl SplitTree {
         }
     }
 
+    /// The tab as it looks while the split `held` is dragged: without it
+    /// (`Split::drag` takes it out of the container). It really stays in
+    /// the tree until [`WindowLayout::move_split`], so whatever saves,
+    /// closes or looks up splits meanwhile finds it where it was.
+    pub fn without(&self, held: Option<SplitId>) -> Cow<'_, SplitTree> {
+        match held.filter(|&id| self.contains(id)) {
+            Some(id) => {
+                let mut rest = self.clone();
+                rest.remove(id);
+                Cow::Owned(rest)
+            }
+            None => Cow::Borrowed(self),
+        }
+    }
+
+    pub fn contains(&self, id: SplitId) -> bool {
+        self.find(id).is_some()
+    }
+
     fn find(&self, id: SplitId) -> Option<Vec<usize>> {
         fn walk(node: &Node, id: SplitId, path: &mut Vec<usize>) -> bool {
             match node {
@@ -341,7 +372,10 @@ impl SplitTree {
 
     /// `insertSplit` with a `Position`: next to the node at `node` (a
     /// split or a container), or added to the whole tab for `None`.
-    pub fn insert_at(&mut self, split: Split, node: Option<&[usize]>, direction: Direction) {
+    pub fn insert_at(&mut self, mut split: Split, node: Option<&[usize]>, direction: Direction) {
+        // A new `Node` has flex 1, also for a split that comes from
+        // another place where it had more or less.
+        (split.flex_h, split.flex_v) = (1.0, 1.0);
         let path = match node.filter(|p| self.node_mut(p).is_some()) {
             Some(path) => path.to_vec(),
             None => {
@@ -463,6 +497,29 @@ impl SplitTree {
             });
         }
         targets
+    }
+
+    /// The layout while the split `held` is dragged, out of this tab or
+    /// another: the other splits, with room for drops along the
+    /// containers' edges, and every place `held` can go. The sizes the
+    /// splits have beside `held` stay as they are in the tree.
+    pub fn layout_dragging(
+        &mut self,
+        held: SplitId,
+        area: Rect,
+        scale: f32,
+    ) -> (Placement, Vec<DropTarget>) {
+        let mut rest;
+        let shown = match self.without(Some(held)) {
+            Cow::Owned(tree) => {
+                rest = tree;
+                &mut rest
+            }
+            Cow::Borrowed(_) => self,
+        };
+        let placement = shown.layout_with_spacing(area, scale, true);
+        let targets = shown.drop_targets(&placement, area);
+        (placement, targets)
     }
 
     /// `ResizeHandle::mouseMoveEvent`: moves the divider before the node at
@@ -715,9 +772,12 @@ impl Tab {
     }
 
     pub fn title(&self) -> String {
-        self.custom_title
-            .clone()
-            .unwrap_or_else(|| self.splits.title())
+        self.title_with(&self.splits)
+    }
+
+    /// Its title while it shows `splits` ([`SplitTree::without`]).
+    pub fn title_with(&self, splits: &SplitTree) -> String {
+        self.custom_title.clone().unwrap_or_else(|| splits.title())
     }
 }
 
@@ -873,6 +933,46 @@ impl WindowLayout {
             })
             .collect();
         serde_json::to_string_pretty(&json!({ "windows": windows })).expect("valid JSON")
+    }
+
+    /// Whether the split is still in a tab.
+    pub fn has_split(&self, id: SplitId) -> bool {
+        let mut tabs = self.windows.iter().flat_map(|w| &w.tabs);
+        tabs.any(|t| t.splits.contains(id))
+    }
+
+    /// `DropOverlay::dropEvent`: moves a split to where it was dropped.
+    /// `false` if nothing changes: the split or the tab is gone, or its
+    /// window shows another tab by now. Nor can a split docked over a
+    /// browser leave, or another one join it: an `AttachedWindow` has no
+    /// `SplitContainer`.
+    pub fn move_split(&mut self, id: SplitId, to: &Landing) -> bool {
+        let has_it = |w: &Window| w.tabs.iter().any(|t| t.splits.contains(id));
+        let Some(from) = self.windows.iter().position(has_it) else {
+            return false;
+        };
+        let Some(window) = self.index_of(to.window) else {
+            return false;
+        };
+        let tabs = &self.windows[window].tabs;
+        let shown = tabs.iter().position(|t| t.selected).unwrap_or(0);
+        if tabs.get(shown).is_none_or(|t| t.uid.0 != to.tab.0)
+            || [from, window]
+                .iter()
+                .any(|&i| self.windows[i].docked.is_some())
+        {
+            return false;
+        }
+        let mut tabs = self.windows[from].tabs.iter_mut();
+        let Some(split) = tabs.find_map(|t| t.splits.remove(id)) else {
+            return false;
+        };
+        let tree = &mut self.windows[window].tabs[shown].splits;
+        // Makes the others' flex add up to their count, so that the new
+        // split's 1 is an equal share.
+        tree.layout(Rect::default(), 1.0);
+        tree.insert_at(split, to.node.as_deref(), to.direction);
+        true
     }
 
     pub fn main_window_mut(&mut self) -> &mut Window {
@@ -1425,5 +1525,205 @@ mod tests {
         let targets = t.drop_targets(&Placement::default(), area);
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].node, None);
+    }
+
+    /// Two tabs, `h(v(a b) c)` (selected) and `h(d e)`, in the main window,
+    /// and a popup window with `f`. The IDs of a, b, c, d, e and f are 1
+    /// to 6.
+    fn dragging_layout() -> WindowLayout {
+        let mut ids = Ids::default();
+        let mut first = SplitTree::default();
+        first.insert(Split::chat(ids.next_id(), "a"), None, Direction::Right);
+        let b = Split::chat(ids.next_id(), "b");
+        first.insert(b, Some(1), Direction::Below);
+        first.insert(Split::chat(ids.next_id(), "c"), None, Direction::Right);
+        let mut first = Tab::new(first);
+        first.selected = true;
+        let second = Tab::new(tree(&mut ids, &["d", "e"]));
+        let mut third = Tab::new(tree(&mut ids, &["f"]));
+        third.selected = true;
+        let mut popup = Window::main(vec![third]);
+        popup.main = false;
+        WindowLayout {
+            windows: vec![Window::main(vec![first, second]), popup],
+        }
+    }
+
+    /// Every window's tabs, as [`channels`] writes them.
+    fn tabs(layout: &WindowLayout) -> Vec<Vec<String>> {
+        let tab = |t: &Tab| t.splits.root.as_ref().map_or("-".to_owned(), channels);
+        let window = |w: &Window| w.tabs.iter().map(tab).collect();
+        layout.windows.iter().map(window).collect()
+    }
+
+    fn select(layout: &mut WindowLayout, tab: usize) {
+        for (i, t) in layout.windows[0].tabs.iter_mut().enumerate() {
+            t.selected = i == tab;
+        }
+    }
+
+    /// A place in the tab that window `i` shows.
+    fn landing(
+        layout: &WindowLayout,
+        i: usize,
+        node: Option<Vec<usize>>,
+        direction: Direction,
+    ) -> Landing {
+        let window = &layout.windows[i];
+        Landing {
+            window: window.uid,
+            tab: window.tabs.iter().find(|t| t.selected).unwrap().uid,
+            node,
+            direction,
+        }
+    }
+
+    const AREA: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 600.0,
+        h: 300.0,
+    };
+
+    #[test]
+    fn a_dragged_split_only_looks_gone() {
+        let mut layout = dragging_layout();
+        let splits = &mut layout.windows[0].tabs[0].splits;
+        // Sizes that layout would change (they don't add up).
+        splits.split_mut(3).unwrap().flex_h = 0.5;
+        let before = layout.clone();
+        let splits = &mut layout.windows[0].tabs[0].splits;
+        let (placement, targets) = splits.layout_dragging(3, AREA, 1.0);
+        let shown: Vec<_> = placement.splits.iter().map(|(id, _)| *id).collect();
+        assert_eq!(shown, [1, 2]);
+        // The others fill the tab, and the targets are places among them.
+        assert_eq!(target_at(&targets, 590.0, 290.0).node, Some(vec![]));
+        assert_eq!(target_at(&targets, 500.0, 60.0).node, Some(vec![0]));
+        // Escape has nothing to put back, and a save meanwhile has it.
+        assert_eq!(layout, before);
+        assert_eq!(layout.to_json(), before.to_json());
+
+        // The tab's title and logos leave it out.
+        let splits = &layout.windows[0].tabs[0].splits;
+        assert_eq!(splits.without(Some(3)).title(), "a, b");
+        assert_eq!(splits.without(None).title(), "a, b, c");
+        assert_eq!(splits.without(Some(4)).title(), "a, b, c");
+
+        // A tab it isn't in is laid out as ever.
+        let other = &mut layout.windows[0].tabs[1].splits;
+        let (placement, targets) = other.layout_dragging(3, AREA, 1.0);
+        let expected = other.layout_with_spacing(AREA, 1.0, true);
+        assert_eq!(placement, expected);
+        assert_eq!(targets, other.drop_targets(&expected, AREA));
+    }
+
+    #[test]
+    fn a_tab_can_change_while_its_split_is_dragged() {
+        // Nothing is put back, so nothing is undone: a split added, one
+        // closed, and the tabs closed or moved.
+        let mut layout = dragging_layout();
+        let added = Split::chat(7, "g");
+        let splits = &mut layout.windows[0].tabs[0].splits;
+        splits.layout_dragging(3, AREA, 1.0);
+        splits.insert(added, None, Direction::Right);
+        assert_eq!(tabs(&layout)[0], ["h(v(a b) c g)", "h(d e)"]);
+        layout.windows[0].tabs[0].splits.remove(1);
+        assert_eq!(tabs(&layout)[0], ["h(b c g)", "h(d e)"]);
+        layout.windows[0].tabs.swap(0, 1);
+        assert!(layout.has_split(3));
+        assert!(layout.has_split(6));
+        layout.windows[0].tabs.remove(1);
+        assert!(!layout.has_split(3));
+        assert_eq!(tabs(&layout), [vec!["h(d e)"], vec!["f"]]);
+    }
+
+    #[test]
+    fn dropping_a_split_moves_it() {
+        // Next to the others in its own tab: the places are those of the
+        // tab without it.
+        let mut layout = dragging_layout();
+        let splits = &mut layout.windows[0].tabs[0].splits;
+        let (_, targets) = splits.layout_dragging(3, AREA, 1.0);
+        let t = target_at(&targets, 500.0, 60.0).clone();
+        let to = landing(&layout, 0, t.node, t.direction);
+        assert!(layout.move_split(3, &to));
+        assert_eq!(tabs(&layout)[0], ["v(h(a c) b)", "h(d e)"]);
+
+        // Into the tab selected meanwhile, next to one of its splits.
+        let mut layout = dragging_layout();
+        select(&mut layout, 1);
+        let to = landing(&layout, 0, Some(vec![1]), Direction::Below);
+        assert!(layout.move_split(3, &to));
+        assert_eq!(tabs(&layout)[0], ["v(a b)", "h(d v(e c))"]);
+
+        // Into another window. The tab it was alone in stays, empty.
+        let mut layout = dragging_layout();
+        let to = landing(&layout, 0, None, Direction::Right);
+        assert!(layout.move_split(6, &to));
+        assert_eq!(tabs(&layout), [vec!["h(v(a b) c f)", "h(d e)"], vec!["-"]]);
+        // An empty tab takes it whole.
+        let splits = &mut layout.windows[1].tabs[0].splits;
+        let (_, targets) = splits.layout_dragging(6, AREA, 1.0);
+        let t = target_at(&targets, 300.0, 150.0).clone();
+        let to = landing(&layout, 1, t.node, t.direction);
+        assert!(layout.move_split(6, &to));
+        assert_eq!(tabs(&layout), [vec!["h(v(a b) c)", "h(d e)"], vec!["f"]]);
+
+        // Alone in its tab and dropped there again.
+        let to = landing(&layout, 1, None, Direction::Below);
+        assert!(layout.move_split(6, &to));
+        assert_eq!(tabs(&layout)[1], ["f"]);
+    }
+
+    #[test]
+    fn a_drop_that_goes_nowhere_changes_nothing() {
+        let mut layout = dragging_layout();
+        let before = layout.clone();
+        let to_main = landing(&layout, 0, None, Direction::Right);
+        let to_popup = landing(&layout, 1, None, Direction::Right);
+        // The split closed, or the window did.
+        assert!(!layout.move_split(99, &to_main));
+        let mut closed = to_popup.clone();
+        closed.window = WindowUid::next();
+        assert!(!layout.move_split(3, &closed));
+        assert_eq!(layout, before);
+        // The window shows another tab by now, whose places are others.
+        select(&mut layout, 1);
+        assert!(!layout.move_split(6, &to_main));
+        select(&mut layout, 0);
+        assert_eq!(layout, before);
+        // The tab closed, and no other is left.
+        let mut empty = layout.clone();
+        empty.windows[1].tabs.clear();
+        assert!(!empty.move_split(3, &to_popup));
+        assert_eq!(empty.windows[0], before.windows[0]);
+        // Splits docked over a browser stay there, and take no others:
+        // they aren't saved.
+        layout.windows[1].docked = Some(Docked {
+            key: 1,
+            title: String::new(),
+        });
+        let before = layout.clone();
+        assert!(!layout.move_split(3, &to_popup));
+        assert!(!layout.move_split(6, &to_main));
+        assert_eq!(layout, before);
+    }
+
+    #[test]
+    fn a_dropped_split_gets_an_equal_share() {
+        let mut layout = dragging_layout();
+        let splits = &mut layout.windows[0].tabs[0].splits;
+        // A narrow split, and a tab that was never laid out.
+        splits.split_mut(3).unwrap().flex_h = 0.2;
+        select(&mut layout, 1);
+        let other = &mut layout.windows[0].tabs[1].splits;
+        other.split_mut(4).unwrap().flex_h = 0.2;
+        other.split_mut(5).unwrap().flex_h = 0.2;
+        let to = landing(&layout, 0, None, Direction::Right);
+        assert!(layout.move_split(3, &to));
+        let other = &mut layout.windows[0].tabs[1].splits;
+        let widths = other.layout(AREA, 1.0).splits;
+        let widths: Vec<_> = widths.iter().map(|(_, r)| r.w).collect();
+        assert_eq!(widths, [199.0; 3]);
     }
 }

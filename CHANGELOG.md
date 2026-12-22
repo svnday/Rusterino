@@ -54,6 +54,13 @@ that needs a YouTube sign-in, haven't been tried on the real sites yet.
   Chatterino, also in background tabs. Before, it only showed those among the
   chat's newest 1,000 messages, so in a busy chat they were gone soon. In the
   GPUI renderer, searching a filtered chat now finds only what it shows.
+- **Dragging a split is safer** (both renderers): a split you're dragging
+  keeps its place in its tab until you drop it. Before, closing or moving a
+  tab in the middle of a drag could replace another tab's chats, and in the
+  GPUI renderer, closing the app then lost the split, and its overlay window
+  closed. Keys do nothing during a drag, except Escape, which cancels it. A
+  dropped split now gets an equal share of the space, whatever size it had
+  before, and what you type next goes to it.
 - **See your own timeout or ban** (both renderers): while you're timed out or
   banned in a Twitch or Kick channel, its empty message box says so and counts
   down the time left. You can turn this off with "Show my timeout or ban in the

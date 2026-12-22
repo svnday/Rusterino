@@ -209,15 +209,27 @@ impl ChatWindow {
     }
 
     /// Keeps `focus_split` on the split whose input has the keys, so
-    /// split hotkeys and the header colors follow clicks.
+    /// split hotkeys and the header colors follow clicks. A split of the
+    /// shown tab that is about to get them keeps its claim.
     pub(super) fn track_focused_split(&mut self, window: &Window, cx: &Context<Self>) {
+        let tab = self.window().tabs.get(self.selected_tab());
+        let shown = |id| tab.is_some_and(|tab| tab.splits.contains(id));
+        if self.focus_input && self.focus_split.is_some_and(shown) {
+            return;
+        }
         let focused = self
             .inputs
             .iter()
             .find(|(_, split)| split.input.focus_handle(cx).is_focused(window))
-            .map(|(id, _)| *id);
-        if focused.is_some() {
-            self.focus_split = focused;
+            .map(|(id, _)| *id)
+            .or_else(|| self.searching_emotes_for(window, cx));
+        match focused {
+            Some(id) if shown(id) => self.focus_split = focused,
+            // It was dropped in another window, say. An input that isn't
+            // drawn hears no keys, so one that is takes over
+            // (`SplitContainer::releaseSplit`).
+            Some(_) => self.focus_input = true,
+            None => {}
         }
     }
 

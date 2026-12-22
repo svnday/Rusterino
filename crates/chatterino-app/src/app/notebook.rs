@@ -328,15 +328,13 @@ impl ChatterinoApp {
 
     fn tab_infos(&self) -> Vec<TabInfo> {
         let logos = self.session.settings.get(&keys::SHOW_TAB_PLATFORM_LOGO);
+        let held = self.dragged_split();
         self.window()
             .tabs
             .iter()
             .map(|tab| {
-                let names = tab
-                    .splits
-                    .splits()
-                    .into_iter()
-                    .flat_map(split_channel_names);
+                let splits = tab.splits.without(held);
+                let names = splits.splits().into_iter().flat_map(split_channel_names);
                 let picks = self.multi_with(tab.uid.0).unwrap_or_default();
                 let picks_grouped = picks.iter().any(|&p| {
                     self.window()
@@ -352,7 +350,7 @@ impl ChatterinoApp {
                 }));
                 TabInfo {
                     uid: tab.uid.0,
-                    title: tab.title(),
+                    title: tab.title_with(&splits),
                     selected: tab.selected,
                     highlight: self.tab_highlights.state(tab.uid.0),
                     live,
@@ -362,7 +360,7 @@ impl ChatterinoApp {
                     group: tab.group.clone(),
                     is_group: false,
                     logos: if logos {
-                        tab.splits.platforms()
+                        splits.platforms()
                     } else {
                         Vec::new()
                     },

@@ -88,7 +88,6 @@ Everything you use in Chatterino7:
   buttons)
 - Live notifications, chatter list, search, chat logging, streamer mode and
   themes
-- Kick chats, with sending and mod tools once you sign in (experimental)
 
 And some things it doesn't have:
 
@@ -96,9 +95,6 @@ And some things it doesn't have:
   long scrollback limit the older lines move to a file on disk, so 100,000
   lines of scrollback cost about 4 MB of memory. Only the messages on screen
   are laid out, so an idle window uses next to no CPU.
-- **YouTube live chat** (experimental): read it without an account. Sending
-  and mod tools work through a free Google project of your own.
-- **Twitch, YouTube and Kick chats merged in one split**.
 - **Tab groups**: gather tabs under one tab that opens like a folder.
 - **Overlay window**: a see-through, always-on-top chat for streaming or games
   (split menu > Popup overlay).
