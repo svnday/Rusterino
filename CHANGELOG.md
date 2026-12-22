@@ -10,6 +10,10 @@ in the next stable release.
 
 ## Unreleased
 
+- **Tabs follow the zoom setting** (GPUI): Settings > General > Zoom and
+  Ctrl +/- only changed the size of the chat. Now the tabs grow and shrink with
+  it too (their text, close button, live dot and platform logos, and the chats
+  in a tab group's panel), as in Chatterino.
 - **Links open privately when you asked for it** (GPUI): with "Open links in
   incognito/private mode" on, clicking a link in chat opened it in a normal
   window. "Open player in browser" in the Followed Channels window did too, and
@@ -25,6 +29,9 @@ in the next stable release.
 - **Tab groups without a color** (both renderers): right-click a group and pick
   Group Color > None, or turn off "Show tab group colors" in the General
   settings for all groups at once. Their line then looks like any other tab's.
+- **Smaller gaps around emotes** (GPUI): emotes made their line, and the space
+  above the message, taller than Chatterino does. Now they overlap their line
+  a little, as in Chatterino, so messages sit closer together.
 
 ## 0.4.0
 

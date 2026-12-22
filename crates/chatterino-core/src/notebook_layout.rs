@@ -14,12 +14,41 @@ pub const TAB_HEIGHT: f32 = 28.0;
 /// A tab's platform logo: its size, and the gap to what follows it.
 pub const TAB_LOGO: f32 = 12.0;
 pub const TAB_LOGO_GAP: f32 = 4.0;
-/// The margin at the edges (`spacing`) and the divider line's thickness.
-const SPACING: f32 = 2.0;
-/// The gap between tabs (`tabSpacer`).
-const TAB_SPACER: f32 = 1.0;
-/// The "+" button (`resizeAddButton`).
-const ADD_BUTTON: f32 = TAB_HEIGHT - 1.0;
+
+/// A tab's height at `scale`.
+pub fn tab_height(scale: f32) -> f32 {
+    (TAB_HEIGHT * scale).floor()
+}
+
+/// The `LayoutContext` sizes at the notebook's scale, in whole pixels.
+struct Sizes {
+    tab_height: f32,
+    /// The margin at the edges (`spacing`) and the divider line's
+    /// thickness. At least a pixel, so the line never disappears.
+    spacing: f32,
+    /// The gap between tabs (`tabSpacer`).
+    tab_spacer: f32,
+    /// The "+" button's sides (`resizeAddButton`).
+    add_button: f32,
+    /// The height of the notebook's own buttons (`buttonHeight`).
+    button_height: f32,
+    /// What the tabs take up at least (`minimumTabAreaSpace`).
+    min_area: f32,
+}
+
+impl Sizes {
+    fn new(scale: f32) -> Self {
+        let tab_height = tab_height(scale);
+        Self {
+            tab_height,
+            spacing: (2.0 * scale).floor().max(1.0),
+            tab_spacer: scale.floor().max(1.0),
+            add_button: ((TAB_HEIGHT - 1.0) * scale).floor(),
+            button_height: tab_height - 1.0,
+            min_area: (tab_height * 0.5).floor(),
+        }
+    }
+}
 
 /// `/appearance/tabDirection`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -44,6 +73,9 @@ pub struct LayoutInput<'a> {
     /// The notebook's size.
     pub width: f32,
     pub height: f32,
+    /// `scale()`: how much bigger the tabs are. The widths and heights
+    /// here are the ones on screen, already scaled.
+    pub scale: f32,
     /// `minimumTabWidth` of each shown tab, in order.
     pub tab_widths: &'a [f32],
     /// The width of each of the notebook's own buttons, in order.
@@ -78,13 +110,14 @@ pub fn layout(input: &LayoutInput) -> NotebookLayout {
 
 /// `performHorizontalLayout`.
 fn horizontal(input: &LayoutInput) -> NotebookLayout {
+    let sizes = Sizes::new(input.scale);
     let bottom_tabs = input.location == TabLocation::Bottom;
     let reverse = if bottom_tabs { -1.0 } else { 1.0 };
     let buttons_width: f32 = input.buttons.iter().sum();
-    let left = SPACING;
-    let right = input.width - SPACING - buttons_width;
+    let left = sizes.spacing;
+    let right = input.width - sizes.spacing - buttons_width;
     let first_y = if bottom_tabs {
-        input.height - TAB_HEIGHT - TAB_SPACER
+        input.height - sizes.tab_height - sizes.tab_spacer
     } else {
         0.0
     };
@@ -98,13 +131,13 @@ fn horizontal(input: &LayoutInput) -> NotebookLayout {
     let mut bx = right;
     for w in input.buttons {
         out.buttons
-            .push(Rect::new(bx, first_y, *w, TAB_HEIGHT - 1.0));
+            .push(Rect::new(bx, first_y, *w, sizes.button_height));
         bx += w;
     }
     let consumed_button_heights = if input.buttons.is_empty() {
         0.0
     } else {
-        TAB_HEIGHT
+        sizes.tab_height
     };
 
     let mut x = left;
@@ -115,36 +148,38 @@ fn horizontal(input: &LayoutInput) -> NotebookLayout {
         for (i, w) in input.tab_widths.iter().copied().enumerate() {
             let is_last = i + 1 == count;
             // `addButtonWidth` is the full tab height here.
-            let fits = (if is_last { TAB_HEIGHT } else { 0.0 }) + x + w <= right;
+            let fits = (if is_last { sizes.tab_height } else { 0.0 }) + x + w <= right;
             if i != 0 && !fits {
-                grow_line(&mut out.tabs[row_start..i], left, right, input.grow_lines);
-                y += TAB_HEIGHT * reverse;
+                if input.grow_lines {
+                    grow_line(&mut out.tabs[row_start..i], left, right, sizes.tab_spacer);
+                }
+                y += sizes.tab_height * reverse;
                 x = left;
                 row_start = i;
             }
-            out.tabs.push(Rect::new(x, y, w, TAB_HEIGHT));
-            x += w + TAB_SPACER;
+            out.tabs.push(Rect::new(x, y, w, sizes.tab_height));
+            x += w + sizes.tab_spacer;
         }
-        out.add_button = Some(Rect::new(x, y, ADD_BUTTON, ADD_BUTTON));
+        out.add_button = Some(Rect::new(x, y, sizes.add_button, sizes.add_button));
         if !bottom_tabs {
-            y += TAB_HEIGHT;
+            y += sizes.tab_height;
         }
     }
 
-    let min_area = TAB_HEIGHT * 0.5;
     if bottom_tabs {
         // `y` is the top of the last row.
         let consumed = (input.height - y)
             .max(consumed_button_heights)
-            .max(min_area);
-        let tabs_start = input.height - consumed - SPACING;
+            .max(sizes.min_area);
+        let tabs_start = input.height - consumed - sizes.spacing;
         out.lines
-            .push(Rect::new(0.0, tabs_start, input.width, SPACING));
+            .push(Rect::new(0.0, tabs_start, input.width, sizes.spacing));
         out.page = Rect::new(0.0, 0.0, input.width, tabs_start.max(0.0));
     } else {
-        let y = y.max(consumed_button_heights).max(min_area);
-        out.lines.push(Rect::new(0.0, y, input.width, SPACING));
-        let top = y + SPACING;
+        let y = y.max(consumed_button_heights).max(sizes.min_area);
+        out.lines
+            .push(Rect::new(0.0, y, input.width, sizes.spacing));
+        let top = y + sizes.spacing;
         out.page = Rect::new(0.0, top, input.width, (input.height - top).max(0.0));
     }
     out
@@ -152,11 +187,11 @@ fn horizontal(input: &LayoutInput) -> NotebookLayout {
 
 /// `layoutWrappedLine`: with `growWrappedNotebookLines`, the tabs of a
 /// full row share its free space.
-fn grow_line(line: &mut [Rect], left: f32, right: f32, grow: bool) {
-    if line.is_empty() || !grow {
+fn grow_line(line: &mut [Rect], left: f32, right: f32, tab_spacer: f32) {
+    if line.is_empty() {
         return;
     }
-    let used: f32 = line.iter().map(|r| r.w + TAB_SPACER).sum();
+    let used: f32 = line.iter().map(|r| r.w + tab_spacer).sum();
     let per_item = ((right - left - used) / line.len() as f32).floor();
     let mut x = left;
     let last = line.len() - 1;
@@ -168,15 +203,16 @@ fn grow_line(line: &mut [Rect], left: f32, right: f32, grow: bool) {
         } else {
             rect.w + per_item
         };
-        x += rect.w + TAB_SPACER;
+        x += rect.w + tab_spacer;
     }
 }
 
 /// `performVerticalLayout`.
 fn vertical(input: &LayoutInput) -> NotebookLayout {
+    let sizes = Sizes::new(input.scale);
     let right_tabs = input.location == TabLocation::Right;
-    let left = SPACING;
-    let right = input.width - SPACING;
+    let left = sizes.spacing;
+    let right = input.width - sizes.spacing;
     let mut out = NotebookLayout {
         tabs: Vec::new(),
         add_button: None,
@@ -192,7 +228,7 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
         x = right;
         for w in input.buttons.iter().rev() {
             x -= w;
-            out.buttons.push(Rect::new(x, 0.0, *w, TAB_HEIGHT - 1.0));
+            out.buttons.push(Rect::new(x, 0.0, *w, sizes.button_height));
         }
         out.buttons.reverse();
         consumed_button_widths = right - x;
@@ -200,7 +236,7 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
     } else {
         x = left;
         for w in input.buttons {
-            out.buttons.push(Rect::new(x, 0.0, *w, TAB_HEIGHT - 1.0));
+            out.buttons.push(Rect::new(x, 0.0, *w, sizes.button_height));
             x += w;
         }
         consumed_button_widths = x;
@@ -210,9 +246,10 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
     let top = if input.buttons.is_empty() {
         0.0
     } else {
-        TAB_HEIGHT + SPACING
-    } + TAB_SPACER;
-    let per_column = ((input.height - top) / (TAB_HEIGHT + TAB_SPACER)).floor() as usize;
+        sizes.tab_height + sizes.spacing
+    } + sizes.tab_spacer;
+    let per_column =
+        ((input.height - top) / (sizes.tab_height + sizes.tab_spacer)).floor() as usize;
 
     if input.show_tabs && per_column > 0 {
         out.tabs = vec![Rect::new(0.0, 0.0, 0.0, 0.0); input.tab_widths.len()];
@@ -227,7 +264,7 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
                 .copied()
                 .fold(0.0, f32::max);
             if last_column {
-                largest = largest.max(ADD_BUTTON);
+                largest = largest.max(sizes.add_button);
                 largest = if right_tabs {
                     largest.max(consumed_button_widths - (right - x))
                 } else {
@@ -237,34 +274,33 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
             if right_tabs {
                 x -= largest;
                 if col != 0 {
-                    x -= SPACING;
+                    x -= sizes.spacing;
                 }
             }
             let mut y = top;
             for rect in &mut out.tabs[start.min(end)..end] {
-                *rect = Rect::new(x, y, largest, TAB_HEIGHT);
-                y += TAB_HEIGHT + TAB_SPACER;
+                *rect = Rect::new(x, y, largest, sizes.tab_height);
+                y += sizes.tab_height + sizes.tab_spacer;
             }
             if last_column {
-                out.add_button = Some(Rect::new(x, y, ADD_BUTTON, ADD_BUTTON));
+                out.add_button = Some(Rect::new(x, y, sizes.add_button, sizes.add_button));
             }
             if !right_tabs {
-                x += largest + SPACING;
+                x += largest + sizes.spacing;
             }
         }
     }
 
-    let min_area = TAB_HEIGHT * 0.5;
     let line_offset;
     if right_tabs {
-        x -= SPACING;
-        let consumed = (right - x).max(consumed_button_widths).max(min_area);
+        x -= sizes.spacing;
+        let consumed = (right - x).max(consumed_button_widths).max(sizes.min_area);
         let tabs_start = right - consumed;
         line_offset = tabs_start;
         out.page = Rect::new(0.0, 0.0, tabs_start.max(0.0), input.height);
     } else {
-        let x = x.max(consumed_button_widths).max(min_area);
-        line_offset = x - SPACING;
+        let x = x.max(consumed_button_widths).max(sizes.min_area);
+        line_offset = x - sizes.spacing;
         out.page = Rect::new(x, 0.0, (input.width - x).max(0.0), input.height);
     }
     // Notebook::paintEvent: under the buttons, then down the side.
@@ -272,17 +308,17 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
         if right_tabs {
             out.lines.push(Rect::new(
                 line_offset,
-                TAB_HEIGHT,
+                sizes.tab_height,
                 input.width - line_offset,
-                SPACING,
+                sizes.spacing,
             ));
         } else {
             out.lines
-                .push(Rect::new(0.0, TAB_HEIGHT, line_offset, SPACING));
+                .push(Rect::new(0.0, sizes.tab_height, line_offset, sizes.spacing));
         }
     }
     out.lines
-        .push(Rect::new(line_offset, 0.0, SPACING, input.height));
+        .push(Rect::new(line_offset, 0.0, sizes.spacing, input.height));
     out
 }
 
@@ -295,6 +331,7 @@ mod tests {
             location,
             width: 300.0,
             height: 200.0,
+            scale: 1.0,
             tab_widths: widths,
             buttons: &[],
             show_tabs: true,
@@ -361,6 +398,41 @@ mod tests {
         assert_eq!(l.buttons[1], Rect::new(270.0, 0.0, 28.0, 27.0));
         assert_eq!(l.tabs[0], Rect::new(238.0, 31.0, 60.0, 28.0));
         assert_eq!(l.page, Rect::new(0.0, 0.0, 236.0, 200.0));
+    }
+
+    #[test]
+    fn everything_grows_with_the_scale() {
+        let widths = [150.0, 150.0];
+        let mut i = input(TabLocation::Top, &widths);
+        i.scale = 1.5;
+        let l = layout(&i);
+        // 28, 27 and 2 px at scale 1; the gap between tabs rounds down.
+        assert_eq!(l.tabs[0], Rect::new(3.0, 0.0, 150.0, 42.0));
+        // 154 + 150 + "+" does not fit in 297.
+        assert_eq!(l.tabs[1], Rect::new(3.0, 42.0, 150.0, 42.0));
+        assert_eq!(l.add_button, Some(Rect::new(154.0, 42.0, 40.0, 40.0)));
+        assert_eq!(l.lines, vec![Rect::new(0.0, 84.0, 300.0, 3.0)]);
+        assert_eq!(l.page, Rect::new(0.0, 87.0, 300.0, 113.0));
+
+        let mut i = input(TabLocation::Left, &widths[..1]);
+        i.scale = 2.0;
+        i.buttons = &[56.0];
+        let l = layout(&i);
+        assert_eq!(l.buttons[0], Rect::new(4.0, 0.0, 56.0, 55.0));
+        assert_eq!(l.tabs[0], Rect::new(4.0, 62.0, 150.0, 56.0));
+        assert_eq!(l.add_button, Some(Rect::new(4.0, 120.0, 54.0, 54.0)));
+        assert_eq!(l.page.x, 158.0);
+    }
+
+    #[test]
+    fn a_small_scale_keeps_the_line_and_the_gaps() {
+        let widths = [20.0, 20.0];
+        let mut i = input(TabLocation::Top, &widths);
+        i.scale = 0.2;
+        let l = layout(&i);
+        assert_eq!(l.tabs[0], Rect::new(1.0, 0.0, 20.0, 5.0));
+        assert_eq!(l.tabs[1].x, 22.0);
+        assert_eq!(l.lines[0].h, 1.0);
     }
 
     #[test]

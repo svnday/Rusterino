@@ -1,6 +1,6 @@
 //! Zoom (`uiScale`, Ctrl + / Ctrl - / Ctrl 0 and the "zoom" hotkey):
-//! scales the chat's text and images. Like egui, keyboard zoom lasts for
-//! this run, and a changed "UI scale" setting replaces it.
+//! scales the chat's text and images, and the tabs. Like egui, keyboard
+//! zoom lasts for this run, and a changed "UI scale" setting replaces it.
 
 use gpui::{Context, KeyDownEvent};
 

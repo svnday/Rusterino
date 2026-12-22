@@ -523,6 +523,8 @@ impl ChatterinoApp {
             location,
             width: area.width(),
             height: area.height(),
+            // egui zooms the whole window itself.
+            scale: 1.0,
             tab_widths: &widths,
             buttons: &buttons,
             show_tabs: !self.notebook.tabs_hidden,
