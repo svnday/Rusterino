@@ -16,6 +16,7 @@ chatterino-core = { path = "crates/chatterino-core" }
 chatterino-gpui = { path = "crates/chatterino-gpui" }
 chatterino-helix = { path = "crates/chatterino-helix" }
 chatterino-irc = { path = "crates/chatterino-irc" }
+chatterino-kick = { path = "crates/chatterino-kick" }
 chatterino-eventsub = { path = "crates/chatterino-eventsub" }
 chatterino-liveupdates = { path = "crates/chatterino-liveupdates" }
 chatterino-session = { path = "crates/chatterino-session" }

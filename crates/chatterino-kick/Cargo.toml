@@ -1,0 +1,27 @@
+[package]
+name = "chatterino-kick"
+description = "Kick chat reader for Chatterino"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chatterino-providers.workspace = true
+chatterino-twitch.workspace = true
+chrono.workspace = true
+fastrand.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
