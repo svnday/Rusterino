@@ -31,6 +31,7 @@ use super::{ChatterinoApp, SplitDrag};
 pub(super) struct WindowUi {
     notebook: NotebookUi,
     splits_have_keyboard: bool,
+    return_keys: bool,
     open_windows: HashSet<egui::LayerId>,
     /// The divider being dragged.
     dragging: Option<ResizeHandle>,
@@ -280,6 +281,7 @@ impl ChatterinoApp {
     fn swap_window_ui(&mut self, ui: &mut WindowUi) {
         std::mem::swap(&mut self.notebook, &mut ui.notebook);
         std::mem::swap(&mut self.splits_have_keyboard, &mut ui.splits_have_keyboard);
+        std::mem::swap(&mut self.return_keys, &mut ui.return_keys);
         std::mem::swap(&mut self.open_windows, &mut ui.open_windows);
         std::mem::swap(&mut self.dragging, &mut ui.dragging);
         std::mem::swap(&mut self.tab_history, &mut ui.tab_history);

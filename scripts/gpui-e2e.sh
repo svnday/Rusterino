@@ -424,14 +424,11 @@ xdotool windowfocus --sync "$main" 2>/dev/null
 read -r mx my mw mh <<<"$(geometry "$main")"
 sleep 5
 
-# Types and sends a line: it must go to the channel $2. The app refuses a line
-# sent within 1.1 s of the last one.
-typed=0
-expect_typing() {
-  local line got=""
-  typed=$((typed + 1))
-  line="focus line $typed"
-  xdotool type --delay 40 "$line"
+# Types $4 (the whole line, unless some is in the box) and sends the line $3: it
+# must go to the channel $2. The app refuses a line within 1.1 s of the last one.
+expect_sent() {
+  local got="" line=$3
+  xdotool type --delay 40 "${4:-$line}"
   sleep 1.2
   xdotool key Return
   for _ in $(seq 20); do
@@ -443,6 +440,11 @@ expect_typing() {
   echo "FAIL $1: wanted [$2], it went to [${got:-no split}]"
   failures=$((failures + 1))
   shot "$1"
+}
+typed=0
+expect_typing() {
+  typed=$((typed + 1))
+  expect_sent "$1" "$2" "focus line $typed"
 }
 in_left=$((mx + mw / 5))
 in_right=$((mx + mw * 7 / 10))
@@ -461,6 +463,16 @@ xdotool mousemove "$in_right" "$middle" mousedown 1; sleep 0.2
 xdotool mousemove $((in_right + 60)) $((middle + 20)); sleep 0.2
 xdotool mouseup 1; sleep 0.3
 expect_typing "focus: selecting text in the chat" right
+# Text left selected in a message box: selecting in its chat ends that, so
+# Ctrl+C copies the message and typing doesn't replace the draft.
+xdotool type --delay 40 "draft "
+xdotool key ctrl+a
+click "$in_left" "$middle"
+clear_clipboard
+multi_click "$in_right" $((my + mh - 60)) 3
+copy
+expect_clip "focus: Ctrl+C copies the chat, not the box's old selection" ":"
+expect_sent "focus: typing after it keeps the draft" right "draft and more" "and more"
 # The divider lies over the edges of both splits: resizing moves no keys.
 xdotool mousemove $((mx + mw / 2 - 3)) "$middle" mousedown 1; sleep 0.2
 xdotool mousemove $((mx + mw / 2 - 40)) "$middle"; sleep 0.2

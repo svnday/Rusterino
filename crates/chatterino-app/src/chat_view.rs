@@ -452,6 +452,8 @@ pub use chatterino_session::BadgeOptions;
 /// The element a context menu was opened on.
 #[derive(Debug, Clone)]
 struct MenuTarget {
+    /// The split it is in: every split shares one [`ChatView`].
+    split: u64,
     seq: u64,
     link: Option<ElementLink>,
     images: Vec<ImageMenu>,
@@ -735,6 +737,8 @@ struct SelectState {
     pressed: bool,
     /// The message the last left or middle press was on.
     pressed_on: Option<u64>,
+    /// A left press set the selection anew; [`ChatView::take_new_selection`].
+    renewed: bool,
 }
 
 /// Where a pointer is in a view: a message, its layout and the position
@@ -1162,6 +1166,14 @@ impl ChatView {
         self.splits.retain(|id, _| splits.contains(id));
         self.views.retain(|id, _| splits.contains(id));
         self.selections.retain(|id, _| splits.contains(id));
+    }
+
+    /// Whether a left press in `split`'s messages began a new selection
+    /// since the last call (`ChannelView::selectionChanged`).
+    pub fn take_new_selection(&mut self, split: u64) -> bool {
+        self.selections
+            .get_mut(&split)
+            .is_some_and(|s| std::mem::take(&mut s.renewed))
     }
 
     /// Hides the messages a split shows now; new ones still appear
@@ -1983,6 +1995,7 @@ impl ChatView {
                             )
                         });
                         *menu = Some(MenuTarget {
+                            split,
                             seq,
                             selection,
                             link,
@@ -1992,7 +2005,7 @@ impl ChatView {
                         });
                     }
                 }
-                if menu.is_some() {
+                if menu.as_ref().is_some_and(|m| m.split == split) {
                     response.context_menu(|ui| {
                         if let Some(target) = menu.as_ref()
                             && let Some(msg) = &index.message_by_key(channel, target.seq)
@@ -2604,6 +2617,7 @@ fn handle_selection(
         if pressed {
             if over_view(p) {
                 ctx.data_mut(|d| d.insert_temp(selection_owner_id(), split));
+                state.renewed = true;
                 press(state, p, time, double_delay, rect, order, cache);
             }
         } else {

@@ -400,6 +400,9 @@ pub struct ChatterinoApp {
     /// The last click was on the splits rather than in a popup window, so
     /// split hotkeys go to the focused split.
     splits_have_keyboard: bool,
+    /// A click took the keys from the focused split's box, which gets them
+    /// back; see `focus_pressed_split`.
+    return_keys: bool,
     /// The popup windows (egui `Order::Middle` layers) open last frame.
     open_windows: HashSet<egui::LayerId>,
     /// Every hotkey, for the shortcut text in menus.
@@ -534,6 +537,7 @@ impl ChatterinoApp {
             search_hotkeys: Default::default(),
             hotkeys: Default::default(),
             splits_have_keyboard: true,
+            return_keys: false,
             open_windows: HashSet::new(),
             tutorial: None,
             notebook: notebook::NotebookUi::default(),
@@ -2073,22 +2077,21 @@ impl ChatterinoApp {
             ChatAction::Mention(user) => {
                 // formatUserMention with mentionUsersWithComma (on by
                 // default): a comma when the mention is the first word.
-                let input = &mut self.inputs.entry(split).or_default().text;
-                let first_word = input.trim().is_empty();
-                if !input.is_empty() && !input.ends_with(' ') {
-                    input.push(' ');
-                }
-                // YouTube's names can start with one.
-                input.push('@');
-                input.push_str(user.trim_start_matches('@'));
-                if first_word {
-                    input.push(',');
-                }
-                input.push(' ');
+                let input = self.inputs.entry(split).or_default();
+                let first_word = input.text.trim().is_empty();
+                let space = !input.text.is_empty() && !input.text.ends_with(' ');
+                let mention = format!(
+                    "{}@{}{} ",
+                    if space { " " } else { "" },
+                    // YouTube's names can start with one.
+                    user.trim_start_matches('@'),
+                    if first_word { "," } else { "" },
+                );
+                input.append(&self.ctx, &mention);
             }
             ChatAction::Whisper(user) => {
-                let input = &mut self.inputs.entry(split).or_default().text;
-                input.push_str(&format!("/w {user} "));
+                let input = self.inputs.entry(split).or_default();
+                input.append(&self.ctx, &format!("/w {user} "));
             }
             // Split::openSplitRequested: SplitContainer::appendNewSplit.
             ChatAction::OpenChannel {
@@ -2503,34 +2506,47 @@ impl ChatterinoApp {
             (at, i.pointer.any_pressed(), i.pointer.any_click())
         });
         // Menus and popups over the splits keep their clicks.
-        let Some(pos) = pos.filter(|p| {
-            (pressed || clicked) && area.contains(*p) && ctx.layer_id_at(*p) == Some(ui.layer_id())
-        }) else {
-            return;
+        let pos = pos.filter(|p| area.contains(*p) && ctx.layer_id_at(*p) == Some(ui.layer_id()));
+        let hit = |r: Rect, p: egui::Pos2| {
+            egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h)).contains(p)
         };
-        let hit =
-            |r: Rect| egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h)).contains(pos);
-        // The dividers' edges lie over the splits.
+        // The dividers' edges lie over the splits: resizing moves no keys.
         if pressed
-            && !placement.handles.iter().any(|h| hit(h.rect))
-            && let Some((id, _)) = placement.splits.iter().find(|(_, r)| hit(*r))
+            && let Some(pos) = pos
+            && !placement.handles.iter().any(|h| hit(h.rect, pos))
+            && let Some((id, _)) = placement.splits.iter().find(|(_, r)| hit(*r, pos))
         {
             self.focused = Some(*id);
-        }
-        let take = match ctx.memory(|m| m.focused()) {
-            // When a click ends, egui takes the keys from a box that isn't
-            // under the mouse: they go back, unless the click opened
-            // something that has them now.
-            None => true,
-            Some(widget) => {
-                pressed
-                    && !ctx
-                        .read_response(widget)
-                        .is_some_and(|r| r.contains_pointer())
+            self.splits_have_keyboard = true;
+            let clicked_box = ctx
+                .memory(|m| m.focused())
+                .and_then(|widget| ctx.read_response(widget))
+                .is_some_and(|r| r.contains_pointer());
+            // A press and release in one frame: see below.
+            if !clicked
+                && !clicked_box
+                && let Some(input) = self.inputs.get(id)
+            {
+                input.focus(ctx);
             }
-        };
-        if take && let Some(input) = self.focused.and_then(|id| self.inputs.get(&id)) {
-            input.focus(ctx);
+        }
+        // When a click ends, egui takes the keys from a box that isn't under
+        // the mouse. They go back, but a menu the click opened, or a dialog,
+        // has them first.
+        self.return_keys |= clicked && pos.is_some();
+        if !self.return_keys || !self.splits_have_keyboard || ctx.any_popup_open() {
+            return;
+        }
+        // `focused` can be a split of another window.
+        let focused = self
+            .focused
+            .filter(|f| placement.splits.iter().any(|(id, _)| id == f));
+        if let Some(input) = focused.and_then(|id| self.inputs.get(&id)) {
+            let owner = ctx.memory(|m| m.focused());
+            if owner.is_none() {
+                input.focus(ctx);
+            }
+            self.return_keys = owner.is_some() && owner != input.text_id();
         }
     }
 
@@ -3067,6 +3083,13 @@ impl ChatterinoApp {
             self.chat_view.multi = None;
             self.chat_view.chat_live = false;
             self.chat_view.moderation_mode = false;
+            // `Split`: what is selected in the message box isn't any more,
+            // so Ctrl+C copies from the chat and typing keeps the draft.
+            if self.chat_view.take_new_selection(id)
+                && let Some(input) = self.inputs.get(&id)
+            {
+                input.clear_selection(ui.ctx());
+            }
             if let Some(chat) = chat_actions.into_iter().next() {
                 action = Some(SplitAction::Chat(id, chat));
             }

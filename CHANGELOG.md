@@ -15,6 +15,11 @@ in the next stable release.
   of the message box now moves the typing there, as in Chatterino. Before, only
   the header and the text line itself did (GPUI), and a click on the messages
   left no split to type in (egui).
+- **Ctrl+C copies what you selected last** (both renderers): with text still
+  selected in the message box, selecting messages and pressing Ctrl+C copied
+  the box's text. Typing after it no longer replaces what you had written.
+- **Right-clicking a message with several splits open** (egui): the menu closed
+  right away.
 - **Center tab names** (both renderers): Settings > General > Interface has a
   new switch that puts each name in the exact middle of its tab. Without it,
   names sit a little to the left to leave room for the close button.
