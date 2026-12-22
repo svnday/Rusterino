@@ -13,7 +13,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::multi_channel::{self, IndicatorMode};
-use crate::platform::{Platform, normalize_key, short_name, split_key};
+use crate::platform::{self, Platform, normalize_key, short_name, split_key};
 
 /// Identifies a split while the app runs. Not saved.
 pub type SplitId = u64;
@@ -42,10 +42,11 @@ impl Split {
     /// A split showing the chat with this key ([`crate::platform`]): a
     /// Twitch login, or another site's chat. Empty for none yet.
     pub fn chat(id: SplitId, channel: &str) -> Self {
+        let (kind, channel) = kind_and_key(channel);
         Self {
             id,
-            kind: chat_kind(channel),
-            channel: channel.to_owned(),
+            kind,
+            channel,
             multi: None,
             moderation_mode: false,
             filters: Vec::new(),
@@ -67,8 +68,7 @@ impl Split {
 
     /// Shows another chat in this split, by its key.
     pub fn set_chat(&mut self, channel: &str) {
-        self.kind = chat_kind(channel);
-        self.channel = channel.to_owned();
+        (self.kind, self.channel) = kind_and_key(channel);
         self.multi = None;
     }
 
@@ -108,11 +108,16 @@ impl Split {
 }
 
 /// `Split::kind` for a chat's key.
-fn chat_kind(channel: &str) -> String {
+/// `Split::kind` and `Split::channel` for a chat's key as typed. A Twitch
+/// login keeps its case, as in Chatterino.
+fn kind_and_key(channel: &str) -> (String, String) {
     if channel.is_empty() {
-        String::new()
-    } else {
-        Platform::of(channel).id().to_owned()
+        return (String::new(), String::new());
+    }
+    let key = platform::normalize_key(channel);
+    match Platform::of(&key) {
+        Platform::Twitch => (Platform::Twitch.id().to_owned(), channel.to_owned()),
+        other => (other.id().to_owned(), key),
     }
 }
 
@@ -1299,6 +1304,11 @@ mod tests {
         let splits = tree.splits();
         assert!(splits[2].shows_chat("kick:XQC") && !splits[2].shows_chat("xqc"));
         assert!(splits[3].shows_chat("#xqc") && !splits[3].shows_chat("kick:xqc"));
+
+        // As typed, for example on the command line.
+        let typed = Split::chat(1, "YouTube:channel/UCabcDEF");
+        assert_eq!(typed.kind, "youtube");
+        assert_eq!(typed.channel, "youtube:channel/UCabcDEF");
 
         let mut split = Split::chat(1, "xqc");
         split.set_chat("kick:xqc");

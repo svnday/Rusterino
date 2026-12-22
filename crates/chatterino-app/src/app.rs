@@ -1151,13 +1151,13 @@ impl ChatterinoApp {
                 self.select_tab_uid(tab, split);
             }
             Some(quick_switcher::Choice::NewTab(name)) => {
-                let name = name.trim().trim_start_matches('#').to_lowercase();
+                let name = Channel::normalize_name(&name);
                 if !name.is_empty() && !name.contains(char::is_whitespace) {
                     self.new_tab_with_channel(&name);
                 }
             }
             Some(quick_switcher::Choice::NewPopup(name)) => {
-                let name = name.trim().trim_start_matches('#').to_lowercase();
+                let name = Channel::normalize_name(&name);
                 if !name.is_empty() && !name.contains(char::is_whitespace) {
                     self.open_in_popup(&name);
                 }
@@ -2910,10 +2910,8 @@ impl ChatterinoApp {
                 .get(&keys::SHOW_TEXT_INPUT_PLACEHOLDER)
         {
             String::new()
-        } else if split.kind == "multi" {
-            format!("Send message in {name}...")
         } else {
-            self.session.input_placeholder(&name)
+            self.session.input_placeholder(&name, split.kind == "multi")
         };
         let mut input_ui = ui.new_child(
             egui::UiBuilder::new()

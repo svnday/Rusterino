@@ -100,19 +100,29 @@ impl Platform {
     }
 }
 
-/// A chat's site, and its name there.
+/// A chat's site, and its name there. People may write the site in
+/// capitals.
 pub fn split_key(key: &str) -> (Platform, &str) {
-    match key.split_once(':') {
-        Some(("youtube", id)) => (Platform::YouTube, id),
-        Some(("kick", id)) => (Platform::Kick, id),
-        _ => (Platform::Twitch, key),
+    if let Some((site, id)) = key.split_once(':') {
+        for platform in [Platform::YouTube, Platform::Kick] {
+            if site.eq_ignore_ascii_case(platform.id()) {
+                return (platform, id);
+            }
+        }
     }
+    (Platform::Twitch, key)
+}
+
+/// Whether this key names a channel on Twitch, open or not: no special
+/// channel (`/mentions`), and no other site's chat.
+pub fn is_twitch_name(key: &str) -> bool {
+    !key.is_empty() && !key.starts_with('/') && Platform::of(key) == Platform::Twitch
 }
 
 /// A key as chats are looked up by: trimmed, and in lower case where the
 /// site ignores case.
 pub fn normalize_key(key: &str) -> String {
-    let (platform, id) = split_key(key.trim());
+    let (platform, id) = split_key(key.trim().trim_start_matches('#'));
     platform.key(id)
 }
 
@@ -158,6 +168,9 @@ mod tests {
             normalize_key("youtube:channel/UCabcDEF"),
             "youtube:channel/UCabcDEF"
         );
+        for typed in ["YouTube:channel/UCabcDEF", " #youtube:channel/UCabcDEF"] {
+            assert_eq!(normalize_key(typed), "youtube:channel/UCabcDEF");
+        }
         assert_eq!(normalize_key("youtube:@Early"), "youtube:@early");
         assert_eq!(normalize_key(" #XQC"), "xqc");
     }
@@ -178,6 +191,14 @@ mod tests {
             assert_eq!(Platform::from_name(p.name()), Some(p));
         }
         assert_eq!(Platform::from_id("mentions"), None);
+    }
+
+    #[test]
+    fn names_on_twitch() {
+        assert!(is_twitch_name("forsen"));
+        for key in ["", "/mentions", "kick:xqc", "YouTube:@early"] {
+            assert!(!is_twitch_name(key), "{key}");
+        }
     }
 
     #[test]

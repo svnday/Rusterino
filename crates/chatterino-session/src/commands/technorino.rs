@@ -6,6 +6,7 @@
 //! and `builtin/Misc.cpp` (`openLogs`), with chatterino7's error texts.
 
 use chatterino_core::commands::{strip_channel_name, strip_user_name};
+use chatterino_core::platform::is_twitch_name;
 use chatterino_helix::ChannelUser;
 use chatterino_providers::ivr::{self, IvrUser};
 use chatterino_settings::keys;
@@ -176,14 +177,7 @@ pub fn open_logs(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
         Some(channel) => strip_channel_name(channel).to_owned(),
         // Special splits (/mentions, /whispers) have no channel to look in,
         // and the log sites only know Twitch.
-        None if app
-            .session()
-            .state
-            .channel(&ctx.channel)
-            .is_none_or(|c| !c.is_twitch()) =>
-        {
-            String::new()
-        }
+        None if !is_twitch_name(&ctx.channel) => String::new(),
         None => ctx.channel.clone(),
     };
     if user.is_empty() || channel.is_empty() {

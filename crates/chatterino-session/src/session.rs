@@ -311,14 +311,16 @@ impl Session {
     }
 
     /// `Split::updateInputPlaceholder`: what the empty input box of the
-    /// chat `key` says, with Technorino's channel name.
-    pub fn input_placeholder(&self, key: &str) -> String {
+    /// chat `key` says, with Technorino's channel name. `merged`: it is
+    /// the context of a merged split.
+    pub fn input_placeholder(&self, key: &str, merged: bool) -> String {
         let (platform, name) = split_key(key);
         if platform != Platform::Twitch {
             // As `send_reply` says.
             return format!("{} chat is read-only", platform.name());
         }
         match &self.account {
+            _ if merged => format!("Send message in {name}..."),
             Some(account) => format!("Send message as {} in {name}...", account.login),
             None => "Log in to send messages...".to_owned(),
         }

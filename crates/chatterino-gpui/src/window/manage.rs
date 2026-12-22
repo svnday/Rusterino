@@ -4,6 +4,7 @@
 //! one-line prompt in place of the dialogs.
 
 use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
+use chatterino_core::platform::{Platform, split_key};
 use chatterino_session::room_modes::RoomMode;
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
@@ -54,9 +55,17 @@ pub(super) struct Prompt {
 }
 
 /// `channel` as Twitch names it: no `#`, lowercase. A pasted channel
-/// link works too. Empty for what can't be a channel name.
+/// link works too, and so does another site's chat by its key. Empty for
+/// what can't be a channel name.
 pub(super) fn normalize_channel(text: &str) -> String {
     let text = text.trim();
+    let (platform, name) = split_key(text.trim_start_matches('#'));
+    if platform != Platform::Twitch {
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return String::new();
+        }
+        return platform.key(name);
+    }
     let text = text.rsplit_once("twitch.tv/").map_or(text, |(_, rest)| {
         // `twitch.tv/popout/<name>/chat` is a channel's chat too.
         let rest = rest.strip_prefix("popout/").unwrap_or(rest);
@@ -429,6 +438,12 @@ mod tests {
         assert_eq!(normalize_channel("twitch.tv/some_name/videos"), "some_name");
         assert_eq!(normalize_channel("twitch.tv/popout/forsen/chat"), "forsen");
         assert_eq!(normalize_channel("two words"), "");
+        assert_eq!(normalize_channel("Kick:XQC"), "kick:xqc");
+        assert_eq!(
+            normalize_channel("youtube:watch/aB-c"),
+            "youtube:watch/aB-c"
+        );
+        assert_eq!(normalize_channel("kick:"), "");
         assert_eq!(normalize_channel("   "), "");
     }
 

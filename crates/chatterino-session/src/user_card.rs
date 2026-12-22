@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use chatterino_core::format_time::long_friendly_duration;
 use chatterino_core::highlights::BlacklistUser;
 use chatterino_core::layout::SplitId;
-use chatterino_core::platform::Platform;
+use chatterino_core::platform::{self, Platform, is_twitch_name};
 use chatterino_core::{Channel, ChatState, Message, MessageKind};
 use chatterino_helix::{Helix, User};
 use chatterino_providers::ivr::{self, Subage};
@@ -145,14 +145,20 @@ pub struct CardInfo {
 }
 
 impl CardInfo {
-    /// `UserInfoPopup::setData`: `name` may be `id:<user id>`.
     /// Whether the card is for a Twitch channel's chat: not a special
-    /// channel, and not another site's. What links to Twitch or the log
-    /// sites is only offered there.
+    /// channel, and not another site's. What links to the channel on
+    /// Twitch or the log sites is only offered there.
     pub fn on_twitch(&self) -> bool {
-        !self.channel.starts_with('/') && Platform::of(&self.channel) == Platform::Twitch
+        is_twitch_name(&self.channel)
     }
 
+    /// Whether the user is on Twitch. Those in special channels such as
+    /// `/mentions` are.
+    pub fn is_twitch_user(&self) -> bool {
+        Platform::of(&self.channel) == Platform::Twitch
+    }
+
+    /// `UserInfoPopup::setData`: `name` may be `id:<user id>`.
     pub fn new(id: u64, name: &str, channel: &str, split: SplitId, show_pronouns: bool) -> Self {
         let (user_name, user_id) = match name.strip_prefix("id:") {
             Some(user_id) => (String::new(), user_id.to_owned()),
@@ -164,7 +170,7 @@ impl CardInfo {
             user_name,
             user_id,
             channel: channel.to_owned(),
-            title: format!("{name}'s Usercard - #{channel}"),
+            title: format!("{name}'s Usercard - {}", platform::tag(channel)),
             name: name.to_owned(),
             localized_name: None,
             id_label: (String::new(), String::new()),
@@ -557,11 +563,14 @@ impl CardLoader {
 
     /// `updateUserData`: the user, then everything that needs their ID.
     pub fn fetch(&self, card: &CardInfo, options: &FetchOptions<'_>) {
+        let id = card.id;
         // Twitch would answer with whoever has that name there.
-        if Platform::of(&card.channel) != Platform::Twitch {
+        if !card.is_twitch_user() {
+            let _ = self.tx.send((id, Loaded::User(None)));
+            let _ = self.tx.send((id, Loaded::Pronouns(None)));
+            self.repaint.request_repaint();
             return;
         }
-        let id = card.id;
         let (user_name, user_id, channel) = (
             card.user_name.clone(),
             card.user_id.clone(),
