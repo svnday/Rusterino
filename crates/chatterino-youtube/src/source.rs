@@ -187,19 +187,22 @@ pub(crate) fn is_video_id(id: &str) -> bool {
 }
 
 /// Whether a bare word is a video ID rather than a handle typed without
-/// its `@`: of the right length, and mixed up like nobody's name is.
+/// its `@`: of the right length, and jumping between capitals, small
+/// letters and digits like nobody's name does (`DarkKnight7` does so four
+/// times). An ID that looks tamer has to be given as a link.
 fn looks_like_video_id(word: &str) -> bool {
-    let bytes = word.as_bytes();
-    let has = |test: fn(&u8) -> bool| bytes.iter().any(test);
-    // `EarlyBirdTV` starts a new word twice.
-    let word_starts = bytes
+    let class = |c: u8| match c {
+        b'a'..=b'z' => 0,
+        b'A'..=b'Z' => 1,
+        b'0'..=b'9' => 2,
+        _ => 3,
+    };
+    let jumps = word
+        .as_bytes()
         .windows(2)
-        .filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+        .filter(|w| class(w[0]) != class(w[1]))
         .count();
-    is_video_id(word)
-        && has(u8::is_ascii_uppercase)
-        && has(u8::is_ascii_lowercase)
-        && (has(u8::is_ascii_digit) || word_starts > 2)
+    is_video_id(word) && jumps >= 6
 }
 
 pub(crate) fn percent_decode(text: &str) -> String {
@@ -339,7 +342,9 @@ mod tests {
     fn a_name_as_long_as_a_video_id_is_a_name() {
         assert_eq!(parse("ninjagaming").as_deref(), Some("@ninjagaming"));
         assert_eq!(parse("Ninja_Games").as_deref(), Some("@ninja_games"));
-        assert_eq!(parse("EarlyBirdTV").as_deref(), Some("@earlybirdtv"));
+        for name in ["EarlyBirdTV", "DarkKnight7", "TechTips101", "MrBeast2024"] {
+            assert_eq!(parse(name), Some(format!("@{}", name.to_lowercase())));
+        }
     }
 
     #[test]

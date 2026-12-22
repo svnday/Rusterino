@@ -180,9 +180,9 @@ impl<'a> BelowVideo<'a> {
                 .pointer("/viewCount/videoViewCountRenderer")
                 .map(|views| bool_at(views, "/isLive") == Some(true));
             // "Scheduled for Dec 24, 2026"; every request asks for English.
-            below.scheduled = video
-                .get("dateText")
-                .is_some_and(|date| text(date).starts_with("Scheduled"));
+            below.scheduled = video.get("dateText").map(text).is_some_and(|date| {
+                date.starts_with("Scheduled ") || date.starts_with("Premieres ")
+            });
         }
         if let Some(owner) = part("videoSecondaryInfoRenderer")
             .and_then(|about| about.pointer("/owner/videoOwnerRenderer"))
@@ -423,11 +423,10 @@ mod tests {
                 title: "lofi radio".into(),
             }
         );
-        let stream = page_with(
-            "Scheduled for Dec 24, 2026",
-            json!({"liveChatRenderer": {}}),
-        );
-        assert_eq!(stream.status, Status::Upcoming);
+        for date in ["Scheduled for Dec 24, 2026", "Premieres Dec 24, 2026"] {
+            let stream = page_with(date, json!({"liveChatRenderer": {}}));
+            assert_eq!(stream.status, Status::Upcoming, "{date}");
+        }
     }
 
     #[test]

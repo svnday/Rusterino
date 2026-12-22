@@ -15,6 +15,9 @@ use crate::types::Action;
 
 /// Tries in a row before a request counts as failed.
 const TRIES: u32 = 3;
+/// Answers in a row after which a chat counts as working again. Fewer
+/// may only mean that YouTube refuses every question after the first.
+const STABLE: u32 = 10;
 
 /// How long to wait for what.
 #[derive(Debug, Clone, Copy)]
@@ -32,8 +35,10 @@ struct Pace {
     quiet: Duration,
     /// Between tries when YouTube can't be reached or read.
     backoff: [Duration; 5],
-    /// At least this long when YouTube says "too many requests".
+    /// At least this long when YouTube says "too many requests"…
     slow_down: Duration,
+    /// …and at most this long, whatever it asks for.
+    slowest: Duration,
 }
 
 const PACE: Pace = Pace {
@@ -50,6 +55,7 @@ const PACE: Pace = Pace {
         Duration::from_secs(60),
     ],
     slow_down: Duration::from_secs(30),
+    slowest: Duration::from_secs(300),
 };
 
 /// What happens in a followed chat.
@@ -198,29 +204,31 @@ impl Follower {
         tracing::warn!(source = %self.source, %err, "YouTube chat");
         let wait = self.pace.backoff[self.failures.min(self.pace.backoff.len() - 1)];
         self.failures += 1;
-        // One hiccup isn't worth a line in the chat.
-        if self.failures > 1 && self.told != Some(Told::Trouble) {
-            self.told = Some(Told::Trouble);
-            (self.on_event)(Event::Trouble(err.to_string()));
-        }
-        match err {
+        let wait = match err {
             Error::Status {
                 status: 429,
                 retry_after,
             } => wait
                 .max(retry_after.unwrap_or_default())
-                .max(self.pace.slow_down),
+                .clamp(self.pace.slow_down, self.pace.slowest),
             _ => wait,
+        };
+        // One hiccup isn't worth a line in the chat, a long wait is.
+        if (self.failures > 1 || wait >= self.pace.slow_down) && self.told != Some(Told::Trouble) {
+            self.told = Some(Told::Trouble);
+            (self.on_event)(Event::Trouble(err.to_string()));
         }
+        wait
     }
 
     /// Reads a chat until it is over.
     async fn read(&mut self, video_id: &str, stream: &Stream) -> Result<(), Error> {
         let page = self.client.chat_page(video_id).await?;
         let mut continuation = page.continuation.clone();
-        let mut history = self.seen.start(video_id);
+        let mut history = !self.seen.is_of(video_id);
         let mut pause = self.pace.busy;
         let mut tries = 0;
+        let mut answers = 0;
         loop {
             let batch = match self.client.messages(video_id, &page, &continuation).await {
                 Ok(batch) => batch,
@@ -236,7 +244,12 @@ impl Follower {
                 }
             };
             tries = 0;
-            self.failures = 0;
+            answers += 1;
+            if answers == 1 {
+                self.seen.start(video_id);
+            } else if answers == STABLE {
+                self.failures = 0;
+            }
             let joined = Told::Joined(video_id.to_owned());
             if self.told.as_ref() != Some(&joined) {
                 self.told = Some(joined);
@@ -279,24 +292,38 @@ impl Seen {
     /// More than YouTube sends of the past.
     const LIMIT: usize = 2000;
 
-    /// Whether this is the first time this chat is read.
-    fn start(&mut self, video_id: &str) -> bool {
-        if self.video_id == video_id {
-            return false;
+    /// Whether messages of this chat were passed on before.
+    fn is_of(&self, video_id: &str) -> bool {
+        self.video_id == video_id
+    }
+
+    /// Forgets the messages of any other chat.
+    fn start(&mut self, video_id: &str) {
+        if !self.is_of(video_id) {
+            *self = Self {
+                video_id: video_id.to_owned(),
+                ..Self::default()
+            };
         }
-        *self = Self {
-            video_id: video_id.to_owned(),
-            ..Self::default()
-        };
-        true
     }
 
     fn only_new(&mut self, actions: Vec<Action>) -> Vec<Action> {
         actions
             .into_iter()
-            .filter(|action| match action {
-                Action::Add(message) => self.add(&message.id),
-                _ => true,
+            .filter_map(|action| match action {
+                Action::Add(message) => self.add(&message.id).then_some(Action::Add(message)),
+                Action::Replace { id, message } => {
+                    let known = self.ids.contains(&id);
+                    let new = self.add(&message.id);
+                    if known {
+                        Some(Action::Replace { id, message })
+                    } else {
+                        // A message that was held for review: until now
+                        // there was only an empty place for it.
+                        new.then_some(Action::Add(message))
+                    }
+                }
+                other => Some(other),
             })
             .collect()
     }
@@ -337,7 +364,8 @@ mod tests {
             busy: ms,
             quiet: ms,
             backoff: [ms; 5],
-            slow_down: ms,
+            slow_down: Duration::from_millis(10),
+            slowest: Duration::from_millis(10),
         }
     };
 
@@ -586,13 +614,96 @@ mod tests {
     #[test]
     fn seen_forgets_the_oldest() {
         let mut seen = Seen::default();
-        assert!(seen.start("a"));
+        seen.start("a");
         for i in 0..=Seen::LIMIT {
             assert!(seen.add(&i.to_string()));
         }
         assert!(!seen.add("1"));
         assert!(seen.add("0"));
-        assert!(!seen.start("a"));
-        assert!(seen.start("b") && seen.add("1"));
+        seen.start("a");
+        assert!(seen.is_of("a") && !seen.add("0"));
+        seen.start("b");
+        assert!(!seen.is_of("a") && seen.add("1"));
+    }
+
+    #[test]
+    fn replacements_of_unknown_messages_are_new_ones() {
+        let message = |id: &str| {
+            Box::new(crate::Message {
+                id: id.to_owned(),
+                timestamp_usec: None,
+                author: crate::Author::default(),
+                body: Vec::new(),
+                kind: crate::Kind::Chat,
+            })
+        };
+        let replace = |id: &str, new: &str| Action::Replace {
+            id: id.to_owned(),
+            message: message(new),
+        };
+        let mut seen = Seen::default();
+        assert_eq!(
+            seen.only_new(vec![
+                Action::Add(message("a")),
+                replace("a", "b"),
+                // Held for review, then let through.
+                replace("held", "c"),
+                // After joining again.
+                Action::Add(message("b")),
+                Action::Add(message("c")),
+            ]),
+            [
+                Action::Add(message("a")),
+                replace("a", "b"),
+                Action::Add(message("c"))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_answer_does_not_make_history_new() {
+        let answers = Mutex::new(0);
+        let base = serve(move |path, _| {
+            if path.starts_with("/live/") {
+                return (200, stream_page(true));
+            }
+            if path.starts_with("/live_chat?") {
+                return (200, popup());
+            }
+            let mut answers = answers.lock().unwrap();
+            *answers += 1;
+            match *answers {
+                1 => (403, String::new()),
+                2 => (200, answer(&["old"], Some("1"))),
+                _ => (200, answer(&[], Some("1"))),
+            }
+        })
+        .await;
+        let (_chat, mut events) = follow(&base, &format!("youtu.be/{VIDEO}"));
+        for expected in ["joined jfKfPfyJRdk", "history old"] {
+            assert_eq!(next(&mut events).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_breaks_after_every_first_answer_is_trouble() {
+        let base = serve(move |path, body| {
+            if path.starts_with("/live/") {
+                return (200, stream_page(true));
+            }
+            if path.starts_with("/live_chat?") {
+                return (200, popup());
+            }
+            if body.contains("\"continuation\":\"0\"") {
+                (200, answer(&["a"], Some("1")))
+            } else {
+                (403, String::new())
+            }
+        })
+        .await;
+        let (_chat, mut events) = follow(&base, &format!("youtu.be/{VIDEO}"));
+        for expected in ["joined jfKfPfyJRdk", "history a", "trouble"] {
+            assert_eq!(next(&mut events).await, expected);
+        }
     }
 }

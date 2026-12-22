@@ -66,11 +66,11 @@ impl Client {
     /// Finds the stream `source` means and whether it is live.
     pub async fn look_up(&self, source: &Source) -> Result<Stream, Error> {
         let html = self.page(&source.live_path()).await?;
-        match page::parse_stream_page(&html) {
-            Some(stream) => Ok(stream),
-            None if source.is_video() && page::is_missing_video(&html) => Err(Error::NotFound),
-            None => Err(Error::Unexpected),
+        // Its page may still name the video, as if it were only over.
+        if source.is_video() && page::is_missing_video(&html) {
+            return Err(Error::NotFound);
         }
+        page::parse_stream_page(&html).ok_or(Error::Unexpected)
     }
 
     pub(crate) async fn chat_page(&self, video_id: &str) -> Result<ChatPage, Error> {
