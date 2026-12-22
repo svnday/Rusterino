@@ -208,6 +208,16 @@ impl Message {
         Platform::of(&self.channel)
     }
 
+    /// Who wrote this, the way timeout lines name users
+    /// ([`Rare::timeout_user`]): by login on Twitch, by ID on other sites,
+    /// where names need not be unique.
+    pub fn timeout_key(&self) -> Option<&str> {
+        match self.platform() {
+            Platform::Twitch => self.sender.login.as_deref(),
+            _ => self.user_id(),
+        }
+    }
+
     /// The badges drawn with Twitch's images. On another site `badges`
     /// only says who someone is there (`moderator`), for highlights and
     /// filters; the images are in [`Rare::external_badges`].

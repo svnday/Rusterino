@@ -1278,9 +1278,13 @@ impl Row<'_, '_> {
     }
 
     /// The 7TV paint that colors `login`'s name, when paints are on.
-    /// System-colored names stay plain (`paintable` in egui).
+    /// System-colored names stay plain (`paintable` in egui), and so do
+    /// other sites': paints are known by Twitch login.
     fn paint(&self, login: &str, color: Rgba) -> Option<Arc<Paint>> {
-        if !self.style.badges.paints || color == self.style.system {
+        let twitch = self
+            .msg
+            .is_none_or(|m| m.platform() == platform::Platform::Twitch);
+        if !self.style.badges.paints || color == self.style.system || !twitch {
             return None;
         }
         let paints = self.assets.badges.paints.read().ok()?;

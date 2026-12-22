@@ -1111,6 +1111,9 @@ pub struct CheckParams<'a> {
     pub traits: MessageTraits,
     /// The message is from the logged-in user.
     pub is_self: bool,
+    /// The message's own color, instead of the one set for subscriptions
+    /// (a Super Chat's).
+    pub subscription_color: Option<Rgba>,
     /// What filter highlights read (`runContext`); filter highlights never
     /// match without one.
     pub filter_context: Option<&'a dyn crate::filters::Context>,
@@ -1230,6 +1233,17 @@ impl HighlightController {
     /// `rebuildChecks`. `current_user` is the logged-in login, `None` when
     /// anonymous.
     pub fn new(settings: &HighlightSettings, current_user: Option<&str>) -> Self {
+        Self::for_names(settings, current_user.as_slice())
+    }
+
+    /// Like [`Self::new`], for someone with more than one name.
+    pub fn for_names(settings: &HighlightSettings, names: &[&str]) -> Self {
+        let names: Vec<_> = names
+            .iter()
+            .filter(|name| !name.is_empty())
+            .map(|name| fancy_regex::escape(name))
+            .collect();
+        let names = names.join("|");
         let checks = settings
             .highlights
             .iter()
@@ -1237,21 +1251,26 @@ impl HighlightController {
             .filter_map(|h| {
                 let (matcher, skip_self) = match &h.kind {
                     Kind::YourUsername => {
-                        let user = current_user.filter(|u| !u.is_empty())?;
+                        if names.is_empty() {
+                            return None;
+                        }
                         match settings.block_domain.as_deref().and_then(domain_regex) {
                             Some(domain) => {
                                 // The name alone is group 1: the match around
                                 // it holds the space before.
                                 let name = build_regex(
-                                    &format!(
-                                        r"(?:\b|\s|^)({})(?:\b|\s|$)",
-                                        fancy_regex::escape(user)
-                                    ),
+                                    &format!(r"(?:\b|\s|^)({names})(?:\b|\s|$)"),
                                     false,
                                 )?;
                                 (Matcher::OutsideDomain { name, domain }, true)
                             }
-                            None => (Matcher::Regex(word_regex(user, false)?), true),
+                            None => (
+                                Matcher::Regex(build_regex(
+                                    &format!(r"(?:\b|\s|^)(?:{names})(?:\b|\s|$)"),
+                                    false,
+                                )?),
+                                true,
+                            ),
                         }
                     }
                     Kind::Message {
@@ -1384,7 +1403,12 @@ impl HighlightController {
                 .filter_context
                 .is_some_and(|ctx| filter.execute(ctx).as_bool()),
             Matcher::Whisper => t.received_whisper,
-            Matcher::Subscription => t.subscription,
+            Matcher::Subscription => {
+                return t.subscription.then(|| HighlightResult {
+                    color: p.subscription_color.or_else(|| h.background_color()),
+                    ..h.simple_result()
+                });
+            }
             Matcher::ChannelPoints => t.redeemed,
             Matcher::FirstMessage => t.first_message,
             Matcher::SubscribedThread => t.subscribed_thread,
@@ -1438,6 +1462,7 @@ mod tests {
             badges: &[],
             traits: MessageTraits::default(),
             is_self: false,
+            subscription_color: None,
             filter_context: None,
         }
     }
@@ -1446,6 +1471,25 @@ mod tests {
         let mut s = HighlightSettings::default();
         s.highlights.push(h);
         s
+    }
+
+    #[test]
+    fn your_username_can_be_several() {
+        for domain in [None, Some("me.example".to_owned())] {
+            let settings = HighlightSettings {
+                block_domain: domain,
+                ..HighlightSettings::default()
+            };
+            let c = HighlightController::for_names(&settings, &["me", "", "Mod.Me"]);
+            for text in ["hi me", "@mod.me hi", "ME"] {
+                assert!(c.check(&params("bob", text)).is_some(), "{text}");
+            }
+            for text in ["meme", "mod-you", "hi"] {
+                assert!(c.check(&params("bob", text)).is_none(), "{text}");
+            }
+            let nobody = HighlightController::for_names(&settings, &[""]);
+            assert!(nobody.check(&params("bob", "hi me")).is_none());
+        }
     }
 
     #[test]

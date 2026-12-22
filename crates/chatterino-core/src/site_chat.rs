@@ -18,14 +18,14 @@ use std::sync::Arc;
 use chatterino_providers::{Emote, ImageSet, Provider};
 use chatterino_twitch::events::ReplyParent;
 use chatterino_twitch::{Badge, ChatMessage, Color, EmoteRange};
-use chrono::Local;
+use chrono::{Local, TimeZone, Utc};
 
-use crate::highlights::{MessageTraits, Rgba};
+use crate::highlights::{HighlightController, MessageTraits, Rgba};
 use crate::moderation::{clear_chat_message, moderation_message};
 use crate::platform::Platform;
 use crate::{
     Channel, ChatBlock, ChatState, ExternalBadge, Header, HeaderKind, HighlightAlert, Highlighter,
-    Mention, Message, MessageId, MessageKind, Rgb, Sender, Word, format_duration, threads, words,
+    Mention, Message, MessageId, MessageKind, Rgb, Word, format_duration, threads, words,
 };
 
 /// A chat message, as a site's reader hands it over.
@@ -85,8 +85,9 @@ pub struct SiteReply {
 pub struct SiteNotice {
     /// The line above, e.g. `Bob subscribed for 3 months.`
     pub text: String,
-    /// The background, instead of the one set for subscriptions. Not used
-    /// when those aren't highlighted.
+    /// The background, instead of the one set for subscriptions: not used
+    /// when those aren't highlighted, or something else is highlighted
+    /// first.
     pub accent: Option<Rgb>,
     /// Only a line: it doesn't count as a subscription, so it isn't
     /// highlighted as one.
@@ -148,6 +149,41 @@ fn emote_ranges(text: &str, emotes: &[SiteEmote]) -> Vec<EmoteRange> {
     out
 }
 
+impl SiteNotice {
+    /// What the highlight checks see: whether it is a subscription, and
+    /// its color.
+    fn highlight(&self) -> (MessageTraits, Option<Rgba>) {
+        let traits = MessageTraits {
+            subscription: !self.quiet,
+            ..MessageTraits::default()
+        };
+        let a = ACCENT_ALPHA;
+        (traits, self.accent.map(|[r, g, b]| Rgba { r, g, b, a }))
+    }
+}
+
+/// Who is signed in on a site other than Twitch.
+#[derive(Debug)]
+pub(crate) struct SiteLogin {
+    platform: Platform,
+    /// In lower case.
+    login: String,
+    /// The highlight checks for that site's chats. "Your username" is this
+    /// name there, or the one on Twitch.
+    highlights: HighlightController,
+}
+
+/// Where a message goes in its chat, and why.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// At the end: it was just sent.
+    New,
+    /// Before the message at this index: it was sent earlier.
+    History(usize),
+    /// Instead of the message at this index.
+    Replace(usize),
+}
+
 impl Channel {
     /// The Twitch form of a site's message, which the rest of the app
     /// knows how to handle.
@@ -197,7 +233,11 @@ impl Channel {
     /// The first message of the thread a reply to `parent` belongs to.
     /// Twitch says which one it is; here it is found through the parent.
     fn thread_root(&self, parent: &str) -> Option<String> {
-        let message = self.messages.iter().rev().find(|m| m.has_id(parent))?;
+        // Threads outlive their first message in the chat.
+        if self.threads.contains_key(parent) {
+            return Some(parent.to_owned());
+        }
+        let message = self.find_message(parent)?;
         let known = message.reply.as_ref().and_then(|r| r.thread.clone());
         Some(known.unwrap_or_else(|| parent.to_owned()))
     }
@@ -207,6 +247,7 @@ impl Channel {
     fn build_site_message(
         &mut self,
         site: &SiteMessage,
+        place: Place,
         h: &Highlighter<'_>,
         alerts: &mut Vec<HighlightAlert>,
     ) -> Option<Message> {
@@ -219,18 +260,29 @@ impl Channel {
         if let Some(me) = h.login
             && m.sender_login.eq_ignore_ascii_case(me)
         {
-            self.own_message_seen(&m, me);
-            self.is_broadcaster = site.roles.iter().any(|r| r == "broadcaster");
-            if self.is_broadcaster {
-                // Slow mode isn't for the streamer.
-                self.set_send_wait(0);
+            let broadcaster = site.roles.iter().any(|r| r == "broadcaster");
+            match place {
+                Place::New => {
+                    self.own_message_seen(&m, me);
+                    self.is_broadcaster = broadcaster;
+                    if broadcaster {
+                        // Slow mode isn't for the streamer.
+                        self.set_send_wait(0);
+                    }
+                }
+                // An old message says who we are until there is a new one.
+                Place::History(_) if self.own_messages == 0 => {
+                    self.see_own_badges(&m);
+                    self.is_broadcaster = broadcaster;
+                }
+                Place::History(_) | Place::Replace(_) => {}
             }
         }
         let mut msg = self.build_chat(&m);
-        let mut traits = MessageTraits::default();
+        let (mut traits, mut color) = (MessageTraits::default(), None);
         let mut only_a_line = false;
         if let Some(notice) = &site.notice {
-            traits.subscription = !notice.quiet;
+            (traits, color) = notice.highlight();
             let user = SiteUser {
                 id: &site.user_id,
                 login: &site.login,
@@ -262,38 +314,22 @@ impl Channel {
             }
         }
         let mut own_alerts = Vec::new();
-        h.apply(
+        h.apply_colored(
             &mut msg,
             &m.text,
-            traits,
+            (traits, color),
             self.live.status.live,
             &mut own_alerts,
         );
-        if let Some(notice) = &site.notice {
-            accent(&mut msg, notice);
-        }
         if !only_a_line {
-            self.apply_similarity(&mut msg, h, &mut own_alerts);
+            let at = match place {
+                Place::New => self.messages.len(),
+                Place::History(at) | Place::Replace(at) => at,
+            };
+            self.apply_similarity_at(at, &mut msg, h, &mut own_alerts);
         }
         alerts.append(&mut own_alerts);
         Some(msg)
-    }
-
-    /// Greys out everything `user_key` wrote. Returns them as a sender if
-    /// there was anything new to grey out.
-    fn disable_site_user(&mut self, user_key: &str) -> Option<Arc<Sender>> {
-        let mut found = None;
-        for msg in &mut self.messages {
-            if msg.user_id() == Some(user_key) && !msg.moderation_action && !msg.disabled {
-                found = Some(msg.sender.clone());
-                Arc::make_mut(msg).disabled = true;
-            }
-        }
-        // Old messages on disk are only known by login.
-        if let Some(login) = found.as_ref().and_then(|s| s.login.as_deref()) {
-            self.cold.disable_user(login);
-        }
-        found
     }
 
     /// `msg` with the names of the users in it colored and clickable.
@@ -324,11 +360,24 @@ struct SiteChat<'a> {
 
 impl ChatState {
     /// Who is signed in on a site other than Twitch: which messages there
-    /// are ours. `None` after signing out.
+    /// are ours, and which ones name us. `None` after signing out.
     pub fn set_site_login(&mut self, platform: Platform, login: Option<&str>) {
-        self.site_logins.retain(|(p, _)| *p != platform);
+        self.site_logins.retain(|l| l.platform != platform);
         if let Some(login) = login {
-            self.site_logins.push((platform, login.to_lowercase()));
+            self.site_logins.push(SiteLogin {
+                platform,
+                login: login.to_lowercase(),
+                highlights: HighlightController::default(),
+            });
+            self.rebuild_site_highlights();
+        }
+    }
+
+    pub(crate) fn rebuild_site_highlights(&mut self) {
+        for site in &mut self.site_logins {
+            let mut names = vec![site.login.as_str()];
+            names.extend(self.login.as_deref());
+            site.highlights = HighlightController::for_names(&self.highlight_settings, &names);
         }
     }
 
@@ -338,13 +387,13 @@ impl ChatState {
         if platform == Platform::Twitch {
             return None;
         }
-        let me = self.site_logins.iter().find(|(p, _)| *p == platform);
+        let me = self.site_logins.iter().find(|l| l.platform == platform);
         Some(SiteChat {
             channel: self.channels.iter_mut().find(|c| c.name == key)?,
             highlighter: Highlighter {
-                controller: &self.highlights,
+                controller: me.map_or(&self.highlights, |me| &me.highlights),
                 ignores: &self.ignores,
-                login: me.map(|(_, login)| login.as_str()),
+                login: me.map(|me| me.login.as_str()),
                 moderation: self.moderation,
                 replies: self.replies,
                 similarity: self.similarity,
@@ -365,7 +414,8 @@ impl ChatState {
         if position(channel, &message.id).is_some() {
             return false;
         }
-        let Some(msg) = channel.build_site_message(message, &chat.highlighter, chat.alerts) else {
+        let h = &chat.highlighter;
+        let Some(msg) = channel.build_site_message(message, Place::New, h, chat.alerts) else {
             return false;
         };
         if msg.highlighted && msg.show_in_mentions {
@@ -376,21 +426,45 @@ impl ChatState {
         true
     }
 
-    /// Puts a message in place of the one with the same ID, such as one
-    /// that was held for review and is now allowed. Returns `false`, and
-    /// adds nothing, if there is none.
-    pub fn replace_site_message(&mut self, key: &str, message: &SiteMessage) -> bool {
+    /// Puts `message` in place of the one with the ID `id`, such as one
+    /// that was held for review and is now allowed. Its own ID can be
+    /// another one. Returns `false`, and adds nothing, if there is none.
+    pub fn replace_site_message(&mut self, key: &str, id: &str, message: &SiteMessage) -> bool {
         let Some(chat) = self.site_chat(key) else {
             return false;
         };
         let channel = chat.channel;
-        let Some(at) = position(channel, &message.id) else {
+        let Some(at) = position(channel, id) else {
             return false;
         };
-        let Some(msg) = channel.build_site_message(message, &chat.highlighter, chat.alerts) else {
+        if position(channel, &message.id).is_some_and(|other| other != at) {
+            // It is there already: only the old one has to go.
+            channel.messages.remove(at);
+            channel.structure_changed();
+            return true;
+        }
+        let mut alerts = Vec::new();
+        let place = Place::Replace(at);
+        let Some(msg) = channel.build_site_message(message, place, &chat.highlighter, &mut alerts)
+        else {
             return false;
         };
-        if msg.highlighted && msg.show_in_mentions {
+        let old = &channel.messages[at];
+        // Its highlight is news only if the old one had none.
+        if !old.highlighted {
+            chat.alerts.append(&mut alerts);
+        }
+        let mention = chat.mentions.messages.iter();
+        let mention = mention
+            .rev()
+            .position(|m| m.has_id(id) && *m.channel == *key);
+        if let Some(back) = mention {
+            let at = chat.mentions.messages.len() - 1 - back;
+            chat.mentions.replace_at(at, msg.clone());
+        } else if msg.highlighted
+            && msg.show_in_mentions
+            && !(old.highlighted && old.show_in_mentions)
+        {
             chat.mentions.push(msg.clone());
         }
         channel.replace_at(at, msg);
@@ -398,78 +472,87 @@ impl ChatState {
     }
 
     /// Adds older messages, on joining a chat or after a reconnect, oldest
-    /// first. The ones already there are skipped, the others go where
-    /// their time puts them. They are highlighted, but make no sound and
-    /// don't mark the tab.
+    /// first. The ones already there are skipped, and say where the others
+    /// go; without any, the times do. They are highlighted, but make no
+    /// sound and don't mark the tab.
     pub fn add_site_history(&mut self, key: &str, messages: &[SiteMessage]) {
         let Some(chat) = self.site_chat(key) else {
             return;
         };
         let channel = chat.channel;
-        // Built in a channel of its own, so that replies find what they
-        // answer (as in `build_recent_messages_highlighted`).
-        let mut scratch = Channel {
-            is_mod: channel.is_mod,
-            is_broadcaster: channel.is_broadcaster,
-            emotes: channel.emotes.clone(),
-            global_emotes: channel.global_emotes.clone(),
-            badges: channel.badges.clone(),
-            personal_emotes: channel.personal_emotes.clone(),
-            find_all_usernames: channel.find_all_usernames,
-            channel_links: channel.channel_links,
-            markdown: channel.markdown,
-            user_colors: std::mem::take(&mut channel.user_colors),
-            ..Channel::with_limit(key, usize::MAX)
-        };
-        for message in messages {
-            if position(&scratch, &message.id).is_some() {
-                continue;
-            }
-            if let Some(msg) =
-                scratch.build_site_message(message, &chat.highlighter, &mut Vec::new())
-            {
-                scratch.push(msg);
-                channel.chatters.add_recent_chatter(&message.name);
-            }
-        }
-        channel.user_colors = scratch.user_colors;
-        // Our own messages say whether we are a moderator, unless a newer
-        // one did already.
-        if scratch.own_messages > 0 && channel.own_messages == 0 {
-            channel.is_mod = scratch.is_mod;
-            channel.is_vip = scratch.is_vip;
-            channel.is_broadcaster = scratch.is_broadcaster;
-        }
         let known: HashSet<MessageId> = channel
             .messages
             .iter()
             .filter_map(|m| m.id.clone())
             .collect();
-        let history: Vec<Message> = scratch
-            .messages
-            .into_iter()
-            .filter(|m| m.id.as_ref().is_none_or(|id| !known.contains(id)))
-            .map(|m| {
-                let mut m = Arc::unwrap_or_clone(m);
-                m.history = true;
-                m
-            })
-            .collect();
-        // The app's own lines (`connected`) have no ID and don't count.
-        let first = channel
-            .messages
-            .iter()
-            .find(|m| m.id.is_some())
-            .map(|m| m.time);
-        let (before, between): (Vec<_>, Vec<_>) = history
-            .iter()
-            .cloned()
-            .partition(|m| first.is_none_or(|first| m.time < first));
-        if !before.is_empty() {
-            channel.add_messages_at_start(before);
+        let is_known = |m: &&SiteMessage| known.contains(&MessageId::new(&m.id));
+        // Lower than every number in the chat, for what goes before it.
+        let mut early: Vec<u64> = messages.iter().map(|_| crate::prev_seq()).collect();
+        // How many of these messages the chat starts with.
+        let mut start = 0;
+        // Behind the last of these messages that is in the chat.
+        let mut after = 0;
+        let mut mentions = Vec::new();
+        for (i, message) in messages.iter().enumerate() {
+            if let Some(at) = position(channel, &message.id) {
+                after = after.max(at + 1);
+                continue;
+            }
+            let next = messages[i + 1..].iter().find(is_known);
+            let before = next
+                .and_then(|m| position(channel, &m.id))
+                .unwrap_or(channel.messages.len())
+                .max(after);
+            // What the chat has in between isn't in this history, so it
+            // came later or was deleted since.
+            let time = message
+                .sent_at_ms
+                .and_then(|ms| Utc.timestamp_millis_opt(ms).single())
+                .unwrap_or_else(Utc::now);
+            let mut at = (after..before)
+                .find(|&i| {
+                    let m = &channel.messages[i];
+                    m.id.is_some() && m.time >= time
+                })
+                .unwrap_or(before);
+            // The app's own lines (`connected`) have no ID, and older chat
+            // goes before them.
+            let mut lines = channel.messages.range(start..at);
+            let first = lines.all(|m| m.id.is_none());
+            if first {
+                if !channel.cold.is_empty() {
+                    // It is older than what already went to disk.
+                    continue;
+                }
+                at = start;
+            }
+            let place = Place::History(at);
+            let h = &chat.highlighter;
+            let Some(mut msg) = channel.build_site_message(message, place, h, &mut Vec::new())
+            else {
+                continue;
+            };
+            msg.history = true;
+            msg.seq = match early.pop() {
+                Some(seq) if first => seq,
+                _ => crate::next_seq(),
+            };
+            msg.shrink();
+            channel.chatters.add_recent_chatter(&message.name);
+            if let Some(login) = &msg.sender.login {
+                let colors = &mut channel.user_colors;
+                colors.entry(login.to_string()).or_insert(msg.name_color);
+            }
+            if msg.highlighted && msg.show_in_mentions {
+                mentions.push(msg.clone());
+            }
+            channel.messages.insert(at, msg.into());
+            start += usize::from(first);
+            after = at + 1;
         }
-        channel.fill_in_missing_messages(between);
-        self.add_history_mentions(&history);
+        channel.trim();
+        channel.structure_changed();
+        self.add_history_mentions(&mentions);
     }
 
     /// Adds a line of the app's own (`connected`) or about the chat
@@ -494,14 +577,12 @@ impl ChatState {
             return;
         }
         msg.no_notification = false;
-        let traits = MessageTraits {
-            subscription: true,
-            ..MessageTraits::default()
-        };
         let live = channel.live.status.live;
         // Like `makeSubgiftMessage`, highlights see no text.
-        (chat.highlighter).apply(&mut msg, "", traits, live, chat.alerts);
-        accent(&mut msg, notice);
+        (chat.highlighter).apply_colored(&mut msg, "", notice.highlight(), live, chat.alerts);
+        if msg.highlighted && msg.show_in_mentions {
+            chat.mentions.push(msg.clone());
+        }
         channel.push(msg);
     }
 
@@ -522,9 +603,15 @@ impl ChatState {
             return false;
         };
         let channel = chat.channel;
-        let Some(sender) = channel.disable_site_user(&user) else {
+        let theirs = |m: &&Arc<Message>| {
+            m.timeout_key() == Some(&*user) && !m.moderation_action && !m.disabled
+        };
+        let Some(sender) = channel.messages.iter().rev().find(theirs) else {
+            // There may still be old ones on disk.
+            channel.cold.disable_user(&user);
             return false;
         };
+        let sender = sender.sender.clone();
         let name = &*sender.display_name;
         let named = SiteUser {
             id: user_id,
@@ -568,7 +655,6 @@ impl ChatState {
             (by, None) => format!("{by} permanently banned {name}."),
         };
         let user_key = channel.platform().user_key(user.id);
-        channel.disable_site_user(&user_key);
         let mut msg = moderation_message(&text, Local::now());
         msg.timeout = true;
         msg.set_timeout_user(Some(&user_key));
@@ -629,17 +715,6 @@ fn position(channel: &Channel, id: &str) -> Option<usize> {
     channel.messages.iter().rposition(|m| m.has_id(id))
 }
 
-/// The notice's color, where subscriptions are highlighted at all.
-fn accent(msg: &mut Message, notice: &SiteNotice) {
-    if let Some([r, g, b]) = notice.accent
-        && msg.highlighted
-        && !notice.quiet
-    {
-        let a = ACCENT_ALPHA;
-        msg.set_highlight_color(Some(Rgba { r, g, b, a }));
-    }
-}
-
 /// `text` as words, with the names of `users` in it colored and
 /// clickable. Unlike in `usernotice::words_with_users`, a name can have
 /// spaces and punctuation after it.
@@ -680,9 +755,9 @@ fn line_words(text: &str, users: &[(SiteUser<'_>, Option<Rgb>)]) -> Vec<Word> {
 #[cfg(test)]
 mod tests {
     use chatterino_providers::badges::{BadgeSource, SiteBadge};
-    use chrono::{TimeZone, Utc};
 
     use super::*;
+    use crate::highlights::{HighlightSettings, Kind};
     use crate::ignores::{IgnorePhrase, IgnoreSettings};
     use crate::tab_highlight::{HighlightState, request_for};
 
@@ -851,6 +926,25 @@ mod tests {
     }
 
     #[test]
+    fn our_name_there_is_highlighted_too() {
+        let mut state = state();
+        state.set_site_login(Platform::Kick, Some("Moddy"));
+        state.open("youtube:@streamer");
+        state.add_site_message(KEY, &message("1", "Bob", "@moddy hello"));
+        state.add_site_message(KEY, &message("2", "Bob", "hey me"));
+        state.add_site_message("youtube:@streamer", &message("3", "Bob", "moddy"));
+        assert_eq!(texts(&state.mentions), ["@moddy hello", "hey me"]);
+
+        // Signed in only there.
+        state.set_login(None);
+        state.add_site_message(KEY, &message("4", "Bob", "moddy again"));
+        state.add_site_message(KEY, &message("5", "Bob", "me again"));
+        state.set_site_login(Platform::Kick, None);
+        state.add_site_message(KEY, &message("6", "Bob", "moddy at last"));
+        assert_eq!(texts(&state.mentions)[2..], ["moddy again"]);
+    }
+
+    #[test]
     fn ignores_apply() {
         let mut state = state();
         let mut ignores = IgnoreSettings::default();
@@ -919,6 +1013,29 @@ mod tests {
         assert_eq!(reply_of(3).thread, None);
         assert_eq!(reply_of(3).text, "as the site has it");
         assert_eq!(kick(&state).thread_replies("1").count(), 2);
+
+        // The thread goes on after its first message has scrolled out.
+        state.channel_mut(KEY).unwrap().set_limit(3);
+        assert!(kick(&state).find_message("1").is_none());
+        state.add_site_message(KEY, &reply("5", "1", "Bob", "fifth"));
+        let last = kick(&state).messages.back().unwrap();
+        let reply_of = last.reply.as_ref().unwrap();
+        assert_eq!(reply_of.thread.as_deref(), Some("1"));
+        assert_eq!(reply_of.text, "first");
+
+        // Old replies find what they answer in the chat.
+        let mut state = self::state();
+        state.add_site_message(KEY, &at(10, message("1", "Bob", "first")));
+        state.add_site_message(KEY, &at(20, reply("2", "1", "Bob", "second")));
+        let missed = [
+            at(20, reply("2", "1", "Bob", "second")),
+            at(30, reply("3", "2", "Alice", "third")),
+        ];
+        state.add_site_history(KEY, &missed);
+        let third = &kick(&state).messages[2];
+        let reply_of = third.reply.as_ref().unwrap();
+        assert_eq!(reply_of.thread.as_deref(), Some("1"));
+        assert_eq!(reply_of.text, "second");
     }
 
     #[test]
@@ -957,6 +1074,32 @@ mod tests {
         assert_eq!(shown(&m.words).1, ["bob", "alice"]);
         assert!(state.mentions.messages.is_empty());
         assert!(state.alerts.is_empty());
+
+        // The highlight says whether they go to /mentions, and what is
+        // highlighted first keeps its color.
+        let mut settings = HighlightSettings::default();
+        for h in &mut settings.highlights {
+            if h.kind == Kind::Subscriptions {
+                h.outcome.show_in_mentions = Some(true);
+            }
+        }
+        state.set_highlight_settings(settings.clone());
+        state.add_site_notice(KEY, &gift, &[]);
+        assert_eq!(texts(&state.mentions), [&*gift.text]);
+        settings
+            .highlights
+            .retain(|h| h.kind != Kind::Subscriptions);
+        state.set_highlight_settings(settings);
+        let mut m = message("2", "Bob", "hey me");
+        m.notice = Some(SiteNotice {
+            accent: Some([1, 2, 3]),
+            ..gift
+        });
+        state.add_site_message(KEY, &m);
+        let m = kick(&state).messages.back().unwrap();
+        let color = m.rare.highlight_color.unwrap();
+        assert!(m.highlighted);
+        assert_ne!([color.r, color.g, color.b], [1, 2, 3]);
     }
 
     #[test]
@@ -1018,8 +1161,8 @@ mod tests {
         for (id, text) in [("1", "one"), ("2", "held for review"), ("3", "three")] {
             state.add_site_message(KEY, &message(id, "Bob", text));
         }
-        assert!(state.replace_site_message(KEY, &message("2", "Bob", "two")));
-        assert!(!state.replace_site_message(KEY, &message("9", "Bob", "nine")));
+        assert!(state.replace_site_message(KEY, "2", &message("2", "Bob", "two")));
+        assert!(!state.replace_site_message(KEY, "9", &message("9", "Bob", "nine")));
         assert_eq!(texts(kick(&state)), ["one", "two", "three"]);
 
         assert!(state.delete_site_message(KEY, "2"));
@@ -1036,6 +1179,49 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_can_have_another_id() {
+        let mut state = state();
+        for (id, text) in [("1", "one"), ("2", "two"), ("3", "three")] {
+            state.add_site_message(KEY, &message(id, "Bob", text));
+        }
+        assert!(state.replace_site_message(KEY, "2", &message("b", "Bob", "new two")));
+        assert_eq!(texts(kick(&state)), ["one", "new two", "three"]);
+        assert!(!state.delete_site_message(KEY, "2"));
+        // One that is shown already isn't shown twice.
+        assert!(state.replace_site_message(KEY, "1", &message("3", "Bob", "three")));
+        assert_eq!(texts(kick(&state)), ["new two", "three"]);
+        assert!(state.delete_site_message(KEY, "b"));
+    }
+
+    #[test]
+    fn a_replacement_is_not_a_new_message() {
+        let mut state = state();
+        state.similarity.enabled = true;
+        state.set_site_login(Platform::Kick, Some("bob"));
+        state.add_site_message(KEY, &message("1", "Alice", "a question for me"));
+        state.add_site_message(KEY, &message("2", "Bob", "held for review"));
+        state.add_site_message("kick:other", &message("1", "Alice", "x"));
+        assert_eq!((state.alerts.len(), kick(&state).own_messages), (1, 1));
+
+        // The same text again isn't spam, and doesn't sound or count again.
+        let again = message("b", "Alice", "a question for me!");
+        assert!(state.replace_site_message(KEY, "1", &again));
+        assert!(state.replace_site_message(KEY, "2", &message("2", "Bob", "held for review")));
+        let c = kick(&state);
+        assert!(c.messages.iter().all(|m| !m.similar && !m.disabled));
+        assert_eq!((state.alerts.len(), c.own_messages), (1, 1));
+        assert_eq!(texts(&state.mentions), ["a question for me!"]);
+        assert!(state.mentions.messages[0].has_id("b"));
+
+        // One that only names us now does sound.
+        state.add_site_message(KEY, &message("4", "Alice", "something else entirely"));
+        let named = message("4", "Alice", "me, bob");
+        assert!(state.replace_site_message(KEY, "4", &named));
+        assert_eq!(state.alerts.len(), 2);
+        assert_eq!(texts(&state.mentions), ["a question for me!", "me, bob"]);
+    }
+
+    #[test]
     fn removing_all_of_a_users_messages() {
         let mut state = state();
         state.add_site_message(KEY, &message("1", "Bob", "one"));
@@ -1049,6 +1235,61 @@ mod tests {
         assert_eq!(disabled, [true, false, true, false]);
         assert_eq!(&*messages[3].text, "All messages from Bob were removed.");
         assert!(messages[3].moderation_action);
+    }
+
+    #[test]
+    fn old_messages_on_disk_are_greyed_out_too() {
+        let mut state = state();
+        let c = state.channel_mut(KEY).unwrap();
+        c.set_limit(100);
+        c.use_cold_storage(None, 2);
+        for i in 0..6 {
+            let name = if i % 2 == 0 { "Bob" } else { "Alice" };
+            state.add_site_message(KEY, &message(&i.to_string(), name, "hi"));
+        }
+        // Someone else with Bob's name; on YouTube names aren't unique.
+        let mut other = message("6", "Bob", "hi");
+        other.user_id = "33".into();
+        state.add_site_message(KEY, &other);
+        state.add_site_message(KEY, &message("7", "Carl", "hi"));
+        let disabled = |state: &ChatState| {
+            let mut out = Vec::new();
+            kick(state).for_each_message(&mut |m| {
+                if m.kind == MessageKind::Chat {
+                    out.push(m.disabled);
+                }
+            });
+            out
+        };
+        assert_eq!(disabled(&state), [false; 8]);
+        // Nothing of Bob's is at hand, so there is no line about it.
+        assert!(!state.delete_site_author(KEY, "3"));
+        let bob = [true, false, true, false, true, false, false, false];
+        assert_eq!(disabled(&state), bob);
+        state.add_site_timeout(KEY, SiteUser::default(), user("Alice"), Some(60));
+        let both = [true, true, true, true, true, true, false, false];
+        assert_eq!(disabled(&state), both);
+    }
+
+    #[test]
+    fn timeout_lines_stack_up_to_a_new_message() {
+        let mut state = state();
+        state.add_site_message(KEY, &message("1", "Bob", "one"));
+        for _ in 0..2 {
+            state.add_site_timeout(KEY, user("Alice"), user("Bob"), Some(600));
+        }
+        let c = kick(&state);
+        assert_eq!(texts(c), ["one", "Alice timed out Bob for 10m. (2 times)"]);
+        let line = &c.messages[1];
+        assert_eq!(shown(&line.words).0, &*line.text);
+        assert_eq!(shown(&line.words).1, ["alice", "bob"]);
+        assert_eq!((&*line.channel, line.rare.count), (KEY, 2));
+
+        state.add_site_message(KEY, &message("2", "Bob", "two"));
+        state.add_site_timeout(KEY, user("Alice"), user("Bob"), Some(600));
+        let c = kick(&state);
+        assert_eq!(texts(c)[3], "Alice timed out Bob for 10m.");
+        assert!(c.messages[2].disabled);
     }
 
     #[test]
@@ -1071,6 +1312,8 @@ mod tests {
         assert_eq!(shown(&line.words).1, ["alice", "bob"]);
         assert!(line.timeout && line.moderation_action);
         assert!(matches!(c.chat_block, Some(ChatBlock::TimedOut { .. })));
+        let block = c.chat_block_text(std::time::Instant::now()).unwrap();
+        assert!(block.starts_with("Timed out in streamer: "), "{block}");
 
         state.add_site_untimeout(KEY, user("Alice"), user("Bob"), false);
         assert!(kick(&state).chat_block.is_none());
@@ -1135,5 +1378,64 @@ mod tests {
         );
         let time = Utc.timestamp_opt(1_760_000_040, 0).unwrap();
         assert_eq!(kick(&state).messages[4].time, time);
+        let seqs: Vec<_> = kick(&state).messages.iter().map(|m| m.seq).collect();
+        assert!(seqs[..3].is_sorted(), "the start counts up: {seqs:?}");
+    }
+
+    /// Kick's times are whole seconds.
+    #[test]
+    fn history_keeps_its_order_within_a_second() {
+        let msg = |id: &str, secs| at(secs, message(id, "Bob", id));
+        let mut state = state();
+        for m in [msg("c", 5), msg("d", 6)] {
+            state.add_site_message(KEY, &m);
+        }
+        let history = ["a", "b", "c", "d"].map(|id| msg(id, if id == "d" { 6 } else { 5 }));
+        state.add_site_history(KEY, &history);
+        assert_eq!(texts(kick(&state)), ["a", "b", "c", "d"]);
+
+        // Missed at the end: before what came after the history was read.
+        state.add_site_line(KEY, "disconnected", &[]);
+        state.add_site_line(KEY, "connected", &[]);
+        state.add_site_message(KEY, &msg("g", 7));
+        let missed = [msg("d", 6), msg("e", 6), msg("f", 7), msg("e", 6)];
+        state.add_site_history(KEY, &missed);
+        assert_eq!(
+            texts(kick(&state)),
+            [
+                "a",
+                "b",
+                "c",
+                "d",
+                "disconnected",
+                "connected",
+                "e",
+                "f",
+                "g"
+            ]
+        );
+        // Nothing in common: by time.
+        state.add_site_history(KEY, &[msg("0", 1), msg("0a", 5), msg("h", 9)]);
+        assert_eq!(texts(kick(&state))[..3], ["0", "0a", "a"]);
+        assert_eq!(texts(kick(&state)).last(), Some(&"h"));
+    }
+
+    #[test]
+    fn history_keeps_to_the_limit() {
+        let mut state = state();
+        state.channel_mut(KEY).unwrap().set_limit(3);
+        state.add_site_message(KEY, &at(50, message("5", "Bob", "5")));
+        let history: Vec<_> = (0..5)
+            .map(|i| at(i * 10, message(&i.to_string(), "Bob", &i.to_string())))
+            .collect();
+        state.add_site_history(KEY, &history);
+        assert_eq!(texts(kick(&state)), ["3", "4", "5"]);
+
+        // What went to disk is newer than history from before it.
+        let c = state.channel_mut(KEY).unwrap();
+        c.set_limit(10);
+        c.use_cold_storage(None, 1);
+        state.add_site_history(KEY, &history);
+        assert_eq!(texts(kick(&state)), ["5"]);
     }
 }

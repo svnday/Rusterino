@@ -258,8 +258,8 @@ impl Channel {
                 break;
             }
             if style == TimeoutStackStyle::DontStackBeyondUserMessage
-                && s.sender.login.is_some()
-                && s.sender.login.as_deref() == user.as_deref()
+                && user.is_some()
+                && s.timeout_key() == user.as_deref()
                 && !s.disabled
                 && !s.moderation_action
             {
@@ -283,14 +283,12 @@ impl Channel {
                 // MessageBuilder(timeoutMessage, timeoutUser, sourceUser,
                 // channel, systemMessageText, times, time).
                 let count = s.rare.count + 1;
-                let mut replacement = moderation_message(
-                    &format!("{} ({count} times)", message.text.trim()),
-                    message.time,
-                );
-                replacement.timeout = true;
-                replacement.set_timeout_user(user.as_deref());
+                let times = format!("({count} times)");
+                let mut replacement = message.clone();
+                replacement.text = format!("{} {times}", message.text.trim()).into();
+                replacement.words.extend(times.split(' ').map(Word::text));
                 replacement.set_count(count);
-                replacement.pubsub = message.pubsub;
+                replacement.no_notification = true;
                 self.replace_at(i, replacement);
                 add = false;
                 break;
@@ -298,7 +296,7 @@ impl Channel {
         }
         if let Some(user) = &user {
             for msg in &mut self.messages {
-                if msg.sender.login.as_deref() == Some(&**user)
+                if msg.timeout_key() == Some(&**user)
                     && !msg.moderation_action
                     && msg.rare.whisper_to.is_none()
                     && !msg.disabled
@@ -307,7 +305,7 @@ impl Channel {
                 }
             }
             // Deletion lines name a message (`msg:<id>`), not a user.
-            if !user.contains(':') {
+            if !user.starts_with("msg:") {
                 self.cold.disable_user(user);
             }
         }

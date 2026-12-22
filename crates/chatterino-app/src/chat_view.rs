@@ -1624,8 +1624,11 @@ impl ChatView {
                                 paintable,
                             } => {
                                 let at = origin + pos.to_vec2();
+                                // Paints are known by Twitch login.
+                                let paintable =
+                                    *paintable && msg.platform() == platform::Platform::Twitch;
                                 let paint =
-                                    paintable_user(link, *paintable, cosmetics).and_then(|user| {
+                                    paintable_user(link, paintable, cosmetics).and_then(|user| {
                                         badges.paints.read().ok()?.get(&user).cloned()
                                     });
                                 match paint {

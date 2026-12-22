@@ -270,8 +270,8 @@ struct Overlay {
     /// `Channel::disableAllMessages`: cold messages numbered below this
     /// are greyed out, except system lines and whispers.
     all_before: u64,
-    /// By login: the user's cold messages numbered below this are greyed
-    /// out (timeouts and bans).
+    /// By [`Message::timeout_key`]: the user's cold messages numbered
+    /// below this are greyed out (timeouts and bans).
     users: HashMap<Box<str>, u64>,
     /// When `users` is next swept of entries whose messages are gone.
     sweep_users_at: usize,
@@ -298,10 +298,8 @@ impl Overlay {
                     && !whisper
                     && !self.users.is_empty()
                     && msg
-                        .sender
-                        .login
-                        .as_deref()
-                        .and_then(|login| self.users.get(login))
+                        .timeout_key()
+                        .and_then(|user| self.users.get(user))
                         .is_some_and(|&before| number < before)));
         (disabled, deleted)
     }
@@ -572,14 +570,15 @@ impl ColdLog {
         self.overlay_changed();
     }
 
-    /// Greys out `login`'s cold messages (a timeout or ban).
-    pub fn disable_user(&mut self, login: &str) {
+    /// Greys out the cold messages of `user`, a [`Message::timeout_key`]
+    /// (a timeout or ban).
+    pub fn disable_user(&mut self, user: &str) {
         if self.is_empty() {
             return;
         }
-        self.overlay.users.insert(login.into(), self.end);
+        self.overlay.users.insert(user.into(), self.end);
         for msg in &mut self.tail {
-            if msg.sender.login.as_deref() == Some(login)
+            if msg.timeout_key() == Some(user)
                 && !msg.moderation_action
                 && msg.rare.whisper_to.is_none()
                 && !msg.disabled
