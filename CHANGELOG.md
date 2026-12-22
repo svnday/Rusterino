@@ -17,6 +17,12 @@ in the next stable release.
 - **`/copy` and `/usercard` from moderation buttons and the message menu**
   (GPUI): they did nothing until the next message you sent. Now they work right
   away.
+- **Portable copies update themselves reliably** (both renderers). The app now
+  swaps in the new version while it is still open and restarts right away.
+  Before, it closed for several seconds first, and opening it again in that
+  time silently cancelled the update. Copies whose exe was renamed, or that are
+  only the exe without the zip's other files, now update too. If an update
+  fails, the popup says why and lets you try again.
 
 ## 0.4.0
 

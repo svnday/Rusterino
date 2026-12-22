@@ -46,6 +46,9 @@ jobs:
       # No vc_redist needed: link the C runtime into the exe.
       RUSTFLAGS: -C target-feature=+crt-static
       CHATTERINO_WINDOWS_RESOURCES: "1"
+      # Tells the updater that this isn't a build from source: it may replace
+      # an exe that was taken out of the portable zip on its own.
+      RUSTERINO_RELEASE_BUILD: "1"
     steps:
       - uses: actions/checkout@v4
         with:

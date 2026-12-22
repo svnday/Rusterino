@@ -9,7 +9,7 @@ The app has two update channels, both on the
 | **Beta**   | The rolling `nightly` pre-release, rebuilt after every merge to `master` | People who tick **Receive beta updates** (Settings > General > Beta) |
 
 Both are built by `.github/workflows/rust-release.yml`. Every release carries
-an `update.json` that the app's updater reads (`crates/chatterino-app/src/updates.rs`):
+an `update.json` that the app's updater reads (`crates/chatterino-session/src/updates.rs`):
 
 - stable reads `releases/latest/download/update.json`,
 - beta reads `releases/download/nightly/update.json`.
@@ -17,9 +17,10 @@ an `update.json` that the app's updater reads (`crates/chatterino-app/src/update
 The app checks when it starts, when the beta setting changes and, while it
 stays open, every hour until 2026-12-26, then every 6 hours (or right away
 with **Settings > About > Check for updates**). If the build online is from a
-newer commit than the running one, an update button appears in the tab bar. **Install** downloads the installer (or
-the portable zip, for portable copies), closes the app, installs and starts it
-again. Settings are kept. A build is never "updated" to an older commit, so
+newer commit than the running one, an update button appears in the tab bar. **Install** downloads the installer,
+closes the app, installs and starts it again. A portable copy downloads the
+portable zip instead and replaces its own files while it runs (`updates/portable.rs`),
+then restarts. Settings are kept. A build is never "updated" to an older commit, so
 someone who leaves beta stays on their build until stable catches up.
 
 There is nothing to do for beta: merging to `master` publishes it.
@@ -73,4 +74,5 @@ tag from PowerShell, paste the new changelog section there.
 - **Updating failed on someone's PC**: the error is in
   `%APPDATA%\Rusterino\Misc\update-log.txt` (`%APPDATA%\Chatterino2-Rust\...`
   while they are still on 0.1.0) (portable copies: `Misc`
-  inside their folder). They can always download the installer again by hand.
+  inside their folder); after 0.4.0 the update popup shows it too. They can
+  always download the installer or the zip again by hand.

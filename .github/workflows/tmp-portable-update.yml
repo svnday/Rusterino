@@ -1,26 +1,54 @@
-name: tmp portable update repro
+name: tmp portable update e2e
 on:
   push:
     branches: [claude/project-thread-odpfmk]
-    paths: [".github/workflows/tmp-portable-update.yml", ".CI/tmp-*"]
 permissions:
   contents: read
+concurrency:
+  group: tmp-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  script:
+  windows:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      CHATTERINO_WINDOWS_RESOURCES: "1"
+      CARGO_TERM_COLOR: always
+      RUSTERINO_RELEASE_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - run: cargo build --release -p chatterino-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built
+          path: target/release/rusterino.exe
+  unit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tmp-unit
+      - shell: pwsh
+        run: cargo test -p chatterino-session updates
+  e2e:
+    needs: windows
     runs-on: windows-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        case: [relaunch]
+        case: [plain, renamed, exe-only, relaunch, no-access, in-zip, installer, egui, from-0.4.0]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: built
       - shell: pwsh
-        run: .CI/tmp-script-only.ps1 -Case ${{ matrix.case }}
-  app:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - shell: pwsh
-        run: .CI/tmp-real-app.ps1
+        run: .CI/tmp-e2e.ps1 -Case ${{ matrix.case }}
