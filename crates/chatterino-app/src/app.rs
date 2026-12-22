@@ -3536,7 +3536,7 @@ impl eframe::App for ChatterinoApp {
 }
 
 impl ChatterinoApp {
-    /// Does what the settings dialog's "Import from Chatterino" asks for.
+    /// Does what the settings dialog's "Import settings from Chatterino" asks for.
     fn import_settings(&mut self) {
         if let Some(folder) = self.settings_dialog.take_import_request() {
             let found = self.session.find_import(folder.as_deref(), &self.commands);

@@ -14,8 +14,8 @@ in the next stable release.
   renderers): so far only the tabs did. Now the first start also brings your
   timeout and moderation buttons, highlights, ignores, filters, nicknames,
   commands, hotkeys, user notes, themes and other settings. Already using
-  Rusterino? **Settings > General > Import from Chatterino** adds what's
-  missing and never changes what you've set up. It tells you first what it will
+  Rusterino? The **Import settings from Chatterino** button in Settings >
+  General adds what's missing and never changes what you've set up. It tells you first what it will
   add and what can't come over. Accounts, the image uploader and Streamlink's
   options aren't copied, because they can hold passwords.
 - **Moltorino's tab groups** come over with the tabs on the first start, with

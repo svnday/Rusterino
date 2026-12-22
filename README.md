@@ -53,9 +53,9 @@ what you set up there.
 **Coming from Chatterino, Chatterino7 or Moltorino?** On its very first start,
 Rusterino brings over your tabs and your settings by itself: timeout and
 moderation buttons, highlights, ignores, filters, nicknames, commands, hotkeys,
-user notes, themes and the rest. If you already use Rusterino, or your
-Chatterino is a portable one, click **Import...** or **Choose folder...** under
-**Settings > General > Import from Chatterino**. That adds what's missing and
+user notes, themes and the rest. If you already use Rusterino, click
+**Import settings from Chatterino** in **Settings > General**, or **Import from
+another folder** for a portable Chatterino. That adds what's missing and
 leaves what you've already set up as it is; your tabs stay the same. It first
 tells you what it will add, and what Rusterino has no place for. Anything that
 can hold a password is never copied, so sign in again under **Settings >

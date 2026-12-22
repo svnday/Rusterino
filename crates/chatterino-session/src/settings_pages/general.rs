@@ -1048,12 +1048,12 @@ pub fn layout() -> Vec<Item> {
         ));
     }
 
-    l.title("Import from Chatterino");
+    l.title("Import from Chatterino or Moltorino");
     l.description("Adds what you set up in Chatterino, Chatterino7 or Moltorino: timeout and moderation buttons, highlights, filters, commands, hotkeys and more. What you've already set up in Rusterino stays as it is.");
     l.add(
         Widget::buttons(vec![
-            ("Import...", Action::ImportSettings),
-            ("Choose folder...", Action::ImportSettingsFrom),
+            ("Import settings from Chatterino", Action::ImportSettings),
+            ("Import from another folder", Action::ImportSettingsFrom),
         ])
         .keywords(&[
             "import",
@@ -1858,7 +1858,7 @@ mod tests {
                 "Activity Feed",
                 "Beta",
                 "Browser Integration",
-                "Import from Chatterino",
+                "Import from Chatterino or Moltorino",
                 "AppData & Cache",
                 "Sound",
                 "Advanced"

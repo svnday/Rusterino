@@ -215,7 +215,7 @@ impl SettingsDialog {
             }
             Err(err) => err.to_string(),
         };
-        self.message = Some(("Import from Chatterino".to_owned(), text));
+        self.message = Some(("Import settings from Chatterino".to_owned(), text));
     }
 
     /// The import the user agreed to, once.

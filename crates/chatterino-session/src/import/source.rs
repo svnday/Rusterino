@@ -16,8 +16,8 @@ pub enum OpenError {
     NotFound,
     /// None where one usually is.
     #[error(
-        "There is no other Chatterino on this computer. If yours is in a \
-         folder of its own, find it with \"Choose folder...\"."
+        "There is no Chatterino or Moltorino on this computer. If yours is in a \
+         folder of its own, use \"Import from another folder\"."
     )]
     NotInstalled,
     #[error("That is the folder Rusterino keeps its own settings in.")]

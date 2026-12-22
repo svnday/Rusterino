@@ -739,7 +739,7 @@ impl SettingsWindow {
     /// Looks for another Chatterino's settings, in `folder` or where they
     /// usually are, says what importing them adds, and does it on a yes.
     fn offer_import(&mut self, folder: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) {
-        const TITLE: &str = "Import from Chatterino";
+        const TITLE: &str = "Import settings from Chatterino";
         let Some(chat) = self.chat.upgrade() else {
             return;
         };
