@@ -21,9 +21,11 @@ mod commands;
 mod font;
 mod highlights;
 mod hotkeys;
+mod kick;
 mod lists;
 mod moderation;
 mod rows;
+mod site_page;
 mod table;
 mod widgets;
 mod youtube;
@@ -36,7 +38,7 @@ use chatterino_session::settings_pages::tabs::{self, Gap, Preference, TABS, Tab}
 use chatterino_session::settings_pages::view::{self, Item, PageContext};
 use chatterino_session::settings_pages::{
     commands as commands_model, dev, external_tools, filters, general, gpui as gpui_page, ignores,
-    moderation as moderation_model, nicknames, notifications, page_context,
+    kick as kick_model, moderation as moderation_model, nicknames, notifications, page_context,
     plugins as plugins_model, youtube as youtube_model,
 };
 use chatterino_settings::enums::Renderer;
@@ -109,6 +111,7 @@ pub(super) struct SettingsWindow {
     pages: HashMap<Tab, rows::PageState>,
     accounts: accounts::AccountsPage,
     youtube: youtube::YouTubePage,
+    kick: kick_model::PageState,
     /// Which dropdown a click outside last closed, and when.
     menu_closed: Option<(Tab, usize, std::time::Instant)>,
     /// The open font picker.
@@ -235,9 +238,9 @@ impl SettingsWindow {
                 window.remove_window();
             }),
             // The account list changes from the main window too, and the
-            // YouTube sign-in and channel picture arrive there.
+            // sign-ins and pictures of other sites arrive there.
             cx.observe(chat_entity, |this, _, cx| {
-                if matches!(this.selected, Tab::Accounts | Tab::YouTube) {
+                if matches!(this.selected, Tab::Accounts | Tab::YouTube | Tab::Kick) {
                     cx.notify();
                 }
             }),
@@ -308,6 +311,7 @@ impl SettingsWindow {
             pages: HashMap::new(),
             accounts: accounts::AccountsPage::default(),
             youtube: youtube::YouTubePage::default(),
+            kick: kick_model::PageState::default(),
             font: None,
             menu_closed: None,
             renderer,
@@ -437,6 +441,7 @@ impl SettingsWindow {
             Tab::Filters => filters::filter(settings, query),
             Tab::Moderation => moderation_model::filter(query),
             Tab::YouTube => youtube_model::matches(query),
+            Tab::Kick => kick_model::matches(query),
             Tab::Plugins => plugins_model::filter(query),
             Tab::Commands => filter_search_results(
                 &commands_model::rows(chat.commands.custom_commands()),
@@ -540,6 +545,7 @@ impl SettingsWindow {
             Tab::Hotkeys => self.hotkeys_page(cx),
             Tab::Moderation => self.moderation_page(window, cx),
             Tab::YouTube => self.youtube_page(page_ctx, window, cx),
+            Tab::Kick => self.kick_page(cx),
             Tab::Plugins => self.plugins_page(cx),
             Tab::About => self.about_page(page_ctx, cx),
             Tab::Ignores => self.ignores_page(page_ctx, window, cx),

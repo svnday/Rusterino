@@ -126,14 +126,15 @@ fn now() -> u64 {
 }
 
 /// The page where the user allows the app, to open in their browser.
-/// `client_id` is [`CLIENT_ID`], `state` and `challenge` come from
-/// `chatterino-signin`.
-pub fn authorize_url(client_id: &str, state: &str, challenge: &str) -> String {
-    let mut url = reqwest::Url::parse(AUTHORIZE).expect("a valid address");
+/// `client_id` is [`CLIENT_ID`], the rest comes from `chatterino-signin`.
+/// Kick only takes [`REDIRECT_URI`] as the `redirect_uri`.
+pub fn authorize_url(client_id: &str, redirect_uri: &str, state: &str, challenge: &str) -> String {
+    let page = crate::resolve(AUTHORIZE);
+    let mut url = reqwest::Url::parse(&page).expect("a valid address");
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", client_id)
-        .append_pair("redirect_uri", REDIRECT_URI)
+        .append_pair("redirect_uri", redirect_uri)
         .append_pair("scope", &SCOPES.join(" "))
         .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256")
@@ -238,7 +239,7 @@ mod tests {
 
     #[test]
     fn the_sign_in_page() {
-        let url = authorize_url("ID+1", "st&ate", "chal-lenge_");
+        let url = authorize_url("ID+1", REDIRECT_URI, "st&ate", "chal-lenge_");
         assert_eq!(
             url,
             "https://id.kick.com/oauth/authorize?response_type=code&client_id=ID%2B1\

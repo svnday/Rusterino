@@ -51,6 +51,12 @@ in the next stable release.
   Chats, Super Stickers and memberships. YouTube support is experimental, and
   the page says what YouTube can't do: undo a timeout, or lift bans made
   elsewhere.
+- **Kick sign-in** (both renderers): the new Settings > Kick page signs you in
+  on Kick's own page, so Rusterino never sees your password. Kick only lets
+  apps with a server do that, so the sign-in goes through a small one of
+  Rusterino's, which passes it on and doesn't keep it. Your sign-in is kept in
+  Windows Credential Manager. Reading Kick chats still needs no account. Kick
+  support is experimental, and the page says so.
 
 ## 0.3.0
 

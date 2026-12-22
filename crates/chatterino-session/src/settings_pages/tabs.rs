@@ -18,6 +18,8 @@ pub enum Tab {
     ExternalTools,
     /// Rusterino's: sending and moderating on YouTube.
     YouTube,
+    /// Rusterino's: the same for Kick.
+    Kick,
     Plugins,
     Gpui,
     /// Rusterino's GPUI theme customizer.
@@ -69,7 +71,7 @@ const fn t(tab: Tab, name: &'static str, icon: &'static str, gap: Gap) -> TabEnt
 }
 
 /// `SettingsDialog::addTabs`, in the same order and sections.
-pub const TABS: [TabEntry; 17] = [
+pub const TABS: [TabEntry; 18] = [
     t(Tab::General, "General", "about.svg", Gap::None),
     t(Tab::Accounts, "Accounts", "accounts.svg", Gap::Section),
     t(Tab::Nicknames, "Nicknames", "accounts.svg", Gap::None),
@@ -97,6 +99,7 @@ pub const TABS: [TabEntry; 17] = [
         Gap::None,
     ),
     t(Tab::YouTube, "YouTube", "youtube.svg", Gap::None),
+    t(Tab::Kick, "Kick", "kick.svg", Gap::None),
     t(Tab::Plugins, "Plugins", "plugins.svg", Gap::None),
     t(Tab::Gpui, "GPUI", "plugins.svg", Gap::Section),
     t(
@@ -161,6 +164,7 @@ mod tests {
                 "Live Notifications",
                 "External tools",
                 "YouTube",
+                "Kick",
                 "Plugins",
                 "GPUI",
                 "GPUI Customization",

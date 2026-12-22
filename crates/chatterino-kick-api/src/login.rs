@@ -151,6 +151,18 @@ impl Login {
         self.inner.state().tokens.allows(scope)
     }
 
+    /// When the user signed in, in milliseconds since 1970, which tells
+    /// their sign-ins apart. A later one can take this one's place, when it
+    /// was made in another copy of the app.
+    pub fn signed_in_at(&self) -> u64 {
+        self.inner.state().signed_in_at
+    }
+
+    /// Whether this is a clone of `other`.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Whether it was signed out, here or in another copy of the app.
     pub fn is_signed_out(&self) -> bool {
         self.inner.state().signed_out

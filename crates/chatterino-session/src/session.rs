@@ -24,6 +24,7 @@ use tokio::runtime::Handle;
 use crate::Repaint;
 use crate::accounts::{self, Account};
 use crate::emotes::EmoteLoader;
+use crate::kick_account::KickAccount;
 use crate::twitch_services::TwitchServices;
 use crate::youtube_account::YouTubeAccount;
 use crate::youtube_actions::YouTubeActions;
@@ -147,6 +148,8 @@ pub struct Session {
     pub youtube_account: YouTubeAccount,
     /// Sending and moderating in YouTube chats.
     pub(crate) youtube_actions: YouTubeActions,
+    /// The Kick sign-in.
+    pub kick_account: KickAccount,
 }
 
 /// What an empty input box says.
@@ -267,6 +270,8 @@ impl Session {
             YouTubeAccount::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
         let youtube_actions =
             YouTubeActions::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
+        let kick_account =
+            KickAccount::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
         Self {
             runtime,
             repaint,
@@ -297,6 +302,7 @@ impl Session {
             browser,
             youtube_account,
             youtube_actions,
+            kick_account,
         }
     }
 
@@ -643,10 +649,12 @@ impl Session {
         }
     }
 
-    /// Call when the app closes: the logs get their closing lines.
+    /// Call when the app closes: the logs get their closing lines, and what
+    /// is under way with a login is finished.
     pub fn shutdown(&mut self) {
         self.youtube_actions.shutdown();
         self.logger.shutdown();
+        self.kick_account.shutdown();
     }
 
     /// Applies what arrived from Twitch and the background services since
@@ -670,6 +678,7 @@ impl Session {
         }
         self.youtube_account.poll();
         self.sync_youtube_login();
+        self.kick_account.poll();
         pumped.events += self.youtube.poll(&mut self.state, &self.settings);
         pumped.events += self.apply_youtube_outcomes();
         pumped.events += self
