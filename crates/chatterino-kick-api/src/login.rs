@@ -1,7 +1,7 @@
 //! A signed-in user, whose tokens are renewed as needed.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chatterino_signin::{EntryLock, Secret, SecretStore, StoreError, random_state};
 use tokio::sync::watch;
@@ -38,6 +38,7 @@ struct Inner {
 struct State {
     /// See [`Kept::sign_in`].
     sign_in: String,
+    signed_in_at: u64,
     tokens: Tokens,
     /// When this app got them, if that wasn't at the start.
     got_at: Option<Instant>,
@@ -72,9 +73,14 @@ impl Login {
     /// A login that was just made. It ends with the app unless it gets
     /// [an entry](Self::keep_in).
     pub fn new(server: SignInServer, tokens: Tokens) -> Self {
-        // Only has to be different each time.
-        let sign_in = random_state();
-        Self::with(server, Kept { sign_in, tokens }, None)
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let kept = Kept {
+            // Only has to be different each time.
+            sign_in: random_state(),
+            signed_in_at: now.as_millis().try_into().unwrap_or(u64::MAX),
+            tokens,
+        };
+        Self::with(server, kept, None)
     }
 
     /// The login kept in `store` as `entry`, if there is one.
@@ -99,6 +105,7 @@ impl Login {
             entry,
             older: None,
             sign_in: kept.sign_in,
+            signed_in_at: kept.signed_in_at,
             tokens: kept.tokens,
             got_at: None,
             over: None,
@@ -366,6 +373,7 @@ impl Inner {
                 }
                 Kept {
                     sign_in: state.sign_in.clone(),
+                    signed_in_at: state.signed_in_at,
                     tokens: state.tokens.clone(),
                 }
             };
@@ -381,10 +389,10 @@ impl Inner {
     async fn forget(self: &Arc<Self>, lock: Lock, is_last: bool) -> Result<(), StoreError> {
         let inner = self.clone();
         on_keychain_thread(move || {
-            let _lock = lock;
             let Some(entry) = inner.state().entry.clone() else {
                 return Ok(());
             };
+            let _lock = lock.or_else(|| entry.try_lock().map(Arc::new));
             let theirs = match entry.load() {
                 Ok(theirs) => Some(theirs),
                 // Whatever it is, nobody can use it.
@@ -396,6 +404,8 @@ impl Inner {
                 let was_kept = state.saved.is_some();
                 match theirs {
                     Some(theirs) if was_kept => state.catch_up(theirs),
+                    // It couldn't be saved, but one that came after it could.
+                    Some(Some(newer)) if newer.signed_in_at > state.signed_in_at => state.leave(),
                     Some(Some(older)) => state.older = Some(older.tokens.refresh),
                     _ => {}
                 }
@@ -475,6 +485,7 @@ impl State {
         };
         if theirs.tokens != *saved {
             self.sign_in = theirs.sign_in;
+            self.signed_in_at = theirs.signed_in_at;
             self.tokens = theirs.tokens.clone();
             self.got_at = Some(Instant::now());
         }

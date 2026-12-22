@@ -671,6 +671,28 @@ async fn an_older_login_of_the_user_ends_too() {
 }
 
 #[tokio::test]
+async fn a_newer_login_of_the_user_stays() {
+    let kick = Kick::start(|seen| or_revoke(seen, after_renewal)).await;
+    let store = SecretStore::in_memory();
+    let server = SignInServer::with_base_url(&kick.url);
+    let long = "x".repeat(3000);
+    let login = Login::new(server, tokens("access-1", &long, 3600));
+    let unsaved = login.keep_in(store.clone(), ENTRY).await;
+    assert_eq!(unsaved, Err(StoreError::TooLong));
+    // It is signed out, but nothing comes of that until the next one is in.
+    drop(login.sign_out());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let new = sign_in(&kick, tokens("access-9", "refresh-9", 3600), &store).await;
+    login.settle().await;
+    assert_eq!(revoked(&kick), [long.as_str()]);
+    assert_eq!(kept(&store).as_deref(), Some("refresh-9"));
+    login.sign_out().await.unwrap();
+    assert_eq!(kept(&store).as_deref(), Some("refresh-9"));
+    new.login().sign_out().await.unwrap();
+    assert_eq!(kept(&store), None);
+}
+
+#[tokio::test]
 async fn a_renewal_never_brings_back_a_login() {
     // Another copy that doesn't wait: it signs out, or someone else in, while
     // Kick is answering.

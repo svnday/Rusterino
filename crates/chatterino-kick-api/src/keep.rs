@@ -22,6 +22,9 @@ pub(crate) struct Kept {
     /// Tells apart two sign-ins of the same user, which share an entry.
     /// Renewing keeps it.
     pub sign_in: String,
+    /// When that was, in Unix milliseconds.
+    #[serde(default)]
+    pub signed_in_at: u64,
     pub tokens: Tokens,
 }
 
@@ -48,6 +51,12 @@ impl Entry {
 
     pub fn forget(&self) -> Result<(), StoreError> {
         self.store.forget(&self.name)
+    }
+
+    /// Keeps other copies of the app from changing the entry, if none has it
+    /// locked right now.
+    pub fn try_lock(&self) -> Option<EntryLock> {
+        self.store.try_lock(&self.name).ok().flatten()
     }
 
     /// Waits until no other copy of the app is changing the entry. If that
