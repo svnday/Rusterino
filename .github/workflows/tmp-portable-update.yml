@@ -1,0 +1,64 @@
+name: tmp portable update e2e
+on:
+  push:
+    branches: [claude/project-thread-odpfmk]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      CHATTERINO_WINDOWS_RESOURCES: "1"
+      CARGO_TERM_COLOR: always
+      RUSTERINO_RELEASE_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - run: cargo build --release -p chatterino-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built
+          path: target/release/rusterino.exe
+  unit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tmp-unit
+      - shell: pwsh
+        run: |
+          cargo test -p chatterino-session updates
+          if ($LASTEXITCODE) { exit 1 }
+          # Without the quotes the new test has to fail.
+          $f = 'crates/chatterino-session/src/updates.rs'
+          $q = '"/LOG=`"$($Log).setup.txt`""'
+          $t = [IO.File]::ReadAllText($f); if (-not $t.Contains($q)) { throw 'not found' }
+          [IO.File]::WriteAllText($f, $t.Replace($q, '"/LOG=$($Log).setup.txt"'))
+          cargo test -p chatterino-session log_path_with_a_space
+          if ($LASTEXITCODE -eq 0) { throw 'passes without the fix' }
+          Write-Host 'fails without the fix, as it should'; exit 0
+  e2e:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [installer-space, installer-space-old, plain, installer]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: built
+      - shell: pwsh
+        run: .CI/tmp-e2e.ps1 -Case ${{ matrix.case }}
