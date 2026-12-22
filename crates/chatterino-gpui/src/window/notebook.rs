@@ -101,6 +101,9 @@ pub(super) struct TabDrag {
     start: (f32, f32),
     pointer: (f32, f32),
     title: SharedString,
+    /// The zoom `size` was worked out at: a group's panel can have less
+    /// than the tabs.
+    zoom: f32,
     /// Picked up from a group's panel: a click (no drag) pins it.
     from_panel: bool,
 }
@@ -316,8 +319,7 @@ impl ChatWindow {
             let status = state.status.clone();
             // Capped, so a long error doesn't push the buttons over the
             // tabs in a narrow window; the full text is its tooltip.
-            let width =
-                (text_width(&status, zoom, window) + 16.0 * zoom).min(STATUS_MAX_WIDTH * zoom);
+            let width = (text_width(&status, zoom, window) + 16.0 * zoom).min(STATUS_MAX_WIDTH);
             let tooltip = SharedString::from(status.clone());
             buttons.push((
                 width,
@@ -466,7 +468,8 @@ impl ChatWindow {
             location,
             width,
             height,
-            scale: zoom,
+            // A docked split's empty strip only takes room from the chat.
+            scale: if docked { 1.0 } else { zoom },
             tab_widths: &widths,
             buttons: &button_widths,
             show_tabs: !self.notebook.tabs_hidden && !docked,
@@ -645,6 +648,7 @@ impl ChatWindow {
                     _ => false,
                 };
                 let (w, h) = d.size;
+                let z = zoomed(d.zoom);
                 // Hung off the pointer away from the strip, so the strip
                 // (and the drop marker) stays in view.
                 let (dx, dy) = ghost_offset(view.location, w, h);
@@ -683,7 +687,7 @@ impl ChatWindow {
                     root = root.child(
                         div()
                             .absolute()
-                            .left(px(ghost.x.min(view.size.0 - 180.0 * view.zoom).max(2.0)))
+                            .left(px(ghost.x.min(view.size.0 - 180.0 * d.zoom).max(2.0)))
                             .top(px(ghost.y + ghost.h) + z(4.0))
                             .px(z(6.0))
                             .py(z(2.0))
@@ -1173,6 +1177,7 @@ impl ChatWindow {
                         n if n > 1 && this.in_multi(uid) => format!("{n} chats").into(),
                         _ => title.clone(),
                     },
+                    zoom,
                     from_panel: false,
                 });
                 cx.notify();

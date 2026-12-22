@@ -71,10 +71,11 @@ fn stack(count: usize, zoom: f32) -> (Vec<(f32, f32)>, f32) {
     (out, (PAD + rows_height + GAP + ACTIONS_HEIGHT + PAD) * zoom)
 }
 
-/// The panel's zoom: the tabs', but no bigger than fits its row of
-/// actions (`actions_width` wide at zoom 1) in the window.
-fn panel_zoom(zoom: f32, actions_width: f32, window_width: f32) -> f32 {
-    let fits = (window_width - 8.0) / actions_width;
+/// The panel's zoom: the tabs', but no more than makes a panel of `size`
+/// (at zoom 1) fill the `room` it has. It can't scroll, and its last
+/// chats and its actions must stay in the window.
+fn panel_zoom(zoom: f32, size: (f32, f32), room: (f32, f32)) -> f32 {
+    let fits = (room.0 / size.0).min(room.1 / size.1);
     zoom.min(fits.max(1.0))
 }
 
@@ -141,16 +142,27 @@ impl ChatWindow {
             + 48.0
             + 2.0 * GAP
             + 2.0 * PAD;
-        let zoom = panel_zoom(view.zoom, actions_width, win_w);
-        let (pad, gap, actions_height) = (PAD * zoom, GAP * zoom, ACTIONS_HEIGHT * zoom);
         let widest = members
             .iter()
-            .map(|&i| tabs[i].label_width(zoom, window) + 40.0 * zoom + 2.0 * pad)
+            .map(|&i| tabs[i].label_width(1.0, window) + 40.0 + 2.0 * PAD)
             .fold(0.0, f32::max);
+        let content_width = actions_width.max(widest.min(320.0));
+        // Beside the group's item, up to 4 px from the window's edges.
+        let room = match view.location {
+            TabLocation::Top => (win_w - 8.0, win_h - 4.0 - (anchor.y + anchor.h + 2.0)),
+            TabLocation::Bottom => (win_w - 8.0, anchor.y - 2.0 - view.top),
+            TabLocation::Left => (
+                win_w - 4.0 - (anchor.x + anchor.w + 2.0),
+                win_h - 4.0 - view.top,
+            ),
+            TabLocation::Right => (anchor.x - 2.0 - 4.0, win_h - 4.0 - view.top),
+        };
+        let size = (content_width, stack(members.len(), 1.0).1);
+        let zoom = panel_zoom(view.zoom, size, room);
+        let (pad, gap, actions_height) = (PAD * zoom, GAP * zoom, ACTIONS_HEIGHT * zoom);
         let width = anchor
             .w
-            .max(actions_width * zoom)
-            .max(widest.min(320.0 * zoom))
+            .max(content_width * zoom)
             .min((win_w - 8.0).max(120.0));
         let inner = width - 2.0 * pad;
         let (offsets, height) = stack(members.len(), zoom);
@@ -428,6 +440,7 @@ impl ChatWindow {
                     start: at,
                     pointer: at,
                     title: title.clone(),
+                    zoom,
                     from_panel: true,
                 });
                 cx.notify();
@@ -533,10 +546,12 @@ mod tests {
 
     #[test]
     fn the_panel_zooms_only_as_far_as_it_fits() {
-        assert_eq!(panel_zoom(1.5, 350.0, 1000.0), 1.5);
-        assert_eq!(panel_zoom(2.0, 350.0, 533.0), 1.5);
-        // A narrow window never shrinks it below zoom 1; zooming out does.
-        assert_eq!(panel_zoom(2.0, 350.0, 200.0), 1.0);
-        assert_eq!(panel_zoom(0.5, 350.0, 200.0), 0.5);
+        let size = (350.0, 300.0);
+        assert_eq!(panel_zoom(1.5, size, (1000.0, 1000.0)), 1.5);
+        assert_eq!(panel_zoom(2.0, size, (525.0, 1000.0)), 1.5);
+        assert_eq!(panel_zoom(2.0, size, (1000.0, 360.0)), 1.2);
+        // Too little room never shrinks it below zoom 1; zooming out does.
+        assert_eq!(panel_zoom(2.0, size, (200.0, -5.0)), 1.0);
+        assert_eq!(panel_zoom(0.5, size, (200.0, 100.0)), 0.5);
     }
 }
