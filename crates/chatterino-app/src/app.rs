@@ -15,7 +15,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use chatterino_core::channel_pick::{self, ChannelPick};
-use chatterino_core::layout::{Direction, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab};
+use chatterino_core::layout::{
+    Direction, Landing, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
+};
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
@@ -125,6 +127,8 @@ enum SplitAction {
     AddSibling(SplitId),
     /// The header was dragged far enough to pick the split up.
     StartDrag(SplitId),
+    /// The header was clicked.
+    FocusInput(SplitId),
     /// An overlay button: a new split on that side.
     Insert(SplitId, Direction),
     Chat(SplitId, ChatAction),
@@ -283,8 +287,7 @@ struct SplitDrag {
     /// Set when the drag ends this frame: `true` for Escape (it stays where
     /// it was), `false` for a release (drop where the preview is).
     ended: Option<bool>,
-    /// The window (uid) and the place in its selected tab it would land.
-    hover: Option<(u64, Option<Vec<usize>>, Direction)>,
+    hover: Option<Landing>,
 }
 
 /// The Ctrl+Alt overlay buttons (`SplitOverlayButton`).
@@ -330,6 +333,8 @@ pub struct ChatterinoApp {
     command_items: Vec<chatterino_core::completion::CommandItem>,
     /// The split that was clicked or typed in last (`selected split`).
     focused: Option<SplitId>,
+    /// The split whose input box gets the keys when it is drawn next.
+    focus_input: Option<SplitId>,
     /// Per window, the selected tab and whether the window had focus last
     /// frame, to notice when splits are left (last read message line).
     last_read_watch: HashMap<u64, (Option<u64>, bool)>,
@@ -342,6 +347,9 @@ pub struct ChatterinoApp {
     dismissed_polls: HashMap<SplitId, HashSet<String>>,
     dragging: Option<ResizeHandle>,
     split_drag: Option<SplitDrag>,
+    /// The mouse press that started the last drag: the window's uid, and
+    /// when it was.
+    split_drag_press: Option<(u64, f64)>,
     /// The settings generation highlights and ignores were last built
     /// from (`HighlightController::rebuildChecks` on change).
     applied_settings_generation: Option<u64>,
@@ -491,6 +499,7 @@ impl ChatterinoApp {
             command_items: Vec::new(),
             favourite_emotes: session.settings.get(&keys::FAVOURITE_EMOTES),
             focused: None,
+            focus_input: None,
             last_read_watch: HashMap::new(),
             channel_dialog: None,
             room_mode_prompt: None,
@@ -498,6 +507,7 @@ impl ChatterinoApp {
             dismissed_polls: HashMap::new(),
             dragging: None,
             split_drag: None,
+            split_drag_press: None,
             applied_settings_generation: None,
             filter_records: Vec::new(),
             select_filters: None,
@@ -909,6 +919,7 @@ impl ChatterinoApp {
             .iter()
             .filter(|t| left.contains(&t.uid.0))
             .flat_map(|t| t.splits.splits().into_iter().map(|s| s.id))
+            // Not the dragged one: it looks gone until it is dropped.
             .filter(|id| Some(*id) != held)
             .collect();
         for id in splits {
@@ -2301,8 +2312,15 @@ impl ChatterinoApp {
             }
         }
 
-        // Dividers (`ResizeHandle`).
-        for (i, handle) in placement.handles.iter().enumerate() {
+        // Dividers (`ResizeHandle`). Not during a split's drag: they are
+        // those of the tab without it.
+        let handles = if dragging_split {
+            self.dragging = None;
+            &[]
+        } else {
+            placement.handles.as_slice()
+        };
+        for (i, handle) in handles.iter().enumerate() {
             let rect = to_egui(handle.rect);
             let response = ui.interact(rect, ui.scope_id().with(("handle", i)), Sense::drag());
             if response.hovered() || response.dragged() {
@@ -2424,6 +2442,9 @@ impl ChatterinoApp {
                 SplitAction::AddSibling(id) => self.append_new_split(Some(id)),
                 SplitAction::Insert(id, direction) => self.insert_new_split(Some((id, direction))),
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
+                // In the next frame: in this one, egui takes the focus
+                // from whatever wasn't clicked.
+                SplitAction::FocusInput(id) => self.focus_input = Some(id),
                 SplitAction::Chat(id, ChatAction::GoToMessage { message_id }) => {
                     self.go_to_message(id, &message_id, true);
                 }
@@ -2450,9 +2471,20 @@ impl ChatterinoApp {
         if self.split_drag.is_some() || self.window().docked.is_some() {
             return;
         }
+        // One press starts one drag. The header still counts as dragged
+        // when this window didn't hear the drag end: with Escape in
+        // another window, or a release outside.
+        let window = self.window().uid.0;
+        let pressed = self.ctx.input(|i| i.pointer.press_start_time());
+        let press = pressed.map(|time| (window, time));
+        if press.is_some() && press == self.split_drag_press {
+            self.ctx.stop_dragging();
+            return;
+        }
+        self.split_drag_press = press;
         self.split_drag = Some(SplitDrag {
             split,
-            window: self.window().uid.0,
+            window,
             pointer: None,
             over: None,
             ended: None,
@@ -2565,6 +2597,9 @@ impl ChatterinoApp {
         }
         if title_response.double_clicked() {
             action = Some(SplitAction::ChangeChannel(id));
+        } else if title_response.clicked() {
+            // SplitHeader::mousePressEvent.
+            action = Some(SplitAction::FocusInput(id));
         }
         // `thumbnailSizeStream`: a live channel's tooltip shows the stream.
         let thumbnail = channel
@@ -2853,6 +2888,9 @@ impl ChatterinoApp {
         // The hidden box is the split's focus proxy, so typing in a
         // focused split still goes there.
         if input_hidden && focused_split && input_ui.ctx().memory(|m| m.focused().is_none()) {
+            input_ui.ctx().memory_mut(|m| m.request_focus(input_id));
+        }
+        if self.focus_input.take_if(|split| *split == id).is_some() {
             input_ui.ctx().memory_mut(|m| m.request_focus(input_id));
         }
         let now = std::time::Instant::now();
@@ -3410,6 +3448,7 @@ impl ChatterinoApp {
         }
 
         self.track_selected_window(&ctx);
+        self.drag_takes_keys(&ctx);
         self.update_drag_pointer(&ctx);
         self.perf.part("setup");
         self.update_tab_highlights();

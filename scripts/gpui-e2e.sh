@@ -212,6 +212,7 @@ fi
 # Dragging a split, in a fresh app with its own folder and window layout.
 # Whatever happens in the middle of a drag, the split has a place in the saved
 # layout: the tab it came from, until it's dropped.
+[ "$failures" -eq 0 ] || dump_debug # While the app that failed is here.
 kill "$app" 2>/dev/null
 wait "$app" 2>/dev/null
 export HOME=$HOME/drag
@@ -261,25 +262,51 @@ xdotool windowfocus --sync "$main" 2>/dev/null
 read -r mx my mw mh <<<"$(geometry "$main")"
 sleep 5
 
-# Grab b2 by its header (the right half, below the tabs), then go along the
-# tabs until the pointer opens C.
-xdotool mousemove $((mx + mw * 58 / 100)) $((my + 45)); sleep 0.3
-xdotool mousedown 1; sleep 0.2
-for d in 4 10 16 24; do xdotool mousemove $((mx + mw * 58 / 100 + d)) $((my + 45 + d / 2)); sleep 0.15; done
-for x in $(seq 60 8 260); do
-  xdotool mousemove $((mx + x)) $((my + 12)); sleep 0.25
-  case "$(saved_layout)" in *"*C["*) break ;; esac
-done
+# Grabs the split on the right by its header, below the tabs.
+grab_split() {
+  xdotool mousemove $((mx + mw * 58 / 100)) $((my + 45)); sleep 0.3
+  xdotool mousedown 1; sleep 0.2
+  for d in 4 10 16 24; do xdotool mousemove $((mx + mw * 58 / 100 + d)) $((my + 45 + d / 2)); sleep 0.15; done
+}
+# Goes along the tabs until the pointer opens the tab $1.
+hover_tab() {
+  for _ in 1 2 3 4 5 6; do
+    for x in $(seq 16 8 120); do
+      xdotool mousemove $((mx + x)) $((my + 12)); sleep 0.25
+      case "$(saved_layout)" in *"*$1["*) return ;; esac
+    done
+  done
+}
+# To the right side of the shown tab's splits.
+move_right() {
+  for x in $((mw / 2)) $((mw - 60)) $((mw - 20)); do xdotool mousemove $((mx + x)) $((my + mh / 2)); sleep 0.3; done
+}
+close_tab_keys() { xdotool keydown ctrl keydown shift key w keyup shift keyup ctrl; sleep 1; }
+
+grab_split
+hover_tab C
 expect_layout "split drag: a hovered tab opens, the split still has its place" "B[b1 b2] *C[c1]"
 
-# Ctrl+Shift+W would close the tab, but the keys do nothing during a drag.
-xdotool keydown ctrl keydown shift key w keyup shift keyup ctrl; sleep 1
+close_tab_keys
 expect_layout "split drag: a hotkey doesn't close a tab" "B[b1 b2] *C[c1]"
 
-for x in $((mw / 2)) $((mw - 60)) $((mw - 20)); do xdotool mousemove $((mx + x)) $((my + mh / 2)); sleep 0.3; done
+move_right
 shot "split drag: over the right side of tab C"
+xdotool key Escape; sleep 0.5
+xdotool mouseup 1; sleep 0.5
+expect_layout "split drag: Escape leaves the split where it was" "B[b1 b2] *C[c1]"
+
+click $((mx + 14)) $((my + 12))
+expect_layout "split drag: a click opens the tab again" "*B[b1 b2] C[c1]"
+grab_split
+hover_tab C
+move_right
 xdotool mouseup 1
 expect_layout "split drag: the split moves where it's dropped" "B[b1] *C[c1 b2]"
+
+# The same keys as during the drag, now that it's over.
+close_tab_keys
+expect_layout "split drag: hotkeys work again after it" "*B[b1]"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"

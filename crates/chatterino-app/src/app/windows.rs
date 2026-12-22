@@ -12,7 +12,9 @@
 
 use std::collections::HashSet;
 
-use chatterino_core::layout::{Docked, ResizeHandle, SplitId, Window, WindowUid};
+use chatterino_core::layout::{
+    Direction, Docked, Landing, ResizeHandle, SplitId, Window, WindowUid,
+};
 use chatterino_core::popup_window;
 use chatterino_core::tab_history::TabHistory;
 use chatterino_session::browser::BrowserEvent;
@@ -397,6 +399,7 @@ impl ChatterinoApp {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
+                self.drag_takes_keys(ui.ctx());
                 if docked.is_none() {
                     self.title_bar_panel(ui, false);
                 }
@@ -564,10 +567,11 @@ impl ChatterinoApp {
         })
     }
 
-    /// A dragged split has the keyboard, as in Qt (`QBasicDrag::eventFilter`
-    /// "eats" every key): Escape ends the drag and the other keys do
-    /// nothing, so no hotkey closes or moves what is dragged or dropped on.
-    /// For a window's pass, before anything in it reads the keys.
+    /// A dragged split has the keyboard, as in Qt (`DoDragDrop` on Windows,
+    /// `QBasicDrag::eventFilter` on Linux): Escape ends the drag and the
+    /// other keys do nothing, so no hotkey closes or moves what is dragged
+    /// or dropped on. For a window's pass, before anything in it reads the
+    /// keys.
     pub(super) fn drag_takes_keys(&mut self, ctx: &egui::Context) {
         let Some(drag) = &mut self.split_drag else {
             return;
@@ -577,11 +581,14 @@ impl ChatterinoApp {
                 drag.ended = Some(true);
             }
             i.events.retain(|event| {
-                use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
-                let typed = matches!(event, Copy | Cut | Ime(_) | Paste(_) | Text(_));
-                !typed && !matches!(event, Key { pressed: true, .. })
+                use egui::Event::{Copy, Cut, Ime, Key, Paste, PasteImage, Text};
+                let typed = matches!(event, Copy | Cut | Ime(_) | Text(_));
+                let pasted = matches!(event, Paste(_) | PasteImage(_));
+                !typed && !pasted && !matches!(event, Key { pressed: true, .. })
             });
         });
+        // egui has read Tab and the arrows already.
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     }
 
     /// Ends a drag the origin window saw end this frame, once every window
@@ -596,11 +603,12 @@ impl ChatterinoApp {
 
     /// Where the dragged split would land in the window being drawn, or
     /// `None` when the mouse isn't over a place in it.
-    pub(super) fn set_drop_hover(
-        &mut self,
-        target: Option<(Option<Vec<usize>>, chatterino_core::layout::Direction)>,
-    ) {
-        let here = self.window().uid.0;
+    pub(super) fn set_drop_hover(&mut self, target: Option<(Option<Vec<usize>>, Direction)>) {
+        let window = self.window();
+        let (here, tab) = (window.uid, self.selected_tab_index());
+        let Some(tab) = window.tabs.get(tab).map(|t| t.uid) else {
+            return;
+        };
         let Some(drag) = &mut self.split_drag else {
             return;
         };
@@ -609,13 +617,19 @@ impl ChatterinoApp {
         if drag.ended.is_some() {
             return;
         }
-        let placed = drag.pointer.is_some() || drag.window == here;
+        let placed = drag.pointer.is_some() || drag.window == here.0;
         match target {
-            Some((node, direction)) => drag.hover = Some((here, node, direction)),
-            None if placed && drag.hover.as_ref().is_some_and(|h| h.0 == here) => {
-                drag.hover = None;
+            Some((node, direction)) => {
+                drag.hover = Some(Landing {
+                    window: here,
+                    tab,
+                    node,
+                    direction,
+                });
             }
-            None => {}
+            None => {
+                drag.hover.take_if(|h| placed && h.window.0 == here.0);
+            }
         }
     }
 
@@ -626,15 +640,16 @@ impl ChatterinoApp {
         let Some(drag) = self.split_drag.take() else {
             return;
         };
-        let Some((uid, node, direction)) = drag.hover else {
+        let Some(landing) = drag.hover else {
             return;
         };
-        let layout = &mut self.session.layout;
-        if !layout.move_split(drag.split, WindowUid(uid), node.as_deref(), direction) {
+        if !self.session.layout.move_split(drag.split, &landing) {
             return;
         }
         self.focused = Some(drag.split);
-        if uid != self.window().uid.0 {
+        self.focus_input = Some(drag.split);
+        let uid = landing.window.0;
+        if uid != drag.window {
             // The window it landed in comes to the front with it.
             self.selected_window = uid;
             self.dialogs_window = uid;

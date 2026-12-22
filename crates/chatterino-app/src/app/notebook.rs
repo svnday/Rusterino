@@ -375,7 +375,6 @@ impl ChatterinoApp {
     /// and account buttons, the divider line, and the selected tab's
     /// splits in the rest (`Notebook::performLayout`).
     pub(super) fn notebook_ui(&mut self, ui: &mut egui::Ui) {
-        self.drag_takes_keys(ui.ctx());
         self.watch_last_read(ui.ctx());
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, ui.visuals().panel_fill);

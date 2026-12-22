@@ -1164,7 +1164,10 @@ impl ChatWindow {
         if self.window().main {
             self.window_handle = Some(window.window_handle());
         }
-        self.track_focused_split(window, cx);
+        // A split that is about to get the focus keeps its claim.
+        if self.drawing_selected() && !self.focus_input {
+            self.track_focused_split(window, cx);
+        }
         self.note_pointer(window);
         if let Some(style) = &mut self.moderation_style {
             style.pixels_per_point = window.scale_factor();
@@ -1182,7 +1185,9 @@ impl ChatWindow {
                 self.focus_input = false;
             } else if self.focus_login(window, cx) {
                 // The login dialog keeps the keys.
-            } else if std::mem::take(&mut self.focus_input)
+            } else if self.dragged_split().is_none()
+                // A drag has the keys until it ends.
+                && std::mem::take(&mut self.focus_input)
                 && self.prompt.is_none()
                 && !self.overlay_open()
             {

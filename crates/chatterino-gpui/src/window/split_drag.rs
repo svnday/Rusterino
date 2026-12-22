@@ -5,14 +5,15 @@
 //! The mouse belongs to the window the drag started in until the button
 //! is let go (Windows and X11 capture it), so that window follows the
 //! pointer and keeps it in screen coordinates; every window then shows
-//! where the split would land in it.
+//! where the split would land in it. On Windows a click of another button
+//! ends the capture. The window under the pointer then follows a split.
 
 use chatterino_core::layout::{
-    self, Direction, DropTarget, Placement, Rect, ResizeHandle, SplitId, WindowUid,
+    self, DropTarget, Landing, Placement, Rect, ResizeHandle, SplitId, TabUid, WindowUid,
 };
 use gpui::{
-    Context, CursorStyle, Div, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
+    Context, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Window, canvas, div, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -37,18 +38,33 @@ pub(super) struct SplitDrag {
     window: u64,
     /// The mouse on the screen, in logical pixels.
     pointer: Point<Pixels>,
-    /// The window (uid) and the place in its selected tab it would land.
     hover: Option<Landing>,
-    /// Each window's drop places as last drawn, with where that window
-    /// is on the screen: the drop is decided where the button comes up.
-    targets: Vec<(u64, Point<Pixels>, Vec<DropTarget>)>,
+    /// Each window's drop places as last drawn: the drop is decided where
+    /// the button comes up.
+    targets: Vec<Places>,
     /// Escape ends the drag; the other keys do nothing meanwhile.
     _keys: gpui::Subscription,
 }
 
-/// A window (uid), and a place in its selected tab: next to the node at
-/// a path (`None` is the whole tab).
-type Landing = (u64, Option<Vec<usize>>, Direction);
+/// The drop places in the tab `tab` that the window `window` shows.
+struct Places {
+    window: u64,
+    tab: TabUid,
+    /// Where the window's splits start on the screen.
+    origin: Point<Pixels>,
+    targets: Vec<DropTarget>,
+}
+
+impl Places {
+    fn landing(&self, target: &DropTarget) -> Landing {
+        Landing {
+            window: WindowUid(self.window),
+            tab: self.tab,
+            node: target.node.clone(),
+            direction: target.direction,
+        }
+    }
+}
 
 /// A divider being dragged, in the window `window`.
 pub(super) struct Resize {
@@ -127,6 +143,9 @@ impl ChatWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        // The input that had the keys may be the dragged split's, which
+        // isn't drawn: no element hears of a modifier let go.
+        self.pause_modifiers_changed(event.modifiers, cx);
         if !event.dragging() {
             // The button came up where nothing told us.
             self.mouse_released(
@@ -156,10 +175,8 @@ impl ChatWindow {
                 }
             }
             Moving::Split(drag) => {
-                if drag.window == uid {
-                    drag.pointer = screen;
-                    cx.notify();
-                }
+                drag.pointer = screen;
+                cx.notify();
             }
             Moving::Divider(resize) => {
                 if resize.window == uid {
@@ -195,17 +212,17 @@ impl ChatWindow {
             return;
         }
         let this = cx.weak_entity();
-        // The drag has the keyboard, as in Qt (`QBasicDrag::eventFilter`
-        // "eats" every key), so no hotkey closes or moves what is
-        // dragged or dropped on. A modifier on its own still counts, for
-        // what is paused while it is held.
+        // The drag has the keyboard, as in Qt (`DoDragDrop` on Windows,
+        // `QBasicDrag::eventFilter` on Linux), so no hotkey closes or
+        // moves what is dragged or dropped on.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
-            if event.keystroke.is_modifier_key() {
-                return;
-            }
             cx.stop_propagation();
-            if is_escape(&event.keystroke) {
-                this.update(cx, |this, cx| this.cancel_split_drag(cx)).ok();
+            if event.keystroke.key == "escape" {
+                this.update(cx, |this, cx| {
+                    this.pause_modifiers_changed(event.keystroke.modifiers, cx);
+                    this.cancel_split_drag(cx);
+                })
+                .ok();
             }
         });
         self.moving = Moving::Split(Box::new(SplitDrag {
@@ -228,7 +245,9 @@ impl ChatWindow {
         let source = match &self.moving {
             Moving::Nothing => return,
             Moving::Pressed(press) => press.window,
-            Moving::Split(drag) => drag.window,
+            // Whichever window hears it: a drag that goes on without the
+            // button keeps the keyboard.
+            Moving::Split(_) => uid,
             Moving::Divider(resize) => resize.window,
         };
         if source != uid {
@@ -242,7 +261,7 @@ impl ChatWindow {
                 }
                 // The header's click isn't a click after a drag.
                 self.drag_ended = true;
-                self.drop_split(*drag);
+                self.drop_split(*drag, cx);
                 self.layout_changed(cx);
             }
             Moving::Divider(_) => {
@@ -283,9 +302,9 @@ impl ChatWindow {
         let layout = &self.session.layout;
         match &mut self.moving {
             Moving::Split(drag) if layout.has_split(drag.split) => {
-                let open = |uid: u64| layout.index_of(WindowUid(uid)).is_some();
-                drag.targets.retain(|(uid, _, _)| open(*uid));
-                drag.hover.take_if(|(uid, _, _)| !open(*uid));
+                let open = |uid: WindowUid| layout.index_of(uid).is_some();
+                drag.targets.retain(|places| open(WindowUid(places.window)));
+                drag.hover.take_if(|landing| !open(landing.window));
             }
             Moving::Split(_) => {
                 self.drag_ended = true;
@@ -305,15 +324,29 @@ impl ChatWindow {
         }
     }
 
-    fn drop_split(&mut self, drag: SplitDrag) {
-        let Some((uid, node, direction)) = drag.hover else {
+    fn drop_split(&mut self, drag: SplitDrag, cx: &mut Context<Self>) {
+        let Some(landing) = drag.hover else {
             return;
         };
-        let layout = &mut self.session.layout;
-        if layout.move_split(drag.split, WindowUid(uid), node.as_deref(), direction) {
-            self.focus_split = Some(drag.split);
-            // Typing goes to the window it landed in.
-            self.select_window(uid);
+        if !self.session.layout.move_split(drag.split, &landing) {
+            return;
+        }
+        self.focus_split = Some(drag.split);
+        let uid = landing.window;
+        if uid.0 == drag.window {
+            return;
+        }
+        // Typing goes to the window it landed in.
+        self.select_window(uid.0);
+        let handle = if self.window().main {
+            self.window_handle
+        } else {
+            self.popup_handle(uid)
+        };
+        if let Some(handle) = handle {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
         }
     }
 
@@ -342,7 +375,10 @@ impl ChatWindow {
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                         if phase.bubble() && event.button == MouseButton::Left {
                             let pos = (event.position.x.as_f32(), event.position.y.as_f32());
-                            released.update(cx, |this, cx| this.mouse_released(uid, pos, cx));
+                            released.update(cx, |this, cx| {
+                                this.pause_modifiers_changed(event.modifiers, cx);
+                                this.mouse_released(uid, pos, cx);
+                            });
                         }
                     });
                 },
@@ -366,7 +402,8 @@ impl ChatWindow {
         let here = self.window().uid.0;
         let colors = &self.theme.splits;
         let mut overlay = div().absolute().size_full();
-        if let Moving::Split(drag) = &self.moving {
+        let shown = self.window().tabs.get(self.selected_tab()).map(|t| t.uid);
+        if let (Moving::Split(drag), Some(tab)) = (&self.moving, shown) {
             let origin = window.bounds().origin + self.page_origin(here);
             let local = drag.pointer - origin;
             let (x, y) = (local.x.as_f32(), local.y.as_f32());
@@ -385,15 +422,20 @@ impl ChatWindow {
             // Another window's hover stands until the mouse is over this
             // one's splits.
             if let Moving::Split(drag) = &mut self.moving {
-                drag.targets.retain(|(uid, _, _)| *uid != here);
-                drag.targets.push((here, origin, targets));
+                let places = Places {
+                    window: here,
+                    tab,
+                    origin,
+                    targets,
+                };
                 match target {
-                    Some(t) => drag.hover = Some((here, t.node, t.direction)),
-                    None if drag.hover.as_ref().is_some_and(|h| h.0 == here) => {
-                        drag.hover = None;
+                    Some(t) => drag.hover = Some(places.landing(&t)),
+                    None => {
+                        drag.hover.take_if(|h| h.window.0 == here);
                     }
-                    None => {}
                 }
+                drag.targets.retain(|places| places.window != here);
+                drag.targets.push(places);
             }
             return overlay.cursor(CursorStyle::ClosedHand);
         }
@@ -437,21 +479,14 @@ fn drag_target(drag: &SplitDrag) -> Option<Option<Landing>> {
     if drag.targets.is_empty() {
         return None;
     }
-    let source = drag
-        .targets
-        .iter()
-        .filter(|(uid, _, _)| *uid == drag.window);
-    let others = drag
-        .targets
-        .iter()
-        .filter(|(uid, _, _)| *uid != drag.window);
-    Some(source.chain(others).find_map(|(uid, origin, targets)| {
-        let local = drag.pointer - *origin;
+    let windows = drag.targets.iter();
+    let source = windows.clone().filter(|p| p.window == drag.window);
+    let others = windows.filter(|p| p.window != drag.window);
+    Some(source.chain(others).find_map(|places| {
+        let local = drag.pointer - places.origin;
         let (x, y) = (local.x.as_f32(), local.y.as_f32());
-        targets
-            .iter()
-            .find(|t| t.rect.contains(x, y))
-            .map(|t| (*uid, t.node.clone(), t.direction))
+        let target = places.targets.iter().find(|t| t.rect.contains(x, y))?;
+        Some(places.landing(target))
     }))
 }
 
@@ -463,8 +498,4 @@ fn place(rect: Rect) -> Div {
         .top(px(rect.y))
         .w(px(rect.w))
         .h(px(rect.h))
-}
-
-fn is_escape(keystroke: &Keystroke) -> bool {
-    keystroke.key == "escape" && !keystroke.modifiers.modified()
 }

@@ -158,7 +158,7 @@ impl ChatWindow {
             .iter()
             .filter(|t| left.contains(&t.uid.0))
             .flat_map(|t| t.splits.splits().into_iter().map(|s| s.id))
-            // A dragged one left before.
+            // Not the dragged one: it looks gone until it is dropped.
             .filter(|id| Some(*id) != self.dragged_split())
             .collect();
         for id in splits {

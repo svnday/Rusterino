@@ -76,8 +76,9 @@ in the next stable release.
   keeps its place in its tab until you drop it. Before, closing or moving a
   tab in the middle of a drag could replace another tab's chats, and in the
   GPUI renderer, closing the app then lost the split, and its overlay window
-  closed. Hotkeys do nothing during a drag, except Escape, which cancels it. A
-  dropped split now gets the same share of the space as the ones beside it.
+  closed. Keys do nothing during a drag, except Escape, which cancels it. A
+  dropped split now gets an equal share of the space, whatever size it had
+  before, and what you type next goes to it.
 
 ## 0.3.0
 

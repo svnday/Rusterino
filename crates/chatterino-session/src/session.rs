@@ -348,8 +348,8 @@ impl Session {
     }
 
     /// Joins the channels of the layout's splits and of `extra` (splits
-    /// that are shown but in no tab, such as one being dragged), and
-    /// leaves the others, like `TwitchIrcServer` does as channels are
+    /// that are shown but in no tab: an overlay stays open after its split
+    /// closes), and leaves the others, like `TwitchIrcServer` does as channels are
     /// created and released.
     pub fn sync_channels<'a>(&mut self, extra: impl Iterator<Item = &'a Split>) {
         let wanted: HashSet<String> = self
