@@ -1306,6 +1306,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatterino-youtube"
+version = "0.3.0"
+dependencies = [
+ "chatterino-providers",
+ "fastrand",
+ "flate2",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
