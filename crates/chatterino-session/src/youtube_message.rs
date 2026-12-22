@@ -75,13 +75,13 @@ pub fn apply(state: &mut ChatState, key: &str, actions: Vec<Action>, history: bo
             }
             Action::Replace { id, message } => {
                 if let Some(message) = convert(&message, show) {
-                    // The new one can have an ID of its own, but it's the
-                    // old one's place it takes.
-                    state.replace_site_message(key, &SiteMessage { id, ..message });
+                    state.replace_site_message(key, &id, &message);
                 } else {
                     state.delete_site_message(key, &id);
                 }
             }
+            // Joining again brings the last deletions once more.
+            Action::Delete { id } if is_gone(state, key, &id) => {}
             Action::Delete { id } => {
                 state.delete_site_message(key, &id);
             }
@@ -90,6 +90,14 @@ pub fn apply(state: &mut ChatState, key: &str, actions: Vec<Action>, history: bo
             }
         }
     }
+}
+
+/// Whether a message was deleted before.
+fn is_gone(state: &ChatState, key: &str, id: &str) -> bool {
+    let messages = state.channel(key).map(|c| &c.messages);
+    messages
+        .and_then(|messages| messages.iter().rev().find(|m| m.has_id(id)))
+        .is_some_and(|m| m.deleted || m.disabled)
 }
 
 /// The messages to show, without those removed again further on (a chat

@@ -39,6 +39,25 @@ pub const KINDS: [(&str, &str, &str); 8] = [
 pub const MULTI_NOTE: &str = "Show multiple channels in one split. From the input box, you can \
                               select an active/context channel to send messages in.";
 
+/// The chat meant by what was typed on a site's page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatTarget {
+    /// Its key ([`crate::platform`]).
+    pub key: String,
+    /// See [`Split::chat_name`].
+    pub name: Option<String>,
+}
+
+impl ChatTarget {
+    /// Makes `split` show it.
+    pub fn show_in(&self, split: &mut Split) {
+        split.set_chat(&self.key);
+        if self.name.is_some() {
+            split.chat_name.clone_from(&self.name);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelPick {
     /// One of [`KINDS`]: a site ([`Platform::id`]), a special channel or
@@ -77,6 +96,11 @@ impl ChannelPick {
             .filter(|_| kind == "multi")
             .unwrap_or_default();
         let text = match current {
+            // The whole key on a page that isn't its own, where a bare
+            // name would mean someone else.
+            Some(split) if split.kind != kind && split.platform().is_some() => {
+                split.channel.clone()
+            }
             Some(split) if Platform::from_id(kind).is_some() => {
                 short_name(&split.channel).to_owned()
             }
@@ -134,9 +158,9 @@ impl ChannelPick {
     }
 
     /// OK: makes `split` show what was picked, keeping its filters and
-    /// other settings. `chat` is the key of the chat that `text` means.
+    /// other settings. `chat` is the one that `text` means.
     /// Returns `false`, changing nothing, when a site's page has none.
-    pub fn apply(&self, split: &mut Split, chat: Option<&str>) -> bool {
+    pub fn apply(&self, split: &mut Split, chat: Option<&ChatTarget>) -> bool {
         match self.kind {
             "multi" => {
                 let spec = MultiSpec {
@@ -158,12 +182,13 @@ impl ChannelPick {
                 let Some(chat) = chat else {
                     return false;
                 };
-                split.set_chat(chat);
+                chat.show_in(split);
                 true
             }
             kind => {
                 split.kind = kind.to_owned();
                 split.channel = String::new();
+                split.chat_name = None;
                 split.multi = None;
                 true
             }
@@ -174,6 +199,35 @@ impl ChannelPick {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target(key: &str) -> ChatTarget {
+        ChatTarget {
+            key: key.to_owned(),
+            name: None,
+        }
+    }
+
+    #[test]
+    fn a_name_goes_with_its_chat() {
+        let mut split = Split::chat(1, "");
+        let named = ChatTarget {
+            name: Some("Early Bird".to_owned()),
+            ..target("youtube:watch/jfKfPfyJRdk")
+        };
+        named.show_in(&mut split);
+        assert_eq!(split.chat_name.as_deref(), Some("Early Bird"));
+        // Picked again without having been looked up.
+        target("youtube:watch/jfKfPfyJRdk").show_in(&mut split);
+        assert_eq!(split.chat_name.as_deref(), Some("Early Bird"));
+        target("xqc").show_in(&mut split);
+        assert_eq!(split.chat_name, None);
+    }
+
+    #[test]
+    fn a_site_without_a_page_keeps_its_whole_key() {
+        let split = Split::chat(1, "kick:xqc");
+        assert_eq!(ChannelPick::new(Some(&split)).text, "kick:xqc");
+    }
 
     #[test]
     fn opens_on_what_the_split_shows() {
@@ -195,12 +249,12 @@ mod tests {
         let mut split = Split::chat(1, "forsen");
         split.filters = vec!["f".into()];
         let mut pick = ChannelPick::new(Some(&split));
-        assert!(pick.apply(&mut split, Some("xqc")));
+        assert!(pick.apply(&mut split, Some(&target("xqc"))));
         assert_eq!(split.channel, "xqc");
         assert!(!pick.apply(&mut split, None));
         assert_eq!(split.channel, "xqc");
         pick.set_site(Platform::YouTube);
-        assert!(pick.apply(&mut split, Some("youtube:@early")));
+        assert!(pick.apply(&mut split, Some(&target("youtube:@early"))));
         assert_eq!(split.kind, "youtube");
         pick.kind = "live";
         assert!(pick.apply(&mut split, None));

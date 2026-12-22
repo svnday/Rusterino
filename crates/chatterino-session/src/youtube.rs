@@ -3,8 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use chatterino_core::channel_pick::ChatTarget;
 use chatterino_core::platform::{Platform, split_key};
 use chatterino_core::{ChatState, Message};
 use chatterino_settings::Settings;
@@ -17,6 +18,11 @@ use crate::youtube_message::Show;
 
 /// How long typing has to pause before the name is looked up.
 const TYPING_PAUSE: Duration = Duration::from_millis(400);
+
+/// How long an answer about a name holds, and one that there is none:
+/// that may only be the connection.
+const ANSWER_HOLDS: Duration = Duration::from_secs(60);
+const FAILURE_HOLDS: Duration = Duration::from_secs(10);
 
 /// An open chat.
 struct Open {
@@ -50,12 +56,26 @@ pub enum Tone {
 
 struct Preview {
     source: Source,
+    /// When the result came.
+    since: Instant,
+    done: bool,
     task: JoinHandle<()>,
     result: LookUp,
     /// The streamer's handle, when what was typed is that handle's
     /// current stream: the chat to open then, as it goes on with the next
     /// stream.
     handle: Option<String>,
+}
+
+impl Preview {
+    /// Whether to look it up again.
+    fn is_old(&self) -> bool {
+        let holds = match self.result {
+            LookUp::NotFound | LookUp::Trouble => FAILURE_HOLDS,
+            _ => ANSWER_HOLDS,
+        };
+        self.done && self.since.elapsed() > holds
+    }
 }
 
 impl Drop for Preview {
@@ -70,15 +90,8 @@ struct Previewed {
     handle: Option<String>,
 }
 
-/// The chat to open for a typed name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Target {
-    /// Its key ([`chatterino_core::platform`]).
-    pub key: String,
-    /// What to call its tab when the key wouldn't say much, as with a
-    /// single stream's ID.
-    pub title: Option<String>,
-}
+/// An event of the chat with this key and [`Open::serial`].
+type ChatEvent = (String, u64, Event);
 
 pub struct YouTubeChats {
     runtime: Handle,
@@ -86,7 +99,7 @@ pub struct YouTubeChats {
     repaint: Repaint,
     open: HashMap<String, Open>,
     next_serial: u64,
-    events: (Sender<(String, u64, Event)>, Receiver<(String, u64, Event)>),
+    events: (Sender<ChatEvent>, Receiver<ChatEvent>),
     preview: Option<Preview>,
     previews: (Sender<Previewed>, Receiver<Previewed>),
 }
@@ -185,13 +198,18 @@ impl YouTubeChats {
                 && preview.source == done.source
             {
                 preview.result = done.result;
+                preview.since = Instant::now();
+                preview.done = true;
                 preview.handle = done.handle;
             }
         }
-        if let Some(preview) = &self.preview
-            && preview.source == *source
+        let known = self.preview.take().filter(|p| p.source == *source);
+        if let Some(preview) = &known
+            && !preview.is_old()
         {
-            return preview.result.clone();
+            let result = preview.result.clone();
+            self.preview = known;
+            return result;
         }
         let (client, tx) = (self.client.clone(), self.previews.0.clone());
         let (repaint, wanted) = (self.repaint.clone(), source.clone());
@@ -212,6 +230,8 @@ impl YouTubeChats {
                     handle,
                 });
                 repaint.request_repaint();
+                // To ask again while the dialog is still open.
+                repaint.request_repaint_after(FAILURE_HOLDS);
             };
             send(result.clone(), None);
             if let LookUp::Found(stream) = &result
@@ -220,18 +240,24 @@ impl YouTubeChats {
                 send(result, Some(handle));
             }
         });
+        // What was known stays until there is a new answer.
+        let (result, handle) = known.map_or((LookUp::Searching, None), |mut old| {
+            (old.result.clone(), old.handle.take())
+        });
         self.preview = Some(Preview {
             source: source.clone(),
+            since: Instant::now(),
+            done: false,
             task,
-            result: LookUp::Searching,
-            handle: None,
+            result: result.clone(),
+            handle,
         });
-        LookUp::Searching
+        result
     }
 
     /// The chat to open for `text`; `None` for what can't be one or is
     /// known not to exist.
-    pub fn target(&mut self, text: &str) -> Option<Target> {
+    pub fn target(&mut self, text: &str) -> Option<ChatTarget> {
         let source = Source::parse(text)?;
         // Not looked up here: OK shouldn't start a request of its own.
         let preview = self.preview.as_ref().filter(|p| p.source == source);
@@ -239,20 +265,20 @@ impl YouTubeChats {
             return None;
         }
         if let Some(handle) = preview.and_then(|p| p.handle.as_deref()) {
-            return Some(Target {
+            return Some(ChatTarget {
                 key: Platform::YouTube.key(&format!("@{handle}")),
-                title: None,
+                name: None,
             });
         }
-        let title = match preview.map(|p| &p.result) {
+        let name = match preview.map(|p| &p.result) {
             Some(LookUp::Found(stream)) if !matches!(source, Source::Handle(_)) => {
                 Some(stream.channel_name.clone()).filter(|name| !name.is_empty())
             }
             _ => None,
         };
-        Some(Target {
+        Some(ChatTarget {
             key: Platform::YouTube.key(&source.to_string()),
-            title,
+            name,
         })
     }
 
@@ -287,12 +313,19 @@ impl YouTubeChats {
                 } else {
                     channel.update_display_name(&stream.channel_name);
                 }
+                let started = open
+                    .stream
+                    .as_ref()
+                    .is_some_and(|before| before.video_id == stream.video_id);
                 let line = match stream.status {
+                    // The chat was open already; that it is live is said.
+                    _ if started => open.last_line.as_str(),
                     Status::Upcoming => "Joined the chat. The stream hasn't started yet.",
                     _ => "Joined the chat.",
                 };
+                let line = line.to_owned();
                 open.stream = Some(stream);
-                line.to_owned()
+                line
             }
             Event::Waiting(stream) => {
                 open.stream = None;
@@ -309,6 +342,7 @@ impl YouTubeChats {
             }
             Event::NotFound => {
                 open.stream = None;
+                channel.update_stream_status(None, chrono::Utc::now());
                 "YouTube has no channel or stream with this name.".to_owned()
             }
             Event::Chat { actions, history } => {

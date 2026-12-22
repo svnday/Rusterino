@@ -123,7 +123,6 @@ impl ChatWindow {
             }
             _ => None,
         };
-        let chat = target.as_ref().map(|t| t.key.as_str());
         self.focus_input = true;
         // Afterwards typing goes to the split the picker was about.
         match picker.target {
@@ -143,13 +142,10 @@ impl ChatWindow {
             Target::NewSplit(relative) => {
                 let id = self.session.ids.next_id();
                 let mut split = Split::chat(id, "");
-                if picker.pick.apply(&mut split, chat) {
+                if picker.pick.apply(&mut split, target.as_ref()) {
                     self.focus_split = Some(id);
                     let selected = self.selected_tab();
                     if let Some(tab) = self.window_mut().tabs.get_mut(selected) {
-                        if tab.splits.root.is_none() && tab.custom_title.is_none() {
-                            tab.custom_title = target.and_then(|t| t.title);
-                        }
                         tab.splits.insert(split, relative, Direction::Right);
                     }
                 }
@@ -164,7 +160,7 @@ impl ChatWindow {
                     .find_map(|tab| tab.splits.split_mut(id));
                 if let Some(split) = split {
                     let before = split.clone();
-                    if picker.pick.apply(split, chat) && *split != before {
+                    if picker.pick.apply(split, target.as_ref()) && *split != before {
                         // The view starts over with the new channel's messages.
                         self.splits.remove(&id);
                     }

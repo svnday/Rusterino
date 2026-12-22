@@ -1,12 +1,12 @@
 //! The add-chat dialogs, for both renderers: which site the typed name is
 //! on, the line under the field, and the chat to open.
 
-use chatterino_core::Channel;
-use chatterino_core::platform::Platform;
+use chatterino_core::channel_pick::ChatTarget;
+use chatterino_core::platform::{Platform, split_key};
 use chatterino_youtube::Source;
 
 use crate::Session;
-use crate::youtube::{LookUp, Target, Tone};
+use crate::youtube::{LookUp, Tone};
 
 /// The sites whose chats can be added, in the order of the switch.
 pub const SITES: [Platform; 2] = [Platform::Twitch, Platform::YouTube];
@@ -54,10 +54,16 @@ pub fn typed_chat(text: &str) -> Option<String> {
             Source::parse(text).map(|source| Platform::YouTube.key(&source.to_string()))
         }
         Some(_) => twitch_login(text),
-        None => {
-            let name = Channel::normalize_name(text);
-            (!name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
-        }
+        None => match split_key(text.trim().trim_start_matches('#')) {
+            (Platform::Twitch, _) => twitch_login(text),
+            (Platform::YouTube, name) => {
+                Source::parse(name).map(|source| Platform::YouTube.key(&source.to_string()))
+            }
+            (Platform::Kick, name) => {
+                let valid = !name.is_empty() && !name.contains(|c: char| c.is_whitespace());
+                valid.then(|| Platform::Kick.key(name))
+            }
+        },
     }
 }
 
@@ -86,12 +92,12 @@ impl Session {
 
     /// The chat to open once OK is pressed; `None` when `text` can't be
     /// one, or is known not to exist.
-    pub fn add_chat_target(&mut self, site: Platform, text: &str) -> Option<Target> {
+    pub fn add_chat_target(&mut self, site: Platform, text: &str) -> Option<ChatTarget> {
         match site {
             Platform::YouTube => self.youtube.target(text),
-            _ => Some(Target {
+            _ => Some(ChatTarget {
                 key: twitch_login(text)?,
-                title: None,
+                name: None,
             }),
         }
     }
@@ -143,6 +149,11 @@ mod tests {
             ),
             ("youtu.be/jfKfPfyJRdk", Some("youtube:watch/jfKfPfyJRdk")),
             ("youtube:@early", Some("youtube:@early")),
+            ("Kick:XQC", Some("kick:xqc")),
+            ("kick:", None),
+            ("@early", None),
+            ("foo.bar", None),
+            ("https://example.com/x", None),
             ("two words", None),
             ("", None),
         ] {

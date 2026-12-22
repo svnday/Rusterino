@@ -226,8 +226,11 @@ impl ChatWindow {
                 return;
             };
             self.apply_channel(PromptKind::NewTab, &target.key);
-            if let Some(tab) = self.window_mut().tabs.last_mut() {
-                tab.custom_title = target.title;
+            if let Some(tab) = self.window_mut().tabs.last_mut()
+                && let Some(id) = tab.splits.splits().first().map(|split| split.id)
+                && let Some(split) = tab.splits.split_mut(id)
+            {
+                target.show_in(split);
             }
             self.layout_changed(cx);
             return;

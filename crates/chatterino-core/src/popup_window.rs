@@ -28,6 +28,7 @@ pub fn from_split(split: &Split, ids: &mut Ids) -> Window {
         id: ids.next_id(),
         kind: split.kind.clone(),
         channel: split.channel.clone(),
+        chat_name: split.chat_name.clone(),
         multi: split.multi.clone(),
         moderation_mode: split.moderation_mode,
         filters: split.filters.clone(),

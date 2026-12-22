@@ -268,9 +268,20 @@ impl Session {
             // `TwitchChannel::reconnect` → `TwitchIrcServer::connect`: a
             // fresh connection that joins every channel again.
             MenuAction::Reconnect => {
-                match other_site_chat(split) {
-                    Some(key) => self.youtube.reconnect(&key, &mut self.state),
-                    None => self.reconnect(),
+                let own = split.chat_channel().map(str::to_owned);
+                let merged = split.multi.iter().filter(|_| split.kind == "multi");
+                let mut chats: Vec<String> = own
+                    .into_iter()
+                    .chain(merged.flat_map(|m| m.children.iter().cloned()))
+                    .collect();
+                let before = chats.len();
+                chats.retain(|key| Platform::of(key) != Platform::Twitch);
+                for key in &chats {
+                    self.youtube.reconnect(key, &mut self.state);
+                }
+                // One connection has all the Twitch chats.
+                if chats.len() < before || before == 0 {
+                    self.reconnect();
                 }
                 return None;
             }

@@ -29,6 +29,9 @@ pub struct Split {
     /// The chat's key ([`crate::platform`]): its site is always the one
     /// `kind` names. [`Split::set_chat`] sets both.
     pub channel: String,
+    /// What to call the chat where its key says little, as with a single
+    /// stream's ID.
+    pub chat_name: Option<String>,
     /// A `multi` split's channels (chatterino7's `MultiChannel`).
     pub multi: Option<MultiSpec>,
     pub moderation_mode: bool,
@@ -47,6 +50,7 @@ impl Split {
             id,
             kind,
             channel,
+            chat_name: None,
             multi: None,
             moderation_mode: false,
             filters: Vec::new(),
@@ -68,7 +72,11 @@ impl Split {
 
     /// Shows another chat in this split, by its key.
     pub fn set_chat(&mut self, channel: &str) {
-        (self.kind, self.channel) = kind_and_key(channel);
+        let (kind, channel) = kind_and_key(channel);
+        if channel != self.channel {
+            self.chat_name = None;
+        }
+        (self.kind, self.channel) = (kind, channel);
         self.multi = None;
     }
 
@@ -278,7 +286,10 @@ impl SplitTree {
                     "live" => "Live".to_owned(),
                     "activity" => "Activity".to_owned(),
                     "whispers" => "Whispers".to_owned(),
-                    _ => short_name(&s.channel).to_owned(),
+                    _ => match &s.chat_name {
+                        Some(name) => name.clone(),
+                        None => short_name(&s.channel).to_owned(),
+                    },
                 },
             })
             .filter(|c| !c.is_empty())
@@ -934,6 +945,7 @@ fn parse_split(obj: &Map<String, Value>, ids: &mut Ids) -> Split {
         id: ids.next_id(),
         kind,
         channel,
+        chat_name: Some(data_str("chatName")).filter(|name| !name.is_empty()),
         multi,
         moderation_mode: obj
             .get("moderationMode")
@@ -1051,6 +1063,9 @@ fn encode_split(s: &Split) -> Value {
     if !s.channel.is_empty() {
         let name = s.chat_channel().map_or(s.channel.as_str(), short_name);
         data.insert("name".into(), json!(name));
+    }
+    if let Some(name) = &s.chat_name {
+        data.insert("chatName".into(), json!(name));
     }
     if let Some(multi) = s.multi.as_ref().filter(|_| s.kind == "multi") {
         let children: Vec<Value> = multi

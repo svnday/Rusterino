@@ -1519,34 +1519,14 @@ impl ChatterinoApp {
             }
             _ => None,
         };
-        let chat = target.as_ref().map(|t| t.key.as_str());
         let applied = ok
             && self
                 .split_mut(dialog.split)
-                .is_some_and(|split| dialog.pick.apply(split, chat));
-        if applied && dialog.new_split {
-            self.title_new_tab(dialog.split, target.and_then(|t| t.title));
-        }
+                .is_some_and(|split| dialog.pick.apply(split, target.as_ref()));
         if applied {
             self.sync_channels();
         } else if dialog.new_split {
             self.close_split(dialog.split);
-        }
-    }
-
-    /// Names the tab that `split` is alone in, unless it has a name.
-    fn title_new_tab(&mut self, split: SplitId, title: Option<String>) {
-        let tabs = self
-            .session
-            .layout
-            .windows
-            .iter_mut()
-            .flat_map(|w| &mut w.tabs);
-        for tab in tabs {
-            let splits = tab.splits.splits();
-            if splits.len() == 1 && splits[0].id == split && tab.custom_title.is_none() {
-                tab.custom_title.clone_from(&title);
-            }
         }
     }
 
