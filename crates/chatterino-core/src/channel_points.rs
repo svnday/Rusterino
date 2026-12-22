@@ -170,6 +170,7 @@ impl ChannelPointReward {
             words.push(Word::Mention(Box::new(Mention {
                 text: self.user_login.clone(),
                 login: self.user_login.clone(),
+                user: None,
                 color: None,
                 text_fallback: true,
                 trailing_space: true,

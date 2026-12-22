@@ -6,6 +6,7 @@ use chatterino_twitch::{Badge, ChatMessage, EmoteRange};
 use chrono::{DateTime, Local, TimeZone, Utc};
 
 use crate::highlights::{MessageTraits, Rgba};
+use crate::pinned::{NameMode, formatted_user};
 use crate::platform::Platform;
 use crate::words::{self, EmoteSets, Word};
 use crate::{MessageId, color, intern};
@@ -215,6 +216,44 @@ impl Message {
         match self.platform() {
             Platform::Twitch => self.sender.login.as_deref(),
             _ => self.user_id(),
+        }
+    }
+
+    /// The sender as user cards and commands take them where a name isn't
+    /// enough, on sites other than Twitch: `id:<user id>`.
+    pub fn sender_id_name(&self) -> Option<String> {
+        let id = self.user_id().filter(|id| !id.is_empty())?;
+        (self.platform() != Platform::Twitch).then(|| format!("id:{id}"))
+    }
+
+    /// The sender's name as a mention of them has it (`appendUsername`):
+    /// the display name, or the login where the display name is another one.
+    /// Logins are Twitch's: other sites have only the one name.
+    pub fn name_to_mention(&self) -> &str {
+        match self.sender_login() {
+            Some(login)
+                if self.platform() == Platform::Twitch
+                    && !self.display_name().eq_ignore_ascii_case(login) =>
+            {
+                login
+            }
+            _ => self.display_name(),
+        }
+    }
+
+    /// Whose user card a click on the sender's name opens.
+    pub fn card_user(&self) -> String {
+        self.sender_id_name()
+            .unwrap_or_else(|| self.name_to_mention().to_owned())
+    }
+
+    /// The sender's name as it is shown.
+    pub fn shown_name(&self, mode: NameMode) -> String {
+        match self.sender_login() {
+            Some(login) if self.platform() == Platform::Twitch => {
+                formatted_user(login, self.display_name(), mode)
+            }
+            _ => self.display_name().to_owned(),
         }
     }
 

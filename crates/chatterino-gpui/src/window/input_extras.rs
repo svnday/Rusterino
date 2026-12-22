@@ -2,22 +2,39 @@
 //! length, the send button, and `showEmptyInputBox`.
 
 use chatterino_core::layout::Split;
+use chatterino_session::settings_pages::tabs::Preference;
+use chatterino_session::{Placeholder, message_limit};
 use chatterino_settings::enums::MessageOverflow;
 use chatterino_settings::{Settings, keys};
-use gpui::{Context, Div, Focusable, SharedString, div, prelude::*, px};
+use gpui::{App, Context, Div, Entity, Focusable, SharedString, div, prelude::*, px};
 
 use super::{ChatWindow, split_channel_name};
+use crate::input::ChatInput;
 use crate::message::theme_color;
 
-/// `TWITCH_MESSAGE_LIMIT`, in characters.
-const TWITCH_MESSAGE_LIMIT: usize = 500;
+/// The characters a message sent from `split` can have.
+fn limit(split: &Split) -> usize {
+    message_limit(&split_channel_name(split).unwrap_or_default())
+}
 
-/// `messageOverflow` for a split's input box.
-pub(super) fn apply_input_limit(settings: &Settings, input: &mut crate::input::ChatInput) {
+/// `messageOverflow` for the input box of `split`, which can be another
+/// chat's than before.
+pub(super) fn apply_input_limit(
+    settings: &Settings,
+    split: &Split,
+    input: &Entity<ChatInput>,
+    cx: &mut App,
+) {
     let overflow = settings.get(&keys::MESSAGE_OVERFLOW);
-    input.limit =
-        (overflow != MessageOverflow::Allow).then(|| (TWITCH_MESSAGE_LIMIT, gpui::rgb(0xff0000)));
-    input.prevent_overflow = overflow == MessageOverflow::Prevent;
+    let prevent = overflow == MessageOverflow::Prevent;
+    let limit = (overflow != MessageOverflow::Allow).then(|| (limit(split), gpui::rgb(0xff0000)));
+    let now = input.read(cx);
+    if (now.limit, now.prevent_overflow) != (limit, prevent) {
+        input.update(cx, |input, _| {
+            input.limit = limit;
+            input.prevent_overflow = prevent;
+        });
+    }
 }
 
 impl ChatWindow {
@@ -69,22 +86,39 @@ impl ChatWindow {
         {
             return None;
         }
-        let text = if let Some(blocked) = blocked {
-            blocked
-        } else {
-            self.session.input_placeholder(&name, split.kind == "multi")
+        let placeholder = match blocked {
+            Some(text) => Placeholder { text, link: None },
+            None => self.session.input_placeholder(&name, split),
         };
+        let (before, link, after) = placeholder.parts();
+        let text = |text: &str| SharedString::from(text.to_owned());
         Some(
             div()
                 .absolute()
                 .left_0()
+                .right_0()
                 .bottom_0()
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_color(theme_color(
                     self.theme.messages.text_colors.chat_placeholder,
                 ))
-                .child(SharedString::from(text)),
+                .flex()
+                .child(text(before))
+                .children((!link.is_empty()).then(|| {
+                    div()
+                        .id(("placeholder-link", split.id))
+                        .text_color(theme_color(self.theme.messages.text_colors.link))
+                        .cursor_pointer()
+                        .hover(|style| style.underline())
+                        // Clicks go to the box otherwise.
+                        .occlude()
+                        .child(text(link))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings(Preference::YouTube, cx);
+                        }))
+                }))
+                .child(text(after)),
         )
     }
 
@@ -95,7 +129,7 @@ impl ChatWindow {
         let settings = &self.session.settings;
         let length = self.input_text(split, cx).trim().chars().count();
         if settings.get(&keys::SHOW_MESSAGE_LENGTH) && length > 0 {
-            let color = if length > TWITCH_MESSAGE_LIMIT {
+            let color = if length > limit(split) {
                 gpui::rgb(0xff0000)
             } else {
                 theme_color(self.theme.messages.text_colors.system)

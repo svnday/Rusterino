@@ -138,6 +138,7 @@ pub fn current_pinned_message(
         Word::Mention(Box::new(Mention {
             text: name.to_owned(),
             login: login.to_owned(),
+            user: None,
             color: colors.get(login).copied(),
             text_fallback: false,
             trailing_space,

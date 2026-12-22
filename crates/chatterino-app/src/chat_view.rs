@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chatterino_core::client_detection::Client;
+use chatterino_core::commands::Command;
 use chatterino_core::highlights::Rgba;
 use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory};
 use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
@@ -39,6 +40,7 @@ use chatterino_core::{
 };
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
+use chatterino_session::people::Sender;
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use chatterino_settings::{Settings, keys};
 use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2, vec2};
@@ -156,7 +158,7 @@ pub enum ChatAction {
         name: String,
         channel: String,
         words: Vec<String>,
-        login: String,
+        sender: Sender,
         message_id: String,
         text: String,
         element_text: String,
@@ -180,7 +182,7 @@ pub enum ChatAction {
     ModerationAction {
         action: String,
         channel: String,
-        login: String,
+        sender: Sender,
         message_id: String,
         text: String,
     },
@@ -729,6 +731,8 @@ struct SelectState {
     double_clicked: bool,
     /// A left press on a message happened this frame (`mousePressEvent`).
     pressed: bool,
+    /// The message the last left or middle press was on.
+    pressed_on: Option<u64>,
 }
 
 /// Where a pointer is in a view: a message, its layout and the position
@@ -1832,14 +1836,15 @@ impl ChatView {
                 }
                 animation.schedule(ctx.ui.ctx());
                 // ChannelView::inferChannel: in a multi-channel split, the
-                // channel the hovered message is from.
+                // channel the hovered message is from. `None` when the
+                // message is gone: another chat of the split won't do.
                 let source_channel = || {
-                    is_multi
-                        .then(|| hovered.and_then(|(seq, _)| index.message_by_key(channel, seq)))
-                        .flatten()
-                        .map(|m| m.channel.trim_start_matches('#').to_owned())
-                        .filter(|c| !c.is_empty() && !c.starts_with('/'))
-                        .unwrap_or_else(|| channel.name.clone())
+                    if !is_multi {
+                        return Some(channel.name.clone());
+                    }
+                    let msg = hovered.and_then(|(seq, _)| index.message_by_key(channel, seq))?;
+                    let source = own_channel(&msg).filter(|c| !c.starts_with('/'));
+                    Some(source.unwrap_or(&channel.name).to_owned())
                 };
                 // `linksDoubleClickOnly`: clicks don't open links, double
                 // clicks do (`mouseDoubleClickEvent`).
@@ -1865,17 +1870,23 @@ impl ChatView {
                             chatterino_session::incognito::open_link(&link_info::open_url(&url));
                         }
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
-                            actions.push(ChatAction::OpenUserCard {
-                                user,
-                                channel: source_channel(),
-                            })
+                            // Someone on another site is only known in
+                            // their own chat, also in mentions and searches.
+                            let site = hovered
+                                .and_then(|(seq, _)| index.message_by_key(channel, seq))
+                                .filter(|msg| msg.platform() != Platform::Twitch)
+                                .and_then(|msg| own_channel(&msg).map(str::to_owned));
+                            actions.extend(
+                                site.or_else(source_channel)
+                                    .map(|channel| ChatAction::OpenUserCard { user, channel }),
+                            );
                         }
                         Some(ElementLink::AutoMod { allow, id }) => {
-                            actions.push(ChatAction::AutoMod {
+                            actions.extend(source_channel().map(|channel| ChatAction::AutoMod {
                                 allow,
                                 id,
-                                channel: source_channel(),
-                            })
+                                channel,
+                            }));
                         }
                         Some(ElementLink::ViewThread(root_id)) => {
                             actions.push(ChatAction::ViewThread { root_id });
@@ -1889,27 +1900,24 @@ impl ChatView {
                         // `Link::JumpToMessage`: this view's split, or the
                         // split a search or popup belongs to.
                         Some(ElementLink::JumpToMessage(message_id)) => {
-                            actions.push(ChatAction::GoToMessage {
-                                channel: source_channel(),
-                                message_id,
-                            });
+                            actions.extend(source_channel().map(|channel| {
+                                ChatAction::GoToMessage {
+                                    channel,
+                                    message_id,
+                                }
+                            }));
                         }
+                        // The chat may have moved since the button was
+                        // pressed, and it is about whoever is under it.
+                        Some(ElementLink::UserAction(_))
+                            if select.pressed_on != hovered.map(|(seq, _)| seq) => {}
                         Some(ElementLink::UserAction(action)) => {
                             // Hot or on disk: buttons work on old messages too.
                             let msg =
                                 hovered.and_then(|(seq, _)| index.message_by_key(channel, seq));
                             if let Some(msg) = &msg {
-                                actions.push(ChatAction::ModerationAction {
-                                    action,
-                                    channel: source_channel(),
-                                    login: msg.sender_login().unwrap_or("").to_owned(),
-                                    message_id: msg
-                                        .id
-                                        .as_ref()
-                                        .map(ToString::to_string)
-                                        .unwrap_or_default(),
-                                    text: msg.text.to_string(),
-                                });
+                                let source = own_channel(msg).unwrap_or(&channel.name);
+                                actions.push(moderation_action(msg, &action, source));
                             }
                         }
                         Some(ElementLink::ReplyToMessage(id)) => {
@@ -1990,9 +1998,7 @@ impl ChatView {
                             };
                             // ChannelView::inferChannel: the message's own
                             // channel in mentions, AutoMod and multi splits.
-                            let source = Some(msg.channel.trim_start_matches('#'))
-                                .filter(|c| !c.is_empty())
-                                .unwrap_or(&channel.name);
+                            let source = own_channel(msg).unwrap_or(&channel.name);
                             let place = MenuPlace {
                                 channel: source,
                                 moderate: msg.id.as_ref().is_some_and(|id| !id.text().is_empty())
@@ -2386,7 +2392,7 @@ fn context_menu(
     if !commands.is_empty() {
         ui.separator();
         ui.menu_button("Execute command", |ui| {
-            for name in commands.iter() {
+            for Command { name, .. } in &commands {
                 if ui.button(name).clicked() {
                     // The command, then the selection or the message text.
                     let input = copy_texts.selection.as_deref().unwrap_or(&msg.text);
@@ -2398,7 +2404,7 @@ fn context_menu(
                         name: name.clone(),
                         channel: place.channel.to_owned(),
                         words,
-                        login: msg.sender_login().unwrap_or("").to_owned(),
+                        sender: Sender::of(msg),
                         message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
                         text: msg.text.to_string(),
                         element_text: target.element_text.clone(),
@@ -2426,17 +2432,17 @@ struct MenuPlace<'a> {
 }
 
 /// The custom commands with "Show in message menu" ticked
-/// (`showInMsgContextMenu`), by name, kept by the app for every view.
-static MENU_COMMANDS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+/// (`showInMsgContextMenu`), kept by the app for every view.
+static MENU_COMMANDS: std::sync::RwLock<Vec<Command>> = std::sync::RwLock::new(Vec::new());
 
-pub fn set_menu_commands(names: Vec<String>) {
-    let changed = MENU_COMMANDS.read().map_or(true, |c| *c != names);
+pub fn set_menu_commands(commands: Vec<Command>) {
+    let changed = MENU_COMMANDS.read().map_or(true, |c| *c != commands);
     if changed && let Ok(mut c) = MENU_COMMANDS.write() {
-        *c = names;
+        *c = commands;
     }
 }
 
-fn menu_commands() -> Vec<String> {
+fn menu_commands() -> Vec<Command> {
     MENU_COMMANDS.read().map(|c| c.clone()).unwrap_or_default()
 }
 
@@ -2552,16 +2558,16 @@ fn handle_selection(
 ) -> bool {
     let ctx = ui.ctx().clone();
     let (buttons, down, pointer, time) = ui.input(|i| {
-        let buttons: Vec<(Pos2, bool)> = i
+        let buttons: Vec<(Pos2, egui::PointerButton, bool)> = i
             .events
             .iter()
             .filter_map(|e| match e {
                 egui::Event::PointerButton {
                     pos,
-                    button: egui::PointerButton::Primary,
+                    button: button @ (egui::PointerButton::Primary | egui::PointerButton::Middle),
                     pressed,
                     ..
-                } => Some((*pos, *pressed)),
+                } => Some((*pos, *button, *pressed)),
                 _ => None,
             })
             .collect();
@@ -2583,7 +2589,13 @@ fn handle_selection(
     // Over this view, and not under a menu or popup.
     let over_view = |p: Pos2| clip.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id());
 
-    for (p, pressed) in buttons {
+    for (p, button, pressed) in buttons {
+        if pressed && over_view(p) {
+            state.pressed_on = hit_message(p, rect, order, cache).map(|hit| hit.seq);
+        }
+        if button == egui::PointerButton::Middle {
+            continue;
+        }
         if pressed {
             if over_view(p) {
                 ctx.data_mut(|d| d.insert_temp(selection_owner_id(), split));
@@ -2755,8 +2767,7 @@ fn text_box_has_selection(ctx: &egui::Context) -> bool {
 static MOD_CHANNELS: std::sync::RwLock<Option<std::collections::HashSet<String>>> =
     std::sync::RwLock::new(None);
 
-/// Replaces the channels (lowercase logins) with mod rights, if they
-/// changed.
+/// Replaces the channels with mod rights, if they changed.
 pub fn set_mod_channels(channels: std::collections::HashSet<String>) {
     let changed = MOD_CHANNELS
         .read()
@@ -2769,26 +2780,36 @@ pub fn set_mod_channels(channels: std::collections::HashSet<String>) {
 fn has_mod_rights_in(channel: &str) -> bool {
     MOD_CHANNELS.read().is_ok_and(|c| {
         c.as_ref()
-            .is_some_and(|c| c.contains(&channel.to_ascii_lowercase()))
+            .is_some_and(|c| c.contains(&Channel::normalize_name(channel)))
     })
 }
 
 /// The "Moderate" submenu's entries (`addMessageContextMenuItems`): a
 /// label and the command it runs with the message's `{msg.id}`; the
 /// "Pin" submenu's durations and "Unpin" follow.
-use chatterino_session::message_menu::{MODERATE_ITEMS, PIN_ITEMS, UNPIN_ITEM};
+use chatterino_session::message_menu::{MODERATE_ITEMS, PIN_ITEMS, UNPIN_ITEM, has_pins};
+
+/// The chat `msg` is from, when it says.
+fn own_channel(msg: &Message) -> Option<&str> {
+    Some(msg.channel.trim_start_matches('#')).filter(|c| !c.is_empty())
+}
+
+/// Runs `action` on `msg` in the chat `channel`.
+fn moderation_action(msg: &Message, action: &str, channel: &str) -> ChatAction {
+    ChatAction::ModerationAction {
+        action: action.to_owned(),
+        channel: channel.to_owned(),
+        sender: Sender::of(msg),
+        message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
+        text: msg.text.to_string(),
+    }
+}
 
 /// "Moderate": delete, pin for a while, unpin, as moderation actions
 /// run in the message's channel.
 fn moderate_menu(ui: &mut egui::Ui, msg: &Message, channel: &str, actions: &mut Vec<ChatAction>) {
     let run = |command: &str, actions: &mut Vec<ChatAction>| {
-        actions.push(ChatAction::ModerationAction {
-            action: command.to_owned(),
-            channel: channel.to_owned(),
-            login: msg.sender_login().unwrap_or("").to_owned(),
-            message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
-            text: msg.text.to_string(),
-        });
+        actions.push(moderation_action(msg, command, channel));
     };
     ui.menu_button("Moderate", |ui| {
         for (label, command) in MODERATE_ITEMS {
@@ -2796,6 +2817,9 @@ fn moderate_menu(ui: &mut egui::Ui, msg: &Message, channel: &str, actions: &mut 
                 run(command, actions);
                 ui.close();
             }
+        }
+        if !has_pins(channel) {
+            return;
         }
         ui.menu_button("Pin", |ui| {
             for (label, command) in PIN_ITEMS {
@@ -2853,6 +2877,17 @@ fn reply_menu_items(
     }
 }
 
+/// The name in the line `msg` whose link is `user`, where that is an ID.
+fn name_in(msg: &Message, user: &str) -> Option<String> {
+    let header = msg.rare.header.as_ref().map(|header| &*header.words);
+    let words = msg.words.iter().chain(header.unwrap_or_default());
+    let mut names = words.filter_map(|word| match word {
+        Word::Mention(m) if m.user.as_deref() == Some(user) => Some(m.name_to_mention()),
+        _ => None,
+    });
+    names.next().map(str::to_owned)
+}
+
 /// Right click on a username (`ChannelView::handleMouseClick`): on the
 /// message's own sender it does what `usernameRightClickBehavior` says, or
 /// `usernameRightClickBehaviorWithModifier` while exactly the chosen
@@ -2864,11 +2899,19 @@ fn username_right_click(
     user: String,
     modifiers: egui::Modifiers,
 ) -> Option<ChatAction> {
-    let own = msg.filter(|m| {
-        m.sender
-            .login
-            .as_deref()
-            .is_some_and(|login| login.eq_ignore_ascii_case(&user))
+    // On other sites the link has the user's ID (`Message::card_user`,
+    // `Mention::card_user`).
+    let by_id = msg.filter(|m| m.sender_id_name().as_deref() == Some(&*user));
+    let user = match by_id {
+        Some(m) => m.name_to_mention().to_owned(),
+        None => msg.and_then(|m| name_in(m, &user)).unwrap_or(user),
+    };
+    let own = by_id.or(msg).filter(|m| {
+        by_id.is_some()
+            || m.sender
+                .login
+                .as_deref()
+                .is_some_and(|login| login.eq_ignore_ascii_case(&user))
     });
     let behavior = match own {
         Some(own) if can_reply && threads::site_has_replies(own) => {
@@ -3252,7 +3295,7 @@ impl LayoutCtx<'_> {
                 } else {
                     self.fonts.medium.clone()
                 };
-                let link = Some(ElementLink::UserInfo(m.login.clone()));
+                let link = Some(ElementLink::UserInfo(m.card_user().to_owned()));
                 self.text_with_link(lines, &m.text, color, m.trailing_space, link, &font);
             }
             Word::Button(b) => {
@@ -3805,24 +3848,8 @@ impl LayoutCtx<'_> {
             let name_color = rgb(msg.name_color);
             // Usernames are `ChatMediumBold`.
             let bold = self.fonts.bold.clone();
-            // appendUsername: the link holds the display name, or the
-            // login when the display name is localized.
-            let user = match &msg.sender.login {
-                Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => {
-                    login.clone()
-                }
-                _ => msg.sender.display_name.clone(),
-            };
-            let shown = msg.sender.login.as_deref().map_or_else(
-                || msg.sender.display_name.to_string(),
-                |l| {
-                    chatterino_core::pinned::formatted_user(
-                        l,
-                        &msg.sender.display_name,
-                        self.elements.name_mode,
-                    )
-                },
-            );
+            let user = msg.card_user();
+            let shown = msg.shown_name(self.elements.name_mode);
             if let Some(to) = &msg.rare.whisper_to {
                 // appendUsername for a received whisper: `sender -> me:`,
                 // the sender linked as Link::UserWhisper.
@@ -3833,11 +3860,11 @@ impl LayoutCtx<'_> {
                 self.text(&mut lines, "->", colors.system, true);
                 self.text_with_link(&mut lines, &format!("{to}:"), text_color, true, None, &bold);
             } else if msg.is_action {
-                let link = Some(ElementLink::UserInfo(user.to_string()));
+                let link = Some(ElementLink::UserInfo(user));
                 self.text_with_link(&mut lines, &shown, name_color, true, link, &bold);
             } else {
                 let name = format!("{shown}:");
-                let link = Some(ElementLink::UserInfo(user.to_string()));
+                let link = Some(ElementLink::UserInfo(user));
                 self.text_with_link(&mut lines, &name, name_color, true, link, &bold);
             }
             lines.part = Part::Body;
@@ -3949,7 +3976,7 @@ impl LayoutCtx<'_> {
                 // The redeemer: `ChatMediumBold`, linked to their card.
                 Word::Mention(m) if reward => {
                     let bold = self.fonts.bold.clone();
-                    let link = Some(ElementLink::UserInfo(m.login.clone()));
+                    let link = Some(ElementLink::UserInfo(m.card_user().to_owned()));
                     self.text_with_link(lines, &m.text, colors.text, true, link, &bold);
                 }
                 Word::Emote { emote, .. } if reward => self.header_image(lines, emote),
@@ -4803,9 +4830,134 @@ mod tests {
 
     #[test]
     fn mod_rights_are_looked_up_by_lowercase_login() {
-        set_mod_channels(["forsen".to_owned()].into());
+        set_mod_channels(["forsen".to_owned(), "youtube:watch/aBc_dEf-gH1".to_owned()].into());
         assert!(has_mod_rights_in("Forsen"));
         assert!(!has_mod_rights_in("pajlada"));
+        assert!(has_mod_rights_in("youtube:watch/aBc_dEf-gH1"));
+        assert!(!has_mod_rights_in("youtube:watch/abc_def-gh1"));
+    }
+
+    /// What Bob Smith and others wrote in a YouTube chat.
+    fn youtube_chat(messages: usize) -> chatterino_core::ChatState {
+        use chatterino_core::site_chat::SiteMessage;
+        let mut state = chatterino_core::ChatState::default();
+        state.open(YOUTUBE);
+        for i in 0..messages {
+            let said = SiteMessage {
+                id: format!("m{i}"),
+                user_id: format!("UC{i}"),
+                login: "bob smith".to_owned(),
+                name: "Bob Smith".to_owned(),
+                text: "hi".to_owned(),
+                ..SiteMessage::default()
+            };
+            assert!(state.add_site_message(YOUTUBE, &said));
+        }
+        state
+    }
+
+    const YOUTUBE: &str = "youtube:@owner";
+
+    #[test]
+    fn moderation_actions_carry_the_messages_own_chat_and_sender() {
+        let state = youtube_chat(1);
+        let msg = &state.channel(YOUTUBE).unwrap().messages[0];
+        assert_eq!(own_channel(msg), Some(YOUTUBE));
+        let ChatAction::ModerationAction {
+            sender, message_id, ..
+        } = moderation_action(msg, "/ban {user.name}", YOUTUBE)
+        else {
+            panic!()
+        };
+        assert_eq!(message_id, "m0");
+        assert_eq!(sender.clone().variable("/ban {user.name}", &[]), "id:UC0");
+        assert_eq!(sender.variable("hello {user.name}", &[]), "bob smith");
+    }
+
+    /// What clicking at each of `at` in a view of 100 px of `channel` does.
+    /// `between` runs while the button is held.
+    fn clicks(
+        channel: &mut Channel,
+        at: impl IntoIterator<Item = Pos2>,
+        between: impl Fn(&mut Channel),
+    ) -> Vec<(Pos2, ChatAction)> {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = cost::test_images(&ctx, &rt, "cv-test");
+        let badges = Badges::default();
+        let mut view = ChatView::default();
+        view.set_moderation_actions(vec![ModerationAction::new("/ban {user.name}", "")]);
+        view.moderation_mode = true;
+        let mut time = 0.0;
+        let mut frame = |channel: &Channel, events: Vec<egui::Event>| {
+            time += 0.2;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| {
+                actions = view.show(ui, 1, channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            actions
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..3 {
+            frame(channel, vec![]);
+        }
+        let mut done = Vec::new();
+        for at in at {
+            // Long enough that two clicks don't make a double click.
+            for _ in 0..5 {
+                frame(channel, vec![egui::Event::PointerMoved(at)]);
+            }
+            frame(channel, vec![button(at, true)]);
+            between(channel);
+            let actions = frame(channel, vec![button(at, false)]);
+            done.extend(actions.into_iter().map(|action| (at, action)));
+        }
+        done
+    }
+
+    #[test]
+    fn a_moderation_button_needs_press_and_release_on_the_same_message() {
+        let mut state = youtube_chat(20);
+        let extra = youtube_chat(1).channel(YOUTUBE).unwrap().messages[0].clone();
+        let channel = state.channel_mut(YOUTUBE).unwrap();
+        let line = |x: u8| pos2(f32::from(x) * 2.0, 90.0);
+        let done = clicks(channel, (0..60).map(line), |_| {});
+        let is_ban = |action: &ChatAction| matches!(action, ChatAction::ModerationAction { .. });
+        let (at, _) = done.iter().find(|(_, action)| is_ban(action)).unwrap();
+        // Someone else's button is there when the mouse comes up.
+        let moved = clicks(channel, [*at], |channel| {
+            channel.push(Message::clone(&extra));
+        });
+        assert_eq!(moved, []);
+    }
+
+    #[test]
+    fn names_from_another_site_open_cards_in_their_own_chat() {
+        let state = youtube_chat(1);
+        let msg = &state.channel(YOUTUBE).unwrap().messages[0];
+        for name in ["/mentions", "multichannel"] {
+            let mut channel = Channel::with_limit(name, 10);
+            channel.push(Message::clone(msg));
+            let line = |x: u8| pos2(f32::from(x) * 4.0, 10.0);
+            let done = clicks(&mut channel, (0..100).map(line), |_| {});
+            let card = ChatAction::OpenUserCard {
+                user: "id:UC0".to_owned(),
+                channel: YOUTUBE.to_owned(),
+            };
+            assert!(done.iter().any(|(_, action)| *action == card), "{done:?}");
+        }
     }
 
     #[test]
@@ -5167,7 +5319,11 @@ mod cost {
         words.join(" ")
     }
 
-    fn test_images(ctx: &egui::Context, rt: &tokio::runtime::Runtime, dir: &str) -> ImageStore {
+    pub(super) fn test_images(
+        ctx: &egui::Context,
+        rt: &tokio::runtime::Runtime,
+        dir: &str,
+    ) -> ImageStore {
         ImageStore::new(
             rt.handle().clone(),
             chatterino_providers::http_client(),

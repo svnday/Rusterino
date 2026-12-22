@@ -56,6 +56,7 @@ pub mod popup_window;
 pub mod quick_switcher;
 pub mod recent_messages;
 pub mod search;
+pub mod seen_names;
 pub mod send;
 pub mod shared_chat;
 pub mod similarity;
@@ -333,6 +334,10 @@ pub struct Channel {
     /// How many of our own messages arrived live (for
     /// `pulseTextInputOnSelfMessage`).
     pub own_messages: u64,
+    /// A message of ours, new or old, has said who we are here (its badges).
+    pub standing_known: bool,
+    /// On other sites than Twitch: whose names have been seen here.
+    pub names: seen_names::SeenNames,
     /// `findAllUsernames`: mention names written without an `@`.
     pub find_all_usernames: bool,
     /// `channelLinks` (Technorino): `#name` words open that channel.
@@ -444,6 +449,8 @@ impl Channel {
             chat_block: None,
             shared_chat: shared_chat::SharedChat::default(),
             own_messages: 0,
+            standing_known: false,
+            names: seen_names::SeenNames::default(),
             find_all_usernames: false,
             channel_links: false,
             abnormal_nonces: false,
@@ -953,12 +960,25 @@ impl Channel {
         self.own_messages += 1;
     }
 
+    /// Someone else is signed in now, or nobody.
+    fn forget_standing(&mut self) {
+        self.is_mod = false;
+        self.is_vip = false;
+        self.is_staff = false;
+        self.is_broadcaster = false;
+        self.own_messages = 0;
+        self.standing_known = false;
+        self.chat_block = None;
+        self.set_send_wait(0);
+    }
+
     /// Our standing here, from the badges on a message of ours.
     fn see_own_badges(&mut self, m: &chatterino_twitch::ChatMessage) {
         let has = |name: &str| m.badges.iter().any(|b| b.name == name);
         self.is_mod = has("moderator") || has("lead_moderator");
         self.is_vip = has("vip");
         self.is_staff = has("staff");
+        self.standing_known = true;
     }
 
     /// Applies a Twitch event addressed to this channel, without

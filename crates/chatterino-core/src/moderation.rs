@@ -206,6 +206,7 @@ pub fn list_of_users_message(
         words.push(crate::Word::Mention(Box::new(crate::Mention {
             text: name.clone(),
             login: login.clone(),
+            user: None,
             color: colors.get(&login.to_lowercase()).copied(),
             text_fallback: false,
             trailing_space: false,

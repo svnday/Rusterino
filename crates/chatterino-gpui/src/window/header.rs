@@ -262,10 +262,9 @@ impl ChatWindow {
     /// and for moderators the moderation and chatter list buttons.
     fn header_extras(&self, split: &Split, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        if !matches!(split.kind.as_str(), "twitch" | "multi") {
-            return out;
-        }
-        let Some(channel) = split_channel_name(split).and_then(|c| self.session.state.channel(&c))
+        let Some(channel) = split_channel_name(split)
+            .and_then(|c| self.session.state.channel(&c))
+            .filter(|c| !c.is_special())
         else {
             return out;
         };
@@ -293,7 +292,7 @@ impl ChatWindow {
         // `pinButton_`.
         out.extend(self.pin_button(split, cx));
         let modes = room_modes_text(&channel.room_state, is_mod);
-        if !modes.is_empty() {
+        if channel.is_twitch() && !modes.is_empty() {
             let text = div()
                 .id(("room-modes", split_id))
                 .occlude()
@@ -339,7 +338,7 @@ impl ChatWindow {
             );
         }
         // The chatter list button, for mods.
-        if is_mod {
+        if is_mod && channel.is_twitch() {
             let image = if light {
                 CHATTERS_LIGHT.clone()
             } else {

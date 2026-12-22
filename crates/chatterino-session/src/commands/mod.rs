@@ -15,8 +15,10 @@ mod moderation;
 mod participation;
 pub mod pin;
 mod reply;
+mod site;
 mod technorino;
 mod twitch;
+mod youtube;
 
 use std::path::PathBuf;
 
@@ -294,16 +296,24 @@ pub fn run_input(
     reply_to: Option<&str>,
 ) {
     let env = command_env(host.session(), channel);
-    let send = match host.commands().exec_command(text, &env, false) {
+    let text = site::typed(channel, text);
+    if let Some(why) = site::left_out(host.commands().custom_commands(), channel, &text) {
+        host.add_system_message(channel, &why);
+        return;
+    }
+    let send = match host.commands().exec_command(&text, &env, false) {
         Execution::Send(text) => text,
-        Execution::Builtin { command, words } => command(
-            host,
-            &CommandContext {
+        Execution::Builtin { command, words } => {
+            let ctx = CommandContext {
                 words,
                 channel: channel.to_owned(),
                 split,
-            },
-        ),
+            };
+            if site::run(host, &ctx) {
+                return;
+            }
+            command(host, &ctx)
+        }
     };
     host.send_reply(channel, &send, reply_to);
 }

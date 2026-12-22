@@ -43,6 +43,25 @@ pub fn marks(split: &Split) -> Option<Marks> {
     })
 }
 
+/// Whether a multi-channel split merges the chats of several sites. Those of
+/// one streamer often have the same name.
+pub fn mixes_sites(split: &Split) -> bool {
+    let children = children(split);
+    let mut sites = children.iter().map(|name| Platform::of(name));
+    let first = sites.next();
+    sites.any(|site| Some(site) != first)
+}
+
+/// The chat that the names in `split`'s lines without a chat of their own
+/// belong to, such as whispers and lists of moderators. Those are all from
+/// Twitch: on another site the same name is someone else.
+pub fn chat_of_names(split: &Split) -> Option<String> {
+    let twitch = |name: &String| Platform::of(name) == Platform::Twitch;
+    let context = split_channel_name(split);
+    let other = || children(split).into_iter().find(twitch);
+    context.clone().filter(twitch).or_else(other).or(context)
+}
+
 /// The chat an action on message `id` of `split` is about: in a
 /// multi-channel split the one that holds it, or a thread it started
 /// (`ChannelView::inferChannel`).
@@ -140,6 +159,17 @@ mod tests {
             active,
         };
         Split::multi(id, spec)
+    }
+
+    #[test]
+    fn names_without_a_chat_are_from_twitch() {
+        let mixed = split(1, &["youtube:@early", "early"], 0);
+        assert!(mixes_sites(&mixed));
+        assert_eq!(chat_of_names(&mixed).as_deref(), Some("early"));
+        let twitch = split(2, &["a", "b"], 1);
+        assert!(!mixes_sites(&twitch));
+        assert_eq!(chat_of_names(&twitch).as_deref(), Some("b"));
+        assert_eq!(chat_of_names(&Split::chat(3, "c")).as_deref(), Some("c"));
     }
 
     fn say(state: &mut ChatState, channel: &str, id: &str) {

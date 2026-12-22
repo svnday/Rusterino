@@ -183,6 +183,7 @@ pub fn words_with_users(text: &str, users: &[User<'_>]) -> Vec<Word> {
             Word::Mention(Box::new(Mention {
                 text: u.display_name.to_owned(),
                 login: u.login.to_owned(),
+                user: None,
                 color: u.color,
                 text_fallback: false,
                 trailing_space,

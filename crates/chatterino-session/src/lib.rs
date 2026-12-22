@@ -11,6 +11,7 @@ pub mod add_chat;
 pub mod autorun;
 pub mod browser;
 pub mod card_extras;
+pub mod card_tools;
 mod chat_options;
 pub mod chatter_list;
 pub mod commands;
@@ -24,6 +25,7 @@ pub mod link_info;
 pub mod merged;
 pub mod message_menu;
 pub mod notifications;
+pub mod people;
 pub mod perf_log;
 pub mod pinned;
 pub mod polls;
@@ -44,7 +46,9 @@ pub mod uploads;
 pub mod user_card;
 pub mod youtube;
 pub mod youtube_account;
+pub mod youtube_actions;
 mod youtube_message;
+mod youtube_tools;
 
 pub use chat_options::{
     BadgeOptions, automod_error_message, badge_tooltip, completion_settings, disk_cache,
@@ -52,6 +56,6 @@ pub use chat_options::{
 };
 pub use repaint::Repaint;
 pub use session::{
-    Legacy, NOTIFIED_CHANNELS, Pumped, Session, TokenNotice, WINDOW_LAYOUT_FILENAME, helix_auth,
-    logs_dir, moderation_options, settings_dir,
+    Legacy, NOTIFIED_CHANNELS, Placeholder, Pumped, Session, TokenNotice, WINDOW_LAYOUT_FILENAME,
+    helix_auth, logs_dir, message_limit, moderation_options, settings_dir,
 };

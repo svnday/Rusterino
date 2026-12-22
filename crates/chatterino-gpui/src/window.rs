@@ -592,10 +592,7 @@ impl ChatWindow {
         self.style.zoom = zoom;
         let colors = self.input_colors();
         for entry in self.inputs.values() {
-            entry.input.update(cx, |input, _| {
-                input.colors = colors;
-                input_extras::apply_input_limit(&self.session.settings, input);
-            });
+            entry.input.update(cx, |input, _| input.colors = colors);
         }
         self.style.announcement_header = s.get(&keys::SHOW_ANNOUNCEMENT_HEADER);
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
@@ -747,12 +744,8 @@ impl ChatWindow {
                 cx.new(|cx| chat_list::ChatList::new(&window, id, cx))
             });
             let colors = self.input_colors();
-            self.inputs.entry(id).or_insert_with(|| {
-                let input = cx.new(|cx| {
-                    let mut input = ChatInput::new(colors, cx);
-                    input_extras::apply_input_limit(&self.session.settings, &mut input);
-                    input
-                });
+            let entry = self.inputs.entry(id).or_insert_with(|| {
+                let input = cx.new(|cx| ChatInput::new(colors, cx));
                 let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
                     if let Some(sent) = this.send(id, text, cx) {
                         this.sent(id, &sent);
@@ -777,6 +770,7 @@ impl ChatWindow {
                 });
                 typing::SplitInput::new(input, [sent, keys, cancelled])
             });
+            input_extras::apply_input_limit(&self.session.settings, split, &entry.input, cx);
         }
         self.start_slides(cx);
     }
@@ -1052,8 +1046,9 @@ impl ChatWindow {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .children(self.input_placeholder(split, cx))
-                    .children(self.inputs.get(&split.id).map(|entry| entry.input.clone())),
+                    .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()))
+                    // On top, for its link.
+                    .children(self.input_placeholder(split, cx)),
             )
             .children(self.input_extras(split, cx))
             // `ui_.emoteButton`.

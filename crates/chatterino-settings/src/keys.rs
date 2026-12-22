@@ -42,12 +42,29 @@ fn default_timeout_buttons() -> Vec<TimeoutButton> {
         ("d", 1),
         ("w", 1),
     ]
-    .into_iter()
-    .map(|(unit, amount)| TimeoutButton {
+    .map(timeout_button)
+    .to_vec()
+}
+
+fn youtube_timeout_buttons() -> Vec<TimeoutButton> {
+    // Up to the 24 hours YouTube has as its limit.
+    [
+        ("s", 10),
+        ("m", 1),
+        ("m", 5),
+        ("m", 10),
+        ("m", 30),
+        ("d", 1),
+    ]
+    .map(timeout_button)
+    .to_vec()
+}
+
+fn timeout_button((unit, amount): (&str, i32)) -> TimeoutButton {
+    TimeoutButton {
         unit: unit.to_owned(),
         amount,
-    })
-    .collect()
+    }
 }
 
 macro_rules! settings {
@@ -700,6 +717,11 @@ settings! {
     YOUTUBE_SHOW_MEMBERSHIPS: bool = "/youtube/showMemberships", true;
     /// Rusterino: a background behind Super Chats and Super Stickers.
     YOUTUBE_HIGHLIGHT_SUPER_CHATS: bool = "/youtube/highlightSuperChats", true;
+    /// Rusterino: the timeout buttons in the user cards of YouTube chats.
+    YOUTUBE_TIMEOUT_BUTTONS: Vec<TimeoutButton> = "/youtube/timeoutButtons",
+        youtube_timeout_buttons();
+    /// Rusterino: the "Ban" button in those cards asks before it bans.
+    YOUTUBE_CONFIRM_BAN: bool = "/youtube/confirmBan", true;
     // Settings that live outside `Settings.hpp`.
 
     /// `createShortcutForToasts`, set in the `Settings` constructor: on

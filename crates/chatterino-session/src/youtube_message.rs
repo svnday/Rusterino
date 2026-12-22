@@ -8,6 +8,7 @@ use chatterino_providers::badges::{BadgeSource, SiteBadge};
 use chatterino_providers::{ImageSet, site_badges};
 use chatterino_settings::{Settings, keys};
 use chatterino_youtube::{Action, Author, Kind, Message, Run};
+use chatterino_youtube_api::Channel;
 
 /// The colors YouTube gives the names of those with a role; everyone else
 /// gets one of ours.
@@ -51,9 +52,53 @@ impl Show {
     }
 }
 
+/// Who the user is on YouTube.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Me {
+    pub id: String,
+    pub name: String,
+    /// The [`SiteMessage::login`] of the user's own messages, and of nobody
+    /// else's: names on YouTube aren't unique.
+    pub login: String,
+}
+
+impl From<&Channel> for Me {
+    fn from(channel: &Channel) -> Self {
+        let handle = channel.handle.as_deref().filter(|h| !h.is_empty());
+        // As chats show it: without the "@".
+        let name = handle.map_or(&*channel.title, |h| h.trim_start_matches('@'));
+        Self {
+            id: channel.id.clone(),
+            login: name.to_lowercase(),
+            name: name.to_owned(),
+        }
+    }
+}
+
+impl Me {
+    /// The login of `name`, whose ID is `id`.
+    pub fn login_of(me: Option<&Self>, id: &str, name: &str) -> String {
+        let login = name.to_lowercase();
+        match me {
+            Some(me) if me.id == id => me.login.clone(),
+            Some(me) if me.login == login => id.to_owned(),
+            _ => login,
+        }
+    }
+}
+
+/// What to show, and who the user is.
+type View<'a> = (Show, Option<&'a Me>);
+
 /// Puts what happened into the chat `key`. `history`: it is what was
 /// already there on joining.
-pub fn apply(state: &mut ChatState, key: &str, actions: Vec<Action>, history: bool, show: Show) {
+pub fn apply(
+    state: &mut ChatState,
+    key: &str,
+    actions: Vec<Action>,
+    history: bool,
+    show: View<'_>,
+) {
     if history {
         let (old, rest) = split_history(actions, show);
         // First what happened to the messages shown before a reconnect.
@@ -88,7 +133,7 @@ pub fn apply(state: &mut ChatState, key: &str, actions: Vec<Action>, history: bo
 }
 
 /// Whether a message was deleted before.
-fn is_gone(state: &ChatState, key: &str, id: &str) -> bool {
+pub(crate) fn is_gone(state: &ChatState, key: &str, id: &str) -> bool {
     let messages = state.channel(key).map(|c| &c.messages);
     messages
         .and_then(|messages| messages.iter().rev().find(|m| m.has_id(id)))
@@ -98,7 +143,7 @@ fn is_gone(state: &ChatState, key: &str, id: &str) -> bool {
 /// The messages to show, without those removed again further on (a chat
 /// doesn't open with a list of what was deleted before), and what else
 /// happened, which can be about messages that were there already.
-fn split_history(actions: Vec<Action>, show: Show) -> (Vec<SiteMessage>, Vec<Action>) {
+fn split_history(actions: Vec<Action>, show: View<'_>) -> (Vec<SiteMessage>, Vec<Action>) {
     let mut old: Vec<SiteMessage> = Vec::new();
     let mut rest = Vec::new();
     for action in actions {
@@ -122,7 +167,7 @@ fn split_history(actions: Vec<Action>, show: Show) -> (Vec<SiteMessage>, Vec<Act
 }
 
 /// `None` for what isn't to be shown.
-fn convert(message: &Message, show: Show) -> Option<SiteMessage> {
+fn convert(message: &Message, (show, me): View<'_>) -> Option<SiteMessage> {
     if !show.allows(&message.kind) {
         return None;
     }
@@ -154,7 +199,7 @@ fn convert(message: &Message, show: Show) -> Option<SiteMessage> {
     Some(SiteMessage {
         id: message.id.clone(),
         user_id: author.channel_id.clone(),
-        login: author.name.to_lowercase(),
+        login: Me::login_of(me, &author.channel_id, &author.name),
         name: author.name.clone(),
         color: name_color(author),
         roles: roles(author),
@@ -300,12 +345,15 @@ mod tests {
 
     use super::*;
 
-    const ALL: Show = Show {
-        super_chats: true,
-        stickers: true,
-        memberships: true,
-        highlight_super_chats: true,
-    };
+    const ALL: View<'_> = (
+        Show {
+            super_chats: true,
+            stickers: true,
+            memberships: true,
+            highlight_super_chats: true,
+        },
+        None,
+    );
 
     fn message(id: &str, body: Vec<Run>, kind: Kind) -> Message {
         Message {
@@ -422,11 +470,28 @@ mod tests {
             memberships: false,
             highlight_super_chats: false,
         };
+        let none = (none, None);
         let amount = "$5.00".to_owned();
         assert!(convert(&message("1", text("gg"), Kind::SuperChat { amount }), none).is_none());
         assert!(convert(&message("1", text("sent a rose"), Kind::Gift), none).is_none());
         assert!(convert(&message("1", Vec::new(), Kind::GiftReceived), none).is_none());
         assert!(convert(&message("1", text("hi"), Kind::Chat), none).is_some());
+    }
+
+    #[test]
+    fn nobody_passes_for_the_user() {
+        let me = Me {
+            id: "UCme".to_owned(),
+            name: "@Bob Smith".to_owned(),
+            login: "bob smith".to_owned(),
+        };
+        let login = |id: &str| {
+            let mut message = message("1", text("hi"), Kind::Chat);
+            message.author.channel_id = id.to_owned();
+            convert(&message, (ALL.0, Some(&me))).unwrap().login
+        };
+        assert_eq!(login("UCme"), "bob smith");
+        assert_eq!(login("UCbob"), "UCbob");
     }
 
     #[test]

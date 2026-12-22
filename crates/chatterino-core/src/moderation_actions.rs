@@ -9,6 +9,7 @@ use regex::Regex;
 
 use crate::Message;
 use crate::message::MessageKind;
+use crate::platform::Platform;
 
 /// `ModerationAction::Type`: which icon a button gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +116,7 @@ pub enum ActionImage<'a> {
 
 /// `MessageBuilder`'s `shouldAddModerationElements`: chat messages get
 /// moderation buttons unless they're from the broadcaster, or from a
-/// moderator while we aren't the broadcaster. `me` is our login.
+/// moderator while we aren't the broadcaster. `me` is our login on Twitch.
 pub fn has_buttons(msg: &Message, me: Option<&str>) -> bool {
     if msg.kind != MessageKind::Chat || msg.rare.whisper_to.is_some() || msg.traits.received_whisper
     {
@@ -125,6 +126,15 @@ pub fn has_buttons(msg: &Message, me: Option<&str>) -> bool {
     // are Chatterino's own lines, with no buttons in C++.
     if msg.sender_login() == Some("automod") {
         return false;
+    }
+    if msg.platform() != Platform::Twitch {
+        // Nor on other sites, which say who it is by the badge. Whether we
+        // are the broadcaster isn't known here, so a moderator's messages
+        // have none either: their user card has the buttons.
+        return !msg
+            .badges
+            .iter()
+            .any(|b| matches!(b.name.as_str(), "broadcaster" | "moderator"));
     }
     let channel = msg.channel.trim_start_matches('#');
     let is_sender = |login: &str| login.eq_ignore_ascii_case(channel);
@@ -226,5 +236,13 @@ mod tests {
         assert!(has_buttons(&msg("pajlada", Some("vip")), None));
         assert!(!has_buttons(&Message::system("x"), Some("me")));
         assert!(!has_buttons(&msg("automod", None), Some("me")));
+
+        let on_youtube = |badge| {
+            let mut m = msg("pajlada", badge);
+            m.channel = "youtube:@pajlada".into();
+            has_buttons(&m, Some("pajlada"))
+        };
+        assert!(on_youtube(None) && on_youtube(Some("subscriber")));
+        assert!(!on_youtube(Some("broadcaster")) && !on_youtube(Some("moderator")));
     }
 }

@@ -26,6 +26,7 @@ use chatterino_providers::paints::{
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::emotes::Badges;
 use chatterino_session::message_menu::ImageMenu;
+use chatterino_session::people::Sender;
 use chatterino_session::{BadgeOptions, link_info};
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use gpui::{
@@ -160,10 +161,12 @@ pub enum ChatAction {
     /// `Link::Url`.
     OpenLink(String),
     /// A moderation button (`Link::UserAction`): run its command with
-    /// this message's sender, id and text filled in.
+    /// this message's sender, id and text filled in, in the chat the
+    /// message is from.
     Moderate {
+        channel: String,
         action: String,
-        login: String,
+        sender: Sender,
         message_id: String,
         text: String,
     },
@@ -1375,8 +1378,9 @@ impl Row<'_, '_> {
                     .child(SharedString::from(action.line2.clone())),
             };
             let click = ChatAction::Moderate {
+                channel: self.source().to_owned(),
                 action: action.action.clone(),
-                login: msg.sender_login().unwrap_or("").to_owned(),
+                sender: Sender::of(msg),
                 message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
                 text: msg.text.to_string(),
             };
@@ -1649,12 +1653,12 @@ impl Row<'_, '_> {
                     _ => style.system,
                 };
                 let right = Some(RightClick::Always(ChatAction::Mention(
-                    mention.login.clone(),
+                    mention.name_to_mention().to_owned(),
                 )));
                 self.name(
                     &mention.text,
                     color,
-                    &mention.login,
+                    mention.card_user(),
                     right,
                     style.bold_usernames,
                 );
@@ -1776,15 +1780,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     // with the name's modifier (Shift) replies; Ctrl or Alt keeps the
     // context menu, and links and images always get it.
     let sender = (msg.kind == MessageKind::Chat && style.shadow.is_none())
-        .then(|| {
-            let user = match &msg.sender.login {
-                Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => {
-                    login.to_string()
-                }
-                _ => msg.sender.display_name.to_string(),
-            };
-            out.sender_right_click(msg, &user)
-        })
+        .then(|| out.sender_right_click(msg, msg.name_to_mention()))
         .flatten();
     let row =
         row.id(("message", seq))
@@ -1993,23 +1989,9 @@ fn build<'a, 'b>(
         }
         out.badges(msg);
         let name_color = rgb(msg.name_color);
-        // appendUsername: the link holds the display name, or the login
-        // when the display name is localized.
-        let user: &str = match &msg.sender.login {
-            Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => login,
-            _ => &msg.sender.display_name,
-        };
-        let shown = msg.sender.login.as_deref().map_or_else(
-            || msg.sender.display_name.to_string(),
-            |l| {
-                chatterino_core::pinned::formatted_user(
-                    l,
-                    &msg.sender.display_name,
-                    style.name_mode,
-                )
-            },
-        );
-        let mention = out.sender_right_click(msg, user);
+        let user = &msg.card_user();
+        let shown = msg.shown_name(style.name_mode);
+        let mention = out.sender_right_click(msg, msg.name_to_mention());
         if let Some(to) = &msg.rare.whisper_to {
             let whisper =
                 RightClick::Always(ChatAction::Whisper(msg.sender.display_name.to_string()));

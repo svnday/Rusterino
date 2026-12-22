@@ -10,6 +10,10 @@
 //! work. The sign-in page lets everyone in at once. A client whose secret
 //! has one of these words in it fails in that way: `noapi` (the API isn't
 //! switched on), `nochannel`, `badclient`, `quota`.
+//!
+//! Mod tools only work in the chats of the channel they are about to act in,
+//! so to try them in a chat that is live, pass whose it is:
+//! `--example fake_google -- UC...`. Nothing reaches YouTube.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,17 +30,21 @@ const ADDRESS: &str = "127.0.0.1:6690";
 async fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind(ADDRESS).await?;
     println!("fake Google at http://{ADDRESS}");
+    let owner: Arc<str> = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "UCbbbbbbbbbbbbbbbbbbbbbb".to_owned())
+        .into();
     let next = Arc::new(AtomicU64::new(1));
     loop {
         let (stream, _) = listener.accept().await?;
-        let next = next.clone();
+        let (next, owner) = (next.clone(), owner.clone());
         tokio::spawn(async move {
-            let _ = serve(stream, &next).await;
+            let _ = serve(stream, &next, &owner).await;
         });
     }
 }
 
-async fn serve(mut stream: TcpStream, next: &AtomicU64) -> std::io::Result<()> {
+async fn serve(mut stream: TcpStream, next: &AtomicU64, owner: &str) -> std::io::Result<()> {
     let mut data = Vec::new();
     let (head, body) = loop {
         if stream.read_buf(&mut data).await? == 0 {
@@ -116,7 +124,7 @@ async fn serve(mut stream: TcpStream, next: &AtomicU64) -> std::io::Result<()> {
         ),
         ("GET", "/youtube/v3/videos") => (
             200,
-            json!({"items": [{"id": get("id"), "snippet": {"channelId": "UCbbbbbbbbbbbbbbbbbbbbbb"},
+            json!({"items": [{"id": get("id"), "snippet": {"channelId": owner},
                 "liveStreamingDetails": {"activeLiveChatId": format!("chat-{}", get("id"))}}]}),
         ),
         ("GET", "/youtube/v3/liveChat/messages") => (200, json!({"items": []})),
