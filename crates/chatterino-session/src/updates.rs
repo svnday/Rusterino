@@ -268,7 +268,7 @@ struct State {
     dismissed: bool,
     /// What went wrong, for an error `status`.
     error: Option<String>,
-    /// Why the update before this start didn't install.
+    /// Why the last update didn't install, also the one before this start.
     last_failure: Option<String>,
     /// Set once the updater runs: the app should close.
     quit: bool,
@@ -377,6 +377,8 @@ fn fail(u: &Updater, status: Status, error: String) {
     }
     set_status(u, status);
     if let Ok(mut s) = u.state.lock() {
+        // The next check goes back to "available"; it says why too.
+        s.last_failure = Some(error.clone());
         s.error = Some(error);
     }
     u.repaint.request_repaint();
@@ -476,6 +478,10 @@ fn check_inner(beta: bool, background: bool) {
                         s.dismissed = false;
                     }
                     s.online = Some(online);
+                    if !available {
+                        // It did install after all.
+                        s.last_failure = None;
+                    }
                 }
                 set_status(
                     &u,
@@ -522,7 +528,7 @@ pub struct Snapshot {
     pub dismissed: bool,
     /// What went wrong, for an error status.
     pub error: Option<String>,
-    /// Why the update before this start didn't install.
+    /// Why the last update didn't install, also the one before this start.
     pub last_failure: Option<String>,
 }
 
@@ -770,7 +776,9 @@ try {
             ForEach-Object { try { $_.Kill(); $_.WaitForExit(5000) | Out-Null } catch {} }
         Start-Sleep -Milliseconds 500
     }
-    $proc = Start-Process -FilePath $File -ArgumentList '/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NOCANCEL', '/NORESTART', '/CLOSEAPPLICATIONS', "/LOG=$($Log).setup.txt" -Wait -PassThru -ErrorAction Stop
+    # Start-Process adds no quotes: with a space in the user's name, the
+    # installer couldn't create its log and gave up.
+    $proc = Start-Process -FilePath $File -ArgumentList '/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NOCANCEL', '/NORESTART', '/CLOSEAPPLICATIONS', "/LOG=`"$($Log).setup.txt`"" -Wait -PassThru -ErrorAction Stop
     if ($proc.ExitCode -ne 0) { throw "installer exited with code $($proc.ExitCode), see $($Log).setup.txt" }
 }
 catch {
@@ -994,6 +1002,68 @@ mod tests {
             ..Snapshot::default()
         };
         assert_eq!(failed_check.install_label(), None);
+    }
+
+    #[tokio::test]
+    async fn the_next_check_keeps_why_an_update_failed() {
+        chatterino_twitch::install_crypto_provider();
+        let u = Updater {
+            runtime: Handle::current(),
+            client: reqwest::Client::new(),
+            repaint: Repaint::new(|_| {}),
+            misc_dir: None,
+            state: Mutex::default(),
+        };
+        fail(&u, Status::WriteFileFailed, "Access is denied.".to_owned());
+        let state = |u: &Updater| {
+            let s = u.state.lock().unwrap();
+            (s.status, s.error.clone(), s.last_failure.clone())
+        };
+        let why = Some("Access is denied.".to_owned());
+        assert_eq!(
+            state(&u),
+            (Status::WriteFileFailed, why.clone(), why.clone())
+        );
+        set_status(&u, Status::UpdateAvailable);
+        assert_eq!(state(&u), (Status::UpdateAvailable, None, why));
+    }
+
+    /// The script's own part, with a batch file as the installer.
+    #[cfg(windows)]
+    #[test]
+    fn the_installer_gets_a_log_path_with_a_space() {
+        let dir = std::env::temp_dir().join(format!("John Doe {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("update.ps1");
+        let installer = dir.join("Update.cmd");
+        let log = dir.join(LOG_FILE);
+        std::fs::write(&script, INSTALL_SCRIPT).unwrap();
+        std::fs::write(&installer, "@echo %*> \"%~dp0arguments.txt\"\r\n").unwrap();
+        // It waits for this process, which is gone already.
+        let mut app = std::process::Command::new("cmd.exe")
+            .args(["/c", "exit"])
+            .spawn()
+            .unwrap();
+        app.wait().unwrap();
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive"])
+            .args(["-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .args(["-ProcessId", &app.id().to_string()])
+            .arg("-File")
+            .arg(&installer)
+            .arg("-Exe")
+            .arg(dir.join("no such app.exe"))
+            .arg("-Log")
+            .arg(&log)
+            .output()
+            .unwrap();
+        let arguments = std::fs::read_to_string(dir.join("arguments.txt")).unwrap();
+        let expected = format!("/LOG=\"{}.setup.txt\"", log.display());
+        assert!(arguments.contains(&expected), "{arguments}");
+        assert!(!log.exists(), "no error");
+        assert!(!script.exists() && !installer.exists(), "cleaned up");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

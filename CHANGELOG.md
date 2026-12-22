@@ -25,6 +25,8 @@ in the next stable release.
   download by hand to get this version.
 - **Updates that fail say why**, installed or portable, and can be tried again
   from the update popup.
+- **Updates with a space in the Windows user name**: a Rusterino installed only
+  for that user couldn't update itself. It needs one last download by hand.
 - **Huge animated images** (GPUI): an image whose frames would take more than
   20 MB of memory isn't loaded any more, as in Chatterino. A small GIF file
   could take gigabytes. Emotes use their smaller size instead.
