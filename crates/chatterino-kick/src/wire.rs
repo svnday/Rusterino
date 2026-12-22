@@ -71,6 +71,8 @@ const PUSHER_QUIET: Duration = Duration::from_secs(120);
 const CENTRIFUGO_QUIET: Duration = Duration::from_secs(40);
 /// How late a Centrifugo ping may be.
 const PING_GRACE: Duration = Duration::from_secs(15);
+/// Centrifugo's "already subscribed".
+const ALREADY_SUBSCRIBED: u64 = 105;
 
 impl Wire {
     pub fn new(provider: Provider) -> Self {
@@ -140,6 +142,10 @@ impl Wire {
                 })
                 .collect(),
             Self::Centrifugo(c) => {
+                // Answers still to come are out of date.
+                c.pending.retain(
+                    |_, request| !matches!(request, Request::Subscribe(t) if topics.contains(t)),
+                );
                 let lines: Vec<_> = topics
                     .iter()
                     .map(|topic| {
@@ -270,6 +276,9 @@ impl Centrifugo {
                     vec![Incoming::Lost(format!(
                         "Kick ended the connection {detail}"
                     ))]
+                }
+                Request::Subscribe(topic) if number(&error["code"]) == Some(ALREADY_SUBSCRIBED) => {
+                    vec![Incoming::Subscribed(topic)]
                 }
                 Request::Subscribe(topic) => vec![Incoming::Refused {
                     topic,
@@ -446,7 +455,13 @@ mod tests {
                 "{frame}: {got:?}"
             );
         }
-        // A reply nobody waits for.
+        // Replies nobody waits for.
         assert_eq!(wire.on_text(r#"{"id":99,"subscribe":{}}"#), []);
+        wire.subscribe(&["a".into(), "b".into()]);
+        wire.unsubscribe(&["a".into()]);
+        assert_eq!(
+            wire.on_text("{\"id\":3,\"subscribe\":{}}\n{\"id\":4,\"error\":{\"code\":105}}"),
+            [Incoming::Subscribed("b".into())]
+        );
     }
 }

@@ -181,7 +181,7 @@ pub fn parse(name: &str, data: &Value) -> Option<Event> {
         "SubscriptionEvent" => Event::Subscribed {
             name: required(&data["username"])?,
             months: number(&data["months"]).unwrap_or(1),
-            message: one_line(&data["custom_message"]),
+            message: text(&data["custom_message"]),
         },
         "GiftedSubscriptionsEvent" => Event::Gifted {
             gifter: text(&data["gifter_username"]),
@@ -193,8 +193,8 @@ pub fn parse(name: &str, data: &Value) -> Option<Event> {
         },
         "PinnedMessageCreatedEvent" => {
             let message = &data["message"];
-            let content = match one_line(&message["content"]) {
-                content if content.is_empty() => one_line(&message["text"]),
+            let content = match text(&message["content"]) {
+                content if content.is_empty() => text(&message["text"]),
                 content => content,
             };
             Event::Pinned {
@@ -207,13 +207,13 @@ pub fn parse(name: &str, data: &Value) -> Option<Event> {
         "RewardRedeemedEvent" => Event::RewardRedeemed {
             title: text(&data["reward_title"]),
             name: required(&data["username"])?,
-            input: one_line(&data["user_input"]),
+            input: text(&data["user_input"]),
         },
         "KicksGifted" => Event::KicksGifted {
             name: required(&data["sender"]["username"])?,
             gift: text(&data["gift"]["name"]),
             amount: number(&data["gift"]["amount"]).unwrap_or(0),
-            message: one_line(&data["message"]),
+            message: text(&data["message"]),
         },
         "StreamHostEvent" => Event::Hosted {
             by: required(&data["host_username"])?,
@@ -221,15 +221,21 @@ pub fn parse(name: &str, data: &Value) -> Option<Event> {
         },
         "ChatroomUpdatedEvent" => Event::ModesChanged(parse_modes(data)),
         "StreamerIsLive" => Event::WentLive {
-            title: one_line(&data["livestream"]["session_title"]),
+            title: text(&data["livestream"]["session_title"]),
         },
         "StopStreamBroadcast" => Event::WentOffline,
         other => Event::Other(other.to_owned()),
     })
 }
 
-/// A chat message, from the feed or from the history.
+/// A chat message, from the feed or from the history. `None` too for the
+/// odd entry of another kind (such as `celebration`) that says nothing.
 pub(crate) fn parse_message(data: &Value) -> Option<ChatMessage> {
+    let content = text(&data["content"]);
+    let is_message = matches!(data["type"].as_str(), None | Some("message" | "reply"));
+    if content.is_empty() && !is_message {
+        return None;
+    }
     let sender = &data["sender"];
     let user = parse_target(sender)?;
     // The history has the metadata as JSON in a string.
@@ -244,7 +250,7 @@ pub(crate) fn parse_message(data: &Value) -> Option<ChatMessage> {
     let reply = required(&metadata["original_message"]["id"]).map(|message_id| Reply {
         message_id,
         author: text(&metadata["original_sender"]["username"]),
-        content: one_line(&metadata["original_message"]["content"]),
+        content: text(&metadata["original_message"]["content"]),
     });
     let identity = &sender["identity"];
     Some(ChatMessage {
@@ -254,7 +260,7 @@ pub(crate) fn parse_message(data: &Value) -> Option<ChatMessage> {
             color: color(&identity["color"]),
             badges: parse_badges(identity),
         },
-        content: one_line(&data["content"]),
+        content,
         sent_at_ms: time_ms(&data["created_at"]),
         reply,
     })
@@ -303,9 +309,10 @@ fn parse_ban(data: &Value) -> Option<Ban> {
         // end time, and call anything else one minute.
         Some(
             number(&data["duration"])
+                .filter(|minutes| *minutes != 0)
                 .or_else(|| {
                     let left = time_ms(&data["expires_at"])? - now_ms();
-                    u64::try_from(left).ok().map(|ms| ms.div_ceil(60_000))
+                    u64::try_from(left).ok().map(|ms| (ms + 30_000) / 60_000)
                 })
                 .unwrap_or(1)
                 .max(1),
@@ -356,13 +363,9 @@ pub(crate) fn number(value: &Value) -> Option<u64> {
     }
 }
 
+/// Like `QString::simplified`: runs of whitespace become one space, so
+/// nothing can break out of its line.
 pub(crate) fn text(value: &Value) -> String {
-    value.as_str().unwrap_or_default().trim().to_owned()
-}
-
-/// Like `QString::simplified`: runs of whitespace become one space, so a
-/// message can't break out of its line.
-pub(crate) fn one_line(value: &Value) -> String {
     let text = value.as_str().unwrap_or_default();
     let mut out = String::with_capacity(text.len());
     for word in text.split(|c: char| c.is_whitespace() || c.is_control()) {
@@ -511,6 +514,15 @@ mod tests {
     }
 
     #[test]
+    fn entries_that_say_nothing() {
+        let mut data = message();
+        data["type"] = json!("celebration");
+        assert!(parse_message(&data).is_some());
+        data["content"] = json!("");
+        assert_eq!(parse("ChatMessageEvent", &data), None);
+    }
+
+    #[test]
     fn bans_and_timeouts() {
         let mut data = json!({
             "id": "1",
@@ -528,9 +540,14 @@ mod tests {
         assert_eq!(timeout.minutes, Some(10));
         assert_eq!((timeout.user.id, timeout.by.id), (5, 6));
 
-        // A timeout without a duration is still a timeout.
-        data["duration"] = Value::Null;
-        assert!(ban(&data).minutes.is_some());
+        // Without a duration, the end time tells. The clocks may differ a
+        // little.
+        for (missing, skew) in [(Value::Null, 20), (json!(0), -20)] {
+            let end = chrono::Utc::now() + chrono::TimeDelta::seconds(600 + skew);
+            data["duration"] = missing;
+            data["expires_at"] = json!(end.to_rfc3339());
+            assert_eq!(ban(&data).minutes, Some(10));
+        }
         data["expires_at"] = Value::Null;
         assert_eq!(ban(&data).minutes, Some(1));
 
@@ -630,9 +647,9 @@ mod tests {
             ),
             (
                 "RewardRedeemedEvent",
-                json!({"reward_title": "Hydrate", "username": "A", "user_input": ""}),
+                json!({"reward_title": "Hydrate\nnow", "username": "A", "user_input": ""}),
                 Event::RewardRedeemed {
-                    title: "Hydrate".into(),
+                    title: "Hydrate now".into(),
                     name: "A".into(),
                     input: String::new(),
                 },
@@ -662,6 +679,6 @@ mod tests {
             time_ms(&json!("2026-12-22 02:59:59")),
             time_ms(&json!("2026-12-22T02:59:59Z"))
         );
-        assert_eq!(one_line(&json!(" a\u{0}\r\n b\t")), "a b");
+        assert_eq!(text(&json!(" a\u{0}\r\n b\t")), "a b");
     }
 }

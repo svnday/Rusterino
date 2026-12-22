@@ -21,6 +21,8 @@ struct Rules {
     broken: Vec<&'static str>,
     /// Topics refused on Centrifugo.
     refused: Vec<String>,
+    /// Channels that can't be asked for a connection.
+    gone: Vec<u64>,
     /// How long a Centrifugo token lasts, in seconds.
     ttl: u64,
 }
@@ -181,6 +183,13 @@ fn answer(path: &str, body: &Value, rules: &Rules, seen: &mut Seen) -> (u16, Val
                 200,
                 json!({"data": {"token": format!("guest-{}", seen.tokens)}}),
             )
+        }
+        path if rules
+            .gone
+            .iter()
+            .any(|id| path.contains(&format!("/channels/{id}/"))) =>
+        {
+            (404, json!({}))
         }
         path if path.starts_with("/web.kick.com/api/v1/realtime/channels/") => {
             let accepted: Vec<String> = body["capabilities"]["accepted_providers"]
@@ -413,6 +422,7 @@ async fn comes_back_after_a_loss() {
     assert!(matches!(next(&mut updates).await, FeedUpdate::Lost(r, _) if r == room(1)));
     // Joined while there is no connection.
     feed.join(room(2));
+    assert!(matches!(next(&mut updates).await, FeedUpdate::Lost(r, _) if r == room(2)));
     let mut joined = [next(&mut updates).await, next(&mut updates).await];
     joined.sort_by_key(|u| format!("{u:?}"));
     assert_eq!(
@@ -464,6 +474,70 @@ async fn one_refused_chat_leaves_the_others_alone() {
 }
 
 #[tokio::test]
+async fn tries_the_other_kind_when_every_chat_is_refused() {
+    let kick = Kick::start(Rules {
+        refused: vec!["chatrooms.1.v2".into(), "chatrooms.2.v2".into()],
+        ..rules(&["centrifugo", "pusher"])
+    })
+    .await;
+    let (feed, mut updates) = Feed::start(kick.site.clone());
+    feed.join(room(1));
+    feed.join(room(2));
+    for _ in 0..2 {
+        assert!(matches!(next(&mut updates).await, FeedUpdate::Lost(..)));
+    }
+    for _ in 0..2 {
+        assert!(matches!(next(&mut updates).await, FeedUpdate::Joined(_)));
+    }
+    assert_eq!(kick.seen(|s| s.accepted[1].clone()), ["pusher"]);
+}
+
+#[tokio::test]
+async fn a_missing_channel_cannot_keep_the_others_out() {
+    let kick = Kick::start(Rules {
+        gone: vec![room(1).channel_id],
+        ..rules(&["pusher"])
+    })
+    .await;
+    let (feed, mut updates) = Feed::start(kick.site.clone());
+    feed.join(room(1));
+    assert!(matches!(next(&mut updates).await, FeedUpdate::Lost(r, _) if r == room(1)));
+    feed.join(room(2));
+    assert!(matches!(next(&mut updates).await, FeedUpdate::Lost(r, _) if r == room(2)));
+    for _ in 0..2 {
+        assert!(matches!(next(&mut updates).await, FeedUpdate::Joined(_)));
+    }
+}
+
+#[tokio::test]
+async fn reopening_a_chat_reports_it_once() {
+    for provider in ["centrifugo", "pusher"] {
+        let kick = Kick::start(rules(&[provider])).await;
+        let (feed, mut updates) = Feed::start(kick.site.clone());
+        feed.join(room(1));
+        assert_eq!(next(&mut updates).await, FeedUpdate::Joined(room(1)));
+        feed.join(room(2));
+        feed.part(room(2));
+        feed.join(room(2));
+        assert_eq!(next(&mut updates).await, FeedUpdate::Joined(room(2)));
+        kick.until("both requests", |seen| {
+            let asked = |f: &&Value| {
+                f["subscribe"]["channel"] == "chatrooms.2.v2"
+                    || (f["event"] == "pusher:subscribe"
+                        && f["data"]["channel"] == "chatrooms.2.v2")
+            };
+            seen.frames.iter().filter(asked).count() == 2
+        })
+        .await;
+        kick.clear(room(2));
+        assert_eq!(
+            next(&mut updates).await,
+            FeedUpdate::Event(room(2), Event::Cleared)
+        );
+    }
+}
+
+#[tokio::test]
 async fn refreshes_its_token() {
     let kick = Kick::start(Rules {
         ttl: 2,
@@ -507,7 +581,9 @@ async fn looks_up_channels() {
     assert_eq!(channel.slug, "some-one");
     assert_eq!(channel.name, "Some_One");
     assert_eq!((channel.room().chatroom_id, channel.user_id), (1, 3));
-    assert_eq!(kick.site.channel("nobody").await, Err(SiteError::NotFound));
+    for name in ["nobody", "some-one/../guarded", ""] {
+        assert_eq!(kick.site.channel(name).await, Err(SiteError::NotFound));
+    }
     assert_eq!(
         kick.site.channel("guarded").await,
         Err(SiteError::Refused(403))

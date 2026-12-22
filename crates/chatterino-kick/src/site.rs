@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::events::{
-    ChatMessage, Modes, flag, items, number, one_line, parse_message, required, text, time_ms,
+    ChatMessage, Modes, flag, items, number, parse_message, required, text, time_ms,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -197,7 +197,8 @@ impl Site {
     /// A user name can have `_` where the channel's link has `-`, so the
     /// second is tried when the first doesn't exist.
     async fn by_slug(&self, path: &str, slug: &str) -> Result<Value, SiteError> {
-        debug_assert_eq!(crate::slug::parse(slug).as_deref(), Some(slug));
+        // Nothing else belongs in the address.
+        let slug = crate::slug::parse(slug).ok_or(SiteError::NotFound)?;
         match self.get(&format!("https://kick.com/{path}/{slug}")).await {
             Err(SiteError::NotFound) if slug.contains('_') => {
                 let slug = slug.replace('_', "-");
@@ -328,7 +329,7 @@ fn parse_channel(data: &Value) -> Result<Channel, SiteError> {
             emotes: flag(&chatroom["emotes_mode"]),
         },
         livestream: is_live.then(|| Livestream {
-            title: one_line(&live["session_title"]),
+            title: text(&live["session_title"]),
             viewers: number(&live["viewer_count"]).unwrap_or(0),
             started_at_ms: time_ms(&live["start_time"]).or_else(|| time_ms(&live["created_at"])),
         }),
@@ -337,11 +338,10 @@ fn parse_channel(data: &Value) -> Result<Channel, SiteError> {
 }
 
 fn parse_history(data: &Value) -> History {
-    // Newest first, and with the odd entry that isn't a chat message.
+    // Newest first.
     let messages = items(&data["data"]["messages"])
         .iter()
         .rev()
-        .filter(|m| matches!(m["type"].as_str(), Some("message" | "reply")))
         .filter_map(parse_message)
         .collect();
     History { messages }

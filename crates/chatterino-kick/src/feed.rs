@@ -29,7 +29,9 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an answer to a probe may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How soon to try again to join a chat Kick refused while others work.
+/// Doubles up to [`MAX_REJOIN`] while it keeps refusing.
 const REJOIN: Duration = Duration::from_secs(15);
+const MAX_REJOIN: Duration = Duration::from_secs(60);
 /// How soon to ask again for a token that couldn't be fetched.
 const TOKEN_RETRY: Duration = Duration::from_secs(30);
 /// A connection that lasted this long was fine, so the next delay is short.
@@ -172,6 +174,10 @@ struct Link {
     client_id: String,
     /// The kind of connection that failed last.
     avoid: Option<Provider>,
+    /// Counts the connections, see [`Link::open`].
+    attempt: usize,
+    /// Why there is no connection right now, once one was lost.
+    down: Option<String>,
 }
 
 /// Why a connection ended.
@@ -201,6 +207,8 @@ impl Link {
             rooms: BTreeMap::new(),
             client_id: client_id(),
             avoid: None,
+            attempt: 0,
+            down: None,
         }
     }
 
@@ -234,6 +242,7 @@ impl Link {
             for room in rooms {
                 self.lose(room, &why);
             }
+            self.down = Some(why);
             if self
                 .meanwhile(&mut commands, tokio::time::sleep(delay))
                 .await
@@ -249,6 +258,9 @@ impl Link {
         match command {
             Command::Join(room) => {
                 self.rooms.entry(room).or_insert(RoomState::New);
+                if let Some(why) = self.down.clone() {
+                    self.lose(room, &why);
+                }
             }
             Command::Part(room) => {
                 self.rooms.remove(&room);
@@ -286,7 +298,11 @@ impl Link {
         &mut self,
         commands: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Option<Result<Opened, String>> {
-        let channel_id = self.rooms.keys().next().map_or(0, |r| r.channel_id);
+        // Kick wants a channel here, though the answer serves them all. Take
+        // turns, so that one it rejects can't keep the others out.
+        let turn = self.attempt % self.rooms.len().max(1);
+        self.attempt = self.attempt.wrapping_add(1);
+        let channel_id = self.rooms.keys().nth(turn).map_or(0, |r| r.channel_id);
         let (site, client_id, avoid) = (self.site.clone(), self.client_id.clone(), self.avoid);
         let result = self
             .meanwhile(commands, async move {
@@ -342,6 +358,7 @@ impl Link {
             join_by: Some(Instant::now() + JOIN_TIMEOUT),
             refused: BTreeSet::new(),
             rejoin_at: None,
+            rejoin: REJOIN,
             any_joined: false,
         };
         let (mut sink, mut stream) = opened.socket.split();
@@ -419,6 +436,7 @@ impl Link {
                         match incoming {
                             Incoming::Ready => {
                                 session.ready = true;
+                                self.down = None;
                                 session.join_by = None;
                                 let rooms: Vec<_> = self.rooms.keys().copied().collect();
                                 outgoing.extend(session.join(rooms));
@@ -429,6 +447,9 @@ impl Link {
                                 if let Some(room) = session.main_room(&topic) {
                                     session.refuse(room);
                                     self.lose(room, &why);
+                                    if self.is_useless(&session) {
+                                        lost = Some(why);
+                                    }
                                 }
                             }
                             Incoming::Published { topic, event, data } => {
@@ -467,18 +488,16 @@ impl Link {
                     let now = Instant::now();
                     if session.join_by.is_some_and(|at| at <= now) {
                         let why = "Joining took too long";
-                        if !session.any_joined {
-                            break End::Lost(why.to_owned());
-                        }
                         for room in std::mem::take(&mut session.joining) {
                             session.refuse(room);
                             self.lose(room, why);
                         }
+                        if !session.ready || self.is_useless(&session) {
+                            break End::Lost(why.to_owned());
+                        }
                     }
                     if session.rejoin_at.is_some_and(|at| at <= now) {
-                        session.rejoin_at = None;
-                        let rooms = std::mem::take(&mut session.refused);
-                        outgoing.extend(session.join(rooms));
+                        outgoing.extend(session.join_refused());
                     }
                     if refresh_at.is_some_and(|at| at <= now) {
                         refresh_at = None;
@@ -513,12 +532,22 @@ impl Link {
         End::Lost(why)
     }
 
+    /// Whether every chat was refused. Another connection, maybe of the other
+    /// kind, may do better.
+    fn is_useless(&self, session: &Session) -> bool {
+        session.joining.is_empty()
+            && !session.refused.is_empty()
+            && !self.rooms.values().any(|s| *s == RoomState::Joined)
+    }
+
     fn on_subscribed(&mut self, session: &mut Session, topic: &str) {
         let Some(room) = session.main_room(topic) else {
             return;
         };
         session.joined(room);
-        if let Some(state) = self.rooms.get_mut(&room) {
+        if let Some(state) = self.rooms.get_mut(&room)
+            && *state != RoomState::Joined
+        {
             *state = RoomState::Joined;
             let _ = self.updates.send(FeedUpdate::Joined(room));
         }
@@ -538,6 +567,8 @@ struct Session {
     /// Chats Kick refused, and when to ask for them again.
     refused: BTreeSet<Room>,
     rejoin_at: Option<Instant>,
+    /// How long to wait then.
+    rejoin: Duration,
     any_joined: bool,
 }
 
@@ -570,13 +601,36 @@ impl Session {
 
     fn joined(&mut self, room: Room) {
         self.any_joined = true;
+        // The answer may come late, after giving up on it.
+        self.refused.remove(&room);
         self.settle(room);
+        if self.refused.is_empty() {
+            self.rejoin_at = None;
+            if self.joining.is_empty() {
+                self.rejoin = REJOIN;
+            }
+        }
     }
 
     fn refuse(&mut self, room: Room) {
         self.settle(room);
         self.refused.insert(room);
-        self.rejoin_at.get_or_insert(Instant::now() + REJOIN);
+        self.rejoin_at.get_or_insert(Instant::now() + self.rejoin);
+    }
+
+    /// Asks again for the chats Kick refused. Anything half joined is left
+    /// first, since a topic can't be joined twice.
+    fn join_refused(&mut self) -> Vec<String> {
+        self.rejoin_at = None;
+        self.rejoin = (self.rejoin * 2).min(MAX_REJOIN);
+        let rooms = std::mem::take(&mut self.refused);
+        let topics: Vec<_> = rooms.iter().flat_map(|r| r.topics()).collect();
+        if topics.is_empty() {
+            return Vec::new();
+        }
+        let mut frames = self.wire.unsubscribe(&topics);
+        frames.extend(self.join(rooms));
+        frames
     }
 
     /// `room` isn't being waited for any more.
@@ -636,6 +690,54 @@ fn client_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session() -> Session {
+        Session {
+            wire: Wire::new(Provider::Centrifugo),
+            ready: true,
+            topics: HashMap::new(),
+            joining: BTreeSet::new(),
+            join_by: None,
+            refused: BTreeSet::new(),
+            rejoin_at: None,
+            rejoin: REJOIN,
+            any_joined: false,
+        }
+    }
+
+    #[test]
+    fn a_late_answer_ends_the_retries() {
+        let room = Room {
+            channel_id: 2,
+            chatroom_id: 1,
+        };
+        let mut session = session();
+        session.join([room]);
+        assert!(session.join_by.is_some());
+        session.refuse(room);
+        assert!(session.join_by.is_none() && session.rejoin_at.is_some());
+        session.joined(room);
+        assert!(session.refused.is_empty() && session.rejoin_at.is_none());
+    }
+
+    #[test]
+    fn retries_start_clean_and_get_rarer() {
+        let room = Room {
+            channel_id: 2,
+            chatroom_id: 1,
+        };
+        let mut session = session();
+        session.join([room]);
+        for secs in [30, 60, 60] {
+            session.refuse(room);
+            let frames = session.join_refused();
+            assert!(frames[0].contains("unsubscribe") && frames[1].contains("\"subscribe"));
+            assert_eq!(session.rejoin, Duration::from_secs(secs));
+            assert!(session.joining.contains(&room) && session.rejoin_at.is_none());
+        }
+        session.joined(room);
+        assert_eq!(session.rejoin, REJOIN);
+    }
 
     #[test]
     fn client_ids_are_uuids() {

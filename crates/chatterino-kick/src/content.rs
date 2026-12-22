@@ -51,14 +51,24 @@ fn emote_at(text: &str) -> Option<(u64, &str, usize)> {
 }
 
 /// The text with emotes as their names, for copying, searching and
-/// notifications.
+/// notifications. An emote is always a word of its own, so that it doesn't
+/// hide the word it touches from highlights and ignores.
 pub fn plain_text(content: &str) -> String {
-    segments(content)
-        .into_iter()
-        .map(|s| match s {
-            Segment::Text(text) | Segment::Emote { name: text, .. } => text,
-        })
-        .collect()
+    let mut out = String::with_capacity(content.len());
+    let mut after_emote = false;
+    for segment in segments(content) {
+        let (text, is_emote) = match segment {
+            Segment::Text(text) => (text, false),
+            Segment::Emote { name, .. } => (name, true),
+        };
+        let apart = out.ends_with(char::is_whitespace) || text.starts_with(char::is_whitespace);
+        if (is_emote || after_emote) && !out.is_empty() && !apart {
+            out.push(' ');
+        }
+        out.push_str(text);
+        after_emote = is_emote;
+    }
+    out
 }
 
 /// How to write an emote in a message to send. Kick refuses the message
@@ -119,7 +129,11 @@ mod tests {
 
     #[test]
     fn plain_text_uses_names() {
-        assert_eq!(plain_text("gg [emote:37226:KEKW]!"), "gg KEKW!");
+        assert_eq!(plain_text("gg [emote:37226:KEKW] !"), "gg KEKW !");
+        assert_eq!(
+            plain_text("xqc[emote:1:KEKW][emote:1:KEKW]look"),
+            "xqc KEKW KEKW look"
+        );
         assert_eq!(plain_text(&emote_code(5, "ok")), "ok");
     }
 }
