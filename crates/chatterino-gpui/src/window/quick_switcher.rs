@@ -228,7 +228,10 @@ impl ChatWindow {
                 .flex()
                 .flex_col()
                 .items_center()
-                .pt(px(80.0))
+                // Clear of the title bar, which is drawn over it.
+                .pt(px(
+                    (super::title_bar::title_height(self.style.zoom) + 50.0).max(80.0)
+                ))
                 .bg(rgba(0x0000_0040))
                 .occlude()
                 // A click outside closes it, as in egui.

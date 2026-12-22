@@ -41,17 +41,13 @@ use super::looks::TabShape;
 /// The widest the connection status in the tab bar gets.
 const STATUS_MAX_WIDTH: f32 = 140.0;
 use super::manage::PromptKind;
+use super::zoom::zoomed;
 use crate::message::theme_color;
 
 /// The tabs' text size.
 pub(super) const TAB_FONT_SIZE: f32 = 12.0;
 /// Wheel movement, in pixels, that switches one tab.
 const WHEEL_STEP: f32 = 20.0;
-
-/// A length at zoom 1 to pixels at `zoom`.
-fn zoomed(zoom: f32) -> impl Fn(f32) -> Pixels + Copy {
-    move |length| px(length * zoom)
-}
 
 /// The tab bars' state between frames.
 #[derive(Default)]
@@ -317,8 +313,14 @@ impl ChatWindow {
         if !state.connected && !state.status.is_empty() {
             let status = state.status.clone();
             // Capped, so a long error doesn't push the buttons over the
-            // tabs in a narrow window; the full text is its tooltip.
-            let width = (text_width(&status, zoom, window) + 16.0 * zoom).min(STATUS_MAX_WIDTH);
+            // tabs in a narrow window; the full text is its tooltip. The
+            // title bar makes its buttons fit itself.
+            let widest = if super::title_bar::custom_frame() {
+                STATUS_MAX_WIDTH * zoom
+            } else {
+                STATUS_MAX_WIDTH
+            };
+            let width = (text_width(&status, zoom, window) + 16.0 * zoom).min(widest);
             let tooltip = SharedString::from(status.clone());
             buttons.push((
                 width,
@@ -371,14 +373,16 @@ impl ChatWindow {
 
     /// Where a popup `width` wide goes under the account button.
     pub(super) fn account_popup_origin(&self, width: f32) -> Point<Pixels> {
-        match self.notebook.account_button {
-            Some(rect) => point(px((rect.x + rect.w - width).max(0.0)), px(rect.y + rect.h)),
-            // Under the bar the other buttons are in.
-            None if super::title_bar::custom_frame() => {
-                point(px(0.0), px(super::title_bar::title_height()))
-            }
-            None => point(px(0.0), px(tab_height(self.style.zoom))),
-        }
+        let button = self.notebook.account_button;
+        let left = button.map_or(0.0, |rect| (rect.x + rect.w - width).max(0.0));
+        let top = if super::title_bar::custom_frame() {
+            // The bar the button is in. It may have another height than
+            // when the button was last drawn.
+            super::title_bar::title_height(self.style.zoom)
+        } else {
+            button.map_or_else(|| tab_height(self.style.zoom), |rect| rect.y + rect.h)
+        };
+        point(px(left), px(top))
     }
 
     /// Lays out the current window's tab bar in a window this big.
@@ -471,7 +475,7 @@ impl ChatWindow {
         let top = if docked {
             0.0
         } else {
-            super::title_bar::title_height()
+            super::title_bar::title_height(zoom)
         };
         let height = (height - top).max(0.0);
         let mut layout = nl::layout(&nl::LayoutInput {
