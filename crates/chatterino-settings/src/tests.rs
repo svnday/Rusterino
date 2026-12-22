@@ -73,8 +73,8 @@ fn paths_are_unique() {
     // badge toggles, three small options (hideConnectionMessagesAfter,
     // blockDomainHighlights, yourDomain), nine activity feed settings and
     // four usercard settings (name history button, banners, logs view,
-    // streamer-mode banner hiding) and fourteen GPUI-only ones (Mica, reduce motion, smooth wheel, emotes at full frame rate, density, system emoji, look, custom colors, saved looks, transparency on, amount and backdrop, rounded message box, separated tabs, rounded popups), plus showTimeoutInInput.
-    assert_eq!(keys::ALL_PATHS.len(), 303);
+    // streamer-mode banner hiding) and fourteen GPUI-only ones (Mica, reduce motion, smooth wheel, emotes at full frame rate, density, system emoji, look, custom colors, saved looks, transparency on, amount and backdrop, rounded message box, separated tabs, rounded popups), plus showTimeoutInInput, the tabs' platform logo and five for YouTube.
+    assert_eq!(keys::ALL_PATHS.len(), 308);
 }
 
 #[test]

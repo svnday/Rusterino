@@ -43,6 +43,7 @@ pub mod updates;
 pub mod uploads;
 pub mod user_card;
 pub mod youtube;
+pub mod youtube_account;
 mod youtube_message;
 
 pub use chat_options::{

@@ -3530,8 +3530,13 @@ impl ChatterinoApp {
         // Only an open dialog shows anything of the context.
         let closed = if self.settings_dialog.is_open() {
             let page_ctx = chatterino_session::settings_pages::page_context(&self.session);
-            self.settings_dialog
-                .show(&ctx, &mut self.session.settings, &page_ctx)
+            self.settings_dialog.show(
+                &ctx,
+                &mut self.session.settings,
+                &mut self.session.youtube_account,
+                &mut self.images,
+                &page_ctx,
+            )
         } else {
             None
         };

@@ -19,11 +19,22 @@ pub mod plugins;
 pub mod table;
 pub mod tabs;
 pub mod view;
+pub mod youtube;
 
 use chatterino_core::paths::Paths;
 use chatterino_settings::keys;
 
 use crate::Session;
+
+/// The note at the top of the page of a site other than Twitch: a heading
+/// and a text.
+pub fn experimental(site: &str) -> (&'static str, String) {
+    let text = format!(
+        "{site} support is new and experimental. Some things may be missing or not work right, \
+         and a change on {site}'s side can break it until Rusterino is updated."
+    );
+    ("Experimental", text)
+}
 
 /// What the pages show of the app: folders, the chat font, the
 /// current account's blocked users.

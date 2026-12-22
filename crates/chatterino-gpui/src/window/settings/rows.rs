@@ -103,6 +103,7 @@ impl SettingsWindow {
             Tab::Dev => self.dev.clone(),
             Tab::Ignores => self.ignores_users.clone(),
             Tab::LiveNotifications => self.notify_options.clone(),
+            Tab::YouTube => self.youtube_items.clone(),
             _ => self.general.clone(),
         }
     }

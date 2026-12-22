@@ -689,6 +689,17 @@ settings! {
     /// Moltorino `activityFeedChannels`: only these channels; empty for
     /// every open channel.
     ACTIVITY_FEED_CHANNELS: String = "/moltorino/activityFeed/channels", String::new();
+    /// Rusterino: the units a day the user's Google project has for the
+    /// YouTube API. New projects get 10,000; Google raises it on request.
+    YOUTUBE_DAILY_QUOTA: i32 = "/youtube/dailyQuota", 10_000;
+    /// Rusterino: Super Chats in YouTube chats.
+    YOUTUBE_SHOW_SUPER_CHATS: bool = "/youtube/showSuperChats", true;
+    /// Rusterino: Super Stickers and gifts in YouTube chats.
+    YOUTUBE_SHOW_STICKERS: bool = "/youtube/showStickers", true;
+    /// Rusterino: new, renewed and gifted memberships in YouTube chats.
+    YOUTUBE_SHOW_MEMBERSHIPS: bool = "/youtube/showMemberships", true;
+    /// Rusterino: a background behind Super Chats and Super Stickers.
+    YOUTUBE_HIGHLIGHT_SUPER_CHATS: bool = "/youtube/highlightSuperChats", true;
     // Settings that live outside `Settings.hpp`.
 
     /// `createShortcutForToasts`, set in the `Settings` constructor: on

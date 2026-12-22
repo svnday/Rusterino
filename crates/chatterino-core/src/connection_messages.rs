@@ -112,7 +112,9 @@ mod tests {
         assert_eq!(times.update(10, later), None);
         assert_eq!(times.hiding(10, later).epoch, before + 1);
 
-        let m = Message::system("connected");
+        let mut m = Message::system("connected");
+        // Not a millisecond after `start`, as it can be on a slow computer.
+        m.time = start;
         assert!(times.hiding(10, later).hides(&m));
         assert!(!times.hiding(10, start).hides(&m));
         assert!(times.hiding(0, start).hides(&m), "right away");
