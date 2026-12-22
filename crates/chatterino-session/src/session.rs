@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use chatterino_core::platform::{Platform, split_key};
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
 use chatterino_core::user_data::UserDataStore;
 use chatterino_core::{Channel, ChatState, Message, WHISPERS_CHANNEL};
+use chatterino_plugins::{PluginEnv, Plugins};
 use chatterino_providers::twitch::HelixAuth;
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{
@@ -154,6 +156,26 @@ pub struct Session {
     pub kick_account: KickAccount,
     /// Sending and moderating in Kick chats.
     pub(crate) kick_actions: KickActions,
+    /// The Lua plugins. They run through [`crate::plugins`].
+    pub plugins: Rc<Plugins>,
+    /// The settings generation the plugins were last given.
+    pub(crate) applied_plugin_settings: Option<u64>,
+}
+
+/// What [`Session::new`] starts with.
+struct Parts {
+    runtime: Handle,
+    repaint: Repaint,
+    http: reqwest::Client,
+    settings: Settings,
+    account: Option<Account>,
+    connection: (TwitchClient, Receiver<ClientEvent>),
+    layout: WindowLayout,
+    ids: Ids,
+    browser: crate::browser::BrowserExtension,
+    plugins: PluginEnv,
+    /// Where the rest is kept; nowhere without it.
+    dir: Option<PathBuf>,
 }
 
 /// What an empty input box says.
@@ -220,30 +242,6 @@ impl Session {
         crate::account_check::init(&runtime, http.clone());
         crate::account_check::set_account(account.as_ref().map_or("", |a| a.user_id.as_str()));
 
-        let (client, events) =
-            start_client(&runtime, &repaint, account.as_ref(), read_mode(&settings));
-        let helix = chatterino_helix::Helix::new(http.clone());
-        update_helix(&helix, account.as_ref());
-        let mut emotes = EmoteLoader::new(runtime.clone(), http.clone(), repaint.clone());
-        emotes.set_auth(account.as_ref().and_then(helix_auth));
-        emotes.init_providers(crate::emotes::EmoteProviders::from_settings(&settings));
-        emotes.load_globals();
-
-        let youtube =
-            crate::youtube::YouTubeChats::new(runtime.clone(), http.clone(), repaint.clone());
-        let kick = crate::kick::KickChats::new(runtime.clone(), http.clone(), repaint.clone());
-        let mut services = TwitchServices::new(
-            runtime.clone(),
-            http,
-            helix.clone(),
-            repaint.clone(),
-            &settings,
-        );
-        services.set_account(
-            account.as_ref().map_or("", |a| a.user_id.as_str()),
-            account.as_ref().map_or("", |a| a.login.as_str()),
-        );
-
         let mut ids = Ids::default();
         let layout_path = settings_dir().map(|d| d.join(WINDOW_LAYOUT_FILENAME));
         let mut layout = load_layout(layout_path.as_ref(), legacy, &mut ids);
@@ -264,20 +262,106 @@ impl Session {
         // Popup windows from the saved layout get a tab too.
         layout.ensure_tabs();
 
-        let browser = crate::browser::BrowserExtension::start(&runtime, &repaint, &settings);
+        let mut session = Self::assemble(Parts {
+            connection: start_client(&runtime, &repaint, account.as_ref(), read_mode(&settings)),
+            browser: crate::browser::BrowserExtension::start(&runtime, &repaint, &settings),
+            plugins: crate::plugins::env(&repaint),
+            dir: settings_dir(),
+            runtime,
+            repaint,
+            http,
+            settings,
+            account,
+            layout,
+            ids,
+        });
+        session.emotes.load_globals();
+        session
+    }
+
+    /// A session of its own in `dir`, for tests: it reads no settings, plays
+    /// nothing and reaches nobody.
+    #[cfg(test)]
+    pub(crate) fn offline(runtime: &Handle, dir: &Path) -> Self {
+        const CLOSED: &str = "127.0.0.1:9";
+        let mut settings = Settings::in_memory();
+        settings.set(&keys::ENABLE_BTTV_LIVE_UPDATES, false);
+        settings.set(&keys::ENABLE_SEVEN_TV_EVENT_API, false);
+        let proxy = reqwest::Proxy::all(format!("http://{CLOSED}")).unwrap();
+        let config = ClientConfig {
+            url: format!("ws://{CLOSED}"),
+            ..ClientConfig::default()
+        };
+        let (_guard, repaint) = (runtime.enter(), Repaint::none());
+        Self::assemble(Parts {
+            connection: (TwitchClient::connect(config).0, channel().1),
+            browser: crate::browser::BrowserExtension::off(),
+            plugins: PluginEnv {
+                dir: dir.join("Plugins"),
+                marker: dir.join("plugin-starting"),
+                ..crate::plugins::env(&repaint)
+            },
+            dir: None,
+            runtime: runtime.clone(),
+            repaint,
+            http: reqwest::Client::builder().proxy(proxy).build().unwrap(),
+            settings,
+            account: None,
+            layout: WindowLayout {
+                windows: vec![Window::main(vec![Tab::new(SplitTree::default())])],
+            },
+            ids: Ids::default(),
+        })
+    }
+
+    fn assemble(parts: Parts) -> Self {
+        let Parts {
+            runtime,
+            repaint,
+            http,
+            settings,
+            account,
+            connection: (client, events),
+            layout,
+            ids,
+            browser,
+            plugins,
+            dir,
+        } = parts;
+        let dir = dir.as_deref();
+        let helix = chatterino_helix::Helix::new(http.clone());
+        update_helix(&helix, account.as_ref());
+        let mut emotes = EmoteLoader::new(runtime.clone(), http.clone(), repaint.clone());
+        emotes.set_auth(account.as_ref().and_then(helix_auth));
+        emotes.init_providers(crate::emotes::EmoteProviders::from_settings(&settings));
+
+        let youtube =
+            crate::youtube::YouTubeChats::new(runtime.clone(), http.clone(), repaint.clone());
+        let kick = crate::kick::KickChats::new(runtime.clone(), http.clone(), repaint.clone());
+        let mut services = TwitchServices::new(
+            runtime.clone(),
+            http,
+            helix.clone(),
+            repaint.clone(),
+            &settings,
+        );
+        services.set_account(
+            account.as_ref().map_or("", |a| a.user_id.as_str()),
+            account.as_ref().map_or("", |a| a.login.as_str()),
+        );
+
         let logger = chatterino_core::logging::Logger::new(log_settings(&settings));
         let mut state = ChatState::default();
         state.status = "Connecting...".to_owned();
         state.paints = emotes.badges.paints.clone();
         state.set_logger(Some(logger.clone()));
-        let youtube_account =
-            YouTubeAccount::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
-        let youtube_actions =
-            YouTubeActions::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
-        let kick_account =
-            KickAccount::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
-        let kick_actions = KickActions::new(runtime.clone(), repaint.clone());
         Self {
+            youtube_account: YouTubeAccount::load(runtime.clone(), repaint.clone(), dir),
+            youtube_actions: YouTubeActions::load(runtime.clone(), repaint.clone(), dir),
+            kick_account: KickAccount::load(runtime.clone(), repaint.clone(), dir),
+            kick_actions: KickActions::new(runtime.clone(), repaint.clone()),
+            plugins: Plugins::new(plugins),
+            applied_plugin_settings: None,
             runtime,
             repaint,
             client,
@@ -297,18 +381,14 @@ impl Session {
             applied_autorun: None,
             layout,
             ids,
-            user_data: settings_dir()
+            user_data: dir
                 .map(|d| UserDataStore::load(d.join("user-data.json")))
                 .unwrap_or_default(),
-            layout_path,
+            layout_path: dir.map(|d| d.join(WINDOW_LAYOUT_FILENAME)),
             saved_layout: String::new(),
             youtube,
             kick,
             browser,
-            youtube_account,
-            youtube_actions,
-            kick_account,
-            kick_actions,
         }
     }
 
@@ -666,6 +746,8 @@ impl Session {
     /// Call when the app closes: the logs get their closing lines, and what
     /// is under way with a login is finished.
     pub fn shutdown(&mut self) {
+        // `~PluginController`, before anything they use goes.
+        self.plugins.stop();
         self.youtube_actions.shutdown();
         self.logger.shutdown();
         // Needs the login, which may be left after that.

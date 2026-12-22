@@ -8,8 +8,7 @@ use chatterino_core::platform::is_twitch_name;
 use chatterino_twitch::irc::IrcMessage;
 use chatterino_twitch::{ClientEvent, TwitchEvent};
 
-use super::CommandContext;
-use super::CommandHost;
+use super::{CommandContext, CommandHost, card_split};
 
 const FOLLOW_REMOVED: &str = "Twitch has removed the ability to follow users through \
 third-party applications. For more information, see \
@@ -109,7 +108,7 @@ pub fn open_usercard(app: &mut dyn CommandHost, ctx: &CommandContext) -> String 
     }
     let user = strip_user_name(&ctx.words[1]).to_owned();
     let mut channel = ctx.channel.clone();
-    let mut split = ctx.split;
+    let mut split = card_split(app, ctx, &channel);
     if let Some(other) = ctx.words.get(2) {
         let other = Channel::normalize_name(strip_channel_name(other));
         if app.session().state.channel(&other).is_none() {
@@ -121,12 +120,12 @@ Chatterino.",
             return String::new();
         }
         // Link it to a split that shows the channel, if there is one.
-        if let Some(found) = app.split_showing(&other) {
-            split = found;
-        }
+        split = app.split_showing(&other).or(split);
         channel = other;
     }
-    app.open_user_card(split, &user, &channel);
+    if let Some(split) = split {
+        app.open_user_card(split, &user, &channel);
+    }
     String::new()
 }
 
@@ -214,9 +213,12 @@ window. If no channel argument is specified, open the currently selected split i
     String::new()
 }
 
-/// Clears the split's view, leaving the channel and other splits alone.
+/// Clears the split's view, leaving the channel and other splits alone. For
+/// a plugin that is the selected split.
 pub fn clearmessages(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
-    app.clear_messages(ctx.split);
+    if let Some(split) = ctx.split.or_else(|| app.main_selected_split()) {
+        app.clear_messages(split);
+    }
     String::new()
 }
 
@@ -286,6 +288,12 @@ fn from_user_input(text: &str) -> String {
     }
 }
 
+fn is_web_address(url: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        (url.get(..scheme.len())).is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 /// `/openurl`: private with `--incognito` or `openLinksIncognito`, when
 /// the browser has a private mode.
 pub fn open_url(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
@@ -298,6 +306,13 @@ pub fn open_url(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
             &ctx.channel,
             "Error: /openurl may only be called with --incognito or --no-incognito, not both at the same time.",
         ),
+        // Anything else can start a program, or be a switch for the browser.
+        OpenUrl::Open { url, .. } if ctx.from_plugin() && !is_web_address(&url) => {
+            app.add_system_message(
+                &ctx.channel,
+                "Plugins can only open links that start with http:// or https://.",
+            );
+        }
         OpenUrl::Open { url, private } => {
             let private = private.unwrap_or_else(crate::incognito::links_are_private);
             if !crate::incognito::open(&url, private) {

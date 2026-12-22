@@ -2,6 +2,7 @@
 //!
 //! Ported from `PluginController::initSol` and `LuaAPI.cpp`.
 
+mod account;
 mod channel;
 mod datetime;
 mod io;
@@ -106,6 +107,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     c2.set("LogLevel", enum_table(lua, &LogLevel::ALL, |l| l as i64)?)?;
 
+    account::install(lua, &c2)?;
     channel::install(lua, &c2)?;
     datetime::install(lua, &c2)?;
     lua.globals().set("c2", c2)?;

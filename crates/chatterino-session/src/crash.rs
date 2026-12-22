@@ -120,6 +120,7 @@ fn restart() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe)
             .arg(CRASH_RECOVERY_ARG)
+            .args(crate::plugins::restart_args())
             .spawn();
     }
     std::process::exit(1);

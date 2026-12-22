@@ -29,6 +29,7 @@ use chatterino_core::platform::Platform;
 use chatterino_settings::keys;
 
 use crate::Session;
+use crate::plugins::{Event, Reply};
 pub(crate) use site::check_no_command;
 
 /// The renderer a built-in runs in: the session every command works on,
@@ -41,6 +42,13 @@ pub trait CommandHost {
 
     /// The command controller [`run_input`] looks typed text up in.
     fn commands(&self) -> &Commands;
+
+    /// The same, for the commands of plugins.
+    fn commands_mut(&mut self) -> &mut Commands;
+
+    /// Lets the Lua plugins do something: `plugins::run(self, event)`, which
+    /// has to know the renderer's type. Anything can have changed after it.
+    fn plugins(&mut self, event: Event<'_>) -> Reply;
 
     /// Adds a system message to a channel (`Channel::addSystemMessage`).
     fn add_system_message(&mut self, channel: &str, text: &str) {
@@ -64,6 +72,11 @@ pub trait CommandHost {
     /// The main window's selected split
     /// (`SplitContainer::getSelectedSplit` of its selected tab).
     fn main_selected_split(&mut self) -> Option<SplitId> {
+        None
+    }
+
+    /// The chat [`Self::main_selected_split`] is about.
+    fn selected_chat(&mut self) -> Option<String> {
         None
     }
 
@@ -93,8 +106,16 @@ pub struct CommandContext {
     pub words: Vec<String>,
     /// The channel the command was typed in.
     pub channel: String,
-    /// The split whose input box it was typed in.
-    pub split: SplitId,
+    /// The split whose input box it was typed in; `None` if a plugin ran it.
+    pub split: Option<SplitId>,
+}
+
+impl CommandContext {
+    /// Whether a plugin ran it (`c2.Channel:send_message`). It may do what
+    /// the user could type, but not open files or start programs.
+    pub fn from_plugin(&self) -> bool {
+        self.split.is_none()
+    }
 }
 
 /// A built-in command. Returns text to send as a chat message, usually
@@ -108,6 +129,10 @@ const TWITCH_WHISPER_COMMANDS: [&str; 2] = ["/w", ".w"];
 
 /// Registers the built-in commands, in the order of the C++ constructor
 /// (that order is also the tab completion order).
+///
+/// Plugins can run them all. One that opens a file its caller names has to
+/// refuse that ([`CommandContext::from_plugin`]), as plugins may only read
+/// files in their own folder.
 pub fn register_builtins(commands: &mut Commands) {
     // Deprecated commands.
     commands.register("/ignore", twitch::ignore_user);
@@ -306,6 +331,22 @@ pub fn run_input(
     text: &str,
     reply_to: Option<&str>,
 ) {
+    execute(host, channel, Some(split), text, reply_to);
+}
+
+/// The same for `ChannelRef::send_message` with `execute_commands`.
+pub(crate) fn run_for_plugin(host: &mut dyn CommandHost, channel: &str, text: &str) {
+    execute(host, channel, None, text, None);
+}
+
+/// `split` is `None` when a plugin runs it.
+fn execute(
+    host: &mut dyn CommandHost,
+    channel: &str,
+    split: Option<SplitId>,
+    text: &str,
+    reply_to: Option<&str>,
+) {
     let env = command_env(host.session(), channel);
     let text = site::typed(channel, text);
     if let Some(why) = site::left_out(host.commands().custom_commands(), channel, &text) {
@@ -325,10 +366,20 @@ pub fn run_input(
             }
             command(host, &ctx)
         }
-        // Nothing registers any yet.
-        Execution::Plugin { .. } => String::new(),
+        Execution::Plugin { words } => {
+            let words = &words;
+            host.plugins(Event::Command { words, channel }).text
+        }
     };
     host.send_reply(channel, &send, reply_to);
+}
+
+/// The split a user card is linked to: where the command was typed, or for
+/// a plugin's one that shows `channel`, else the selected one.
+fn card_split(host: &mut dyn CommandHost, ctx: &CommandContext, channel: &str) -> Option<SplitId> {
+    (ctx.split)
+        .or_else(|| host.split_showing(channel))
+        .or_else(|| host.main_selected_split())
 }
 
 /// The logs page for `user` in `channel` (Technorino's Logs button and

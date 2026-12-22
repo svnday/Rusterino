@@ -32,12 +32,25 @@ pub use meta::{FoundPlugin, Permission, PluginMeta, find_plugins};
 pub use runtime::{Event, PluginEnv, PluginRow, Plugins, Reply};
 pub use state::{LogLevel, LogLine, RuntimeError};
 
+/// Who is signed in to Twitch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub login: String,
+    pub id: String,
+}
+
 /// The app, as plugins work with it.
 ///
 /// Whatever a method leads to happens before it returns, other plugins'
 /// callbacks included, as in C++.
 pub trait PluginHost {
     fn state(&self) -> &ChatState;
+
+    /// `TwitchAccountManager::getCurrent`; `None` when anonymous.
+    fn account(&self) -> Option<Account>;
+
+    /// Whether this account is in the user's list.
+    fn has_account(&self, login: &str) -> bool;
 
     /// `Channel::sendMessage`, after `execCommand` with `execute_commands`.
     fn send_message(&mut self, channel: &str, text: &str, execute_commands: bool);
