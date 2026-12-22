@@ -6,7 +6,7 @@
 use chatterino_core::layout::{Rect as CoreRect, SplitTree, Tab};
 use chatterino_core::notebook::{self as nb, CloseScope, LiveStatus, Visibility};
 use chatterino_core::notebook_layout::{
-    self as nl, TAB_HEIGHT, TAB_LOGO, TAB_LOGO_GAP, TabLocation,
+    self as nl, NameMargins, TAB_HEIGHT, TAB_LOGO, TAB_LOGO_GAP, TabLocation,
 };
 use chatterino_core::platform::Platform;
 use chatterino_core::tab_groups::{self, Drag, StripItem};
@@ -408,6 +408,7 @@ impl ChatterinoApp {
             show_live: self.session.settings.get(&keys::SHOW_TAB_LIVE),
             group_colors: self.session.settings.get(&keys::TAB_GROUP_COLORS),
             compact: self.session.settings.get(&keys::TAB_STYLE) == TabStyle::Compact,
+            center_names: self.session.settings.get(&keys::CENTER_TAB_NAMES),
             focused: ui.input(|i| i.viewport().focused.unwrap_or(true)),
             font: egui::TextStyle::Body.resolve(ui.style()),
         };
@@ -467,7 +468,11 @@ impl ChatterinoApp {
             .zip(&items)
             .map(|(g, (_, info))| {
                 let x = style.show_x && !info.is_group;
-                let extra = if x { 32.0 } else { 16.0 } / divider;
+                let mut extra = if x { 32.0 } else { 16.0 } / divider;
+                if style.center_names {
+                    let margins = NameMargins::new(style.compact, x);
+                    extra = extra.max(margins.centered_extra());
+                }
                 (g.size().x + logos_width(&info.logos) + extra)
                     .floor()
                     .clamp(TAB_HEIGHT, 150.0)
@@ -1098,7 +1103,6 @@ impl ChatterinoApp {
             HighlightState::NewMessage if tab.is_group => theme.new_message.text,
             _ => colors.text,
         });
-        let divider: f32 = if style.compact { 1.5 } else { 1.0 };
         let response = ui.interact(
             rect,
             ui.scope_id().with(("notebook-tab", tab.uid)),
@@ -1203,20 +1207,20 @@ impl ChatterinoApp {
         }
 
         // The title: centered, or left-aligned and cut when too long.
-        let text_offset = (4.0 / divider).floor();
-        let mut text_rect = translate_for(
+        let logos = logos_width(&tab.logos);
+        let content = galley.size().x + logos;
+        let mut margins = NameMargins::new(style.compact, draw_x);
+        if style.center_names {
+            margins.left = margins.centered_left(rect.width(), content);
+        }
+        let text_rect = translate_for(
             Rect::from_min_max(
-                pos2(rect.left() + text_offset, rect.top()),
-                pos2(rect.right() - text_offset, rect.top() + TAB_HEIGHT),
+                pos2(rect.left() + margins.left, rect.top()),
+                pos2(rect.right() - margins.right, rect.top() + TAB_HEIGHT),
             ),
             location,
             if tab.selected { -1.0 } else { -2.0 },
         );
-        if draw_x {
-            text_rect.max.x -= TAB_HEIGHT / 2.0;
-        }
-        let logos = logos_width(&tab.logos);
-        let content = galley.size().x + logos;
         let x = if content > text_rect.width() {
             text_rect.left()
         } else {
@@ -1693,6 +1697,8 @@ struct TabStyleInfo {
     show_x: bool,
     show_live: bool,
     compact: bool,
+    /// "Center tab names".
+    center_names: bool,
     focused: bool,
     font: egui::FontId,
     /// The colors chosen for tab groups (the setting's JSON).

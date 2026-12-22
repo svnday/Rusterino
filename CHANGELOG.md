@@ -10,6 +10,9 @@ in the next stable release.
 
 ## Unreleased
 
+- **Center tab names** (both renderers): Settings > General > Interface has a
+  new switch that puts each name in the exact middle of its tab. Without it,
+  names sit a little to the left to leave room for the close button.
 - **Links open privately when you asked for it** (GPUI): with "Open links in
   incognito/private mode" on, clicking a link in chat opened it in a normal
   window. "Open player in browser" in the Followed Channels window did too, and
