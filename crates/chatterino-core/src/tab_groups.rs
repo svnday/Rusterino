@@ -979,6 +979,7 @@ mod tests {
                 location: TabLocation::Top,
                 width: 200.0,
                 height: 400.0,
+                scale: 1.0,
                 tab_widths: &w,
                 buttons: &[],
                 show_tabs: true,
