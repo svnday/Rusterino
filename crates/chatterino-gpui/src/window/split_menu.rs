@@ -6,7 +6,6 @@
 use chatterino_core::Message;
 use chatterino_core::layout::{Split, SplitId};
 use chatterino_core::split_menu::{MenuAction, MenuEntry};
-use chatterino_session::commands;
 use chatterino_session::pinned::{PinMenuPick, UNPIN_AFTER};
 use chatterino_session::room_modes::RoomMode;
 use chatterino_session::split_menu::{SplitCommand, split_channel_name};
@@ -215,13 +214,7 @@ impl ChatWindow {
         let Some(channel) = self.split_by_id(split).and_then(split_channel_name) else {
             return;
         };
-        self.command_channel.clone_from(&channel);
-        commands::run_input(self, &channel, split, line, None);
-        if let Some(text) = self.copied.take() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        }
-        self.sync_views(cx);
-        cx.notify();
+        self.run_input(&channel, split, line, None, cx);
     }
 
     /// The slow or followers only prompt's answer.

@@ -10,6 +10,14 @@ in the next stable release.
 
 ## Unreleased
 
+- **Links open privately when you asked for it** (GPUI): with "Open links in
+  incognito/private mode" on, clicking a link in chat opened it in a normal
+  window. "Open player in browser" in the Followed Channels window did too, and
+  its menu now also has "Open link incognito".
+- **`/copy` and `/usercard` from moderation buttons and the message menu**
+  (GPUI): they did nothing until the next message you sent. Now they work right
+  away.
+
 ## 0.4.0
 
 YouTube and Kick support is new and experimental. Reading, signing in and

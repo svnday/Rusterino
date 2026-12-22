@@ -324,9 +324,6 @@ pub struct ChatWindow {
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
     commands: Commands,
-    /// The channel the running command was typed in: where a command that
-    /// needs UI this renderer lacks says so.
-    command_channel: String,
     /// What the multi-channel splits show.
     merged: MergedChats,
     /// What `/copy` wants on the clipboard, written once the command
@@ -466,7 +463,6 @@ impl ChatWindow {
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
-            command_channel: String::new(),
             merged: MergedChats::default(),
             copied: None,
             hotkeys: hotkeys::LoadedHotkeys::default(),
@@ -816,24 +812,35 @@ impl ChatWindow {
             .get_mut(&split)
             .and_then(typing::SplitInput::take_reply);
         let channel = channel?;
-        {
-            self.command_channel.clone_from(&channel);
-            // A reply goes to its target (`TwitchChannel::sendReply`),
-            // without the `@name` the input showed.
-            // Text that lost its `@name` is no reply any more.
-            let (text, reply_to) = match reply.as_ref().filter(|reply| reply.kept_by(text)) {
-                Some(reply) => (reply.message(text), Some(reply.id.as_str())),
-                None => (text.to_owned(), None),
-            };
-            commands::run_input(self, &channel, split, &text, reply_to);
-            if let Some(text) = self.copied.take() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            self.open_requested_dialogs(cx);
-            self.sync_views(cx);
-            cx.notify();
-            Some(text)
+        // A reply goes to its target (`TwitchChannel::sendReply`),
+        // without the `@name` the input showed.
+        // Text that lost its `@name` is no reply any more.
+        let (text, reply_to) = match reply.as_ref().filter(|reply| reply.kept_by(text)) {
+            Some(reply) => (reply.message(text), Some(reply.id.as_str())),
+            None => (text.to_owned(), None),
+        };
+        self.run_input(&channel, split, &text, reply_to, cx);
+        Some(text)
+    }
+
+    /// [`commands::run_input`], for every way to run a command: typed, a
+    /// moderation button, a menu, a card's button. Then does what the
+    /// command could only ask for, as it runs without a GPUI context.
+    fn run_input(
+        &mut self,
+        channel: &str,
+        split: SplitId,
+        text: &str,
+        reply_to: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        commands::run_input(self, channel, split, text, reply_to);
+        if let Some(text) = self.copied.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+        self.open_requested_dialogs(cx);
+        self.sync_views(cx);
+        cx.notify();
     }
 
     /// The message a split's list shows at `index`.
