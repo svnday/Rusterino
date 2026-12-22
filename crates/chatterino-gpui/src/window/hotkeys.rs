@@ -252,9 +252,7 @@ impl ChatWindow {
                     .and_then(|id| self.split_mut(id))
                     .is_some_and(|split| change_multichannel_context(split, arg.as_deref()));
                 if let (true, Some(id)) = (changed, split) {
-                    self.session.save_layout();
-                    self.splits.remove(&id);
-                    self.sync_views(cx);
+                    self.context_changed(id, cx);
                 }
             }
             WindowAction::ReloadEmotes(arg) => {

@@ -24,7 +24,7 @@ use gpui::{
 };
 
 use super::confirm::cancel;
-use super::{ChatWindow, SplitView, split_channel_name};
+use super::{ChatWindow, SplitView, merged, shown_channel_name, split_channel_name};
 use crate::message::{Assets, OnAction, message_row, theme_color};
 
 /// How long the outline and close button stay after the mouse stopped
@@ -82,7 +82,7 @@ impl ChatWindow {
             }
             return;
         }
-        let Some(channel) = self.find_split(split).and_then(split_channel_name) else {
+        let Some(channel) = self.find_split(split).and_then(shown_channel_name) else {
             return;
         };
         // Centered on the mouse (`move(QCursor::pos() - rect().center())`).
@@ -290,11 +290,12 @@ impl ChatWindow {
             cx.defer_in(window, |_, window, _| window.remove_window());
             return div();
         };
-        if let Some(name) = split_channel_name(&split_now) {
+        if let Some(name) = shown_channel_name(&split_now) {
             self.overlays.open[index].channel = name;
         }
         let channel = self.overlays.open[index].channel.clone();
-        if let Some(state) = self.session.state.channel(&channel) {
+        if let Some(state) = self.merged.channel(&self.session.state, &channel) {
+            let live = split_channel_name(&split_now).is_some_and(|name| self.channel_live(&name));
             // The split's filters apply to its overlay too.
             let me = self.session.account.as_ref().map(|a| a.login.as_str());
             let filter = super::split_filters::split_filter(
@@ -303,10 +304,12 @@ impl ChatWindow {
                 me,
                 self.applied.unwrap_or(0),
                 &split_now,
-                state.live.status.live,
+                live,
                 self.session.connection_hiding(),
             );
-            self.overlays.open[index].view.sync(state, Some(&filter));
+            let view = &mut self.overlays.open[index].view;
+            view.sync(state, Some(&filter));
+            view.set_marks(merged::marks(&split_now));
         }
         let overlay = &self.overlays.open[index];
         let theme = &self.theme.overlay_messages;
@@ -398,7 +401,9 @@ impl ChatWindow {
             return div().into_any_element();
         };
         let channel = overlay.channel.clone();
-        let message = self.session.state.channel(&channel).and_then(|state| {
+        let marks = overlay.view.marks;
+        let shown = self.merged.channel(&self.session.state, &channel);
+        let message = shown.and_then(|state| {
             Some((
                 overlay.view.index.seq(index),
                 overlay.view.index.message(state, index)?,
@@ -425,6 +430,7 @@ impl ChatWindow {
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &channel,
+            marks,
         };
         let row = message_row(seq, &message, &style, &mut assets);
         if shadows.is_empty() {

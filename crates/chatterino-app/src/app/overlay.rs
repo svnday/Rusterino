@@ -21,6 +21,7 @@ use super::{ChatterinoApp, split_channel_name};
 use crate::chat_view::ChatView;
 use crate::popup_viewport::DialogWindow;
 use crate::window_hotkeys::{self, WindowAction};
+use chatterino_session::merged;
 use chatterino_session::split_filters::passes as passes_split_filters;
 
 /// How long the outline and close button stay after the mouse stopped
@@ -238,8 +239,8 @@ impl ChatterinoApp {
             builder = builder.with_position(position);
         }
 
-        let multi = self.multi.get(&overlay.split);
-        let merged = multi.map(|m| &m.channel);
+        let merged = self.multi.of(&overlay.last_split);
+        overlay.view.multi = merged::marks(&overlay.last_split);
         let records = &self.filter_records;
         let exclude_self = self
             .session
@@ -260,6 +261,7 @@ impl ChatterinoApp {
             .channel(&overlay.channel)
             .or(channel)
             .is_some_and(|c| c.live.status.live);
+        overlay.view.multi_live = overlay.view.multi.is_some() && live;
 
         let mut open = true;
         let mut new_scale = None;

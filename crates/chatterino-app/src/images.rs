@@ -334,9 +334,7 @@ fn pack(decoded: Decoded, every_frame: bool) -> Sheets {
     }
 }
 
-/// Images that ship with the app, by `resource:` URL (Qt's `:/` paths).
-pub const PLATFORM_TWITCH_18: &str = "resource:badges/platform-twitch-18.webp";
-pub const PLATFORM_TWITCH_36: &str = "resource:badges/platform-twitch-36.webp";
+// Images that ship with the app, by `resource:` URL (Qt's `:/` paths).
 /// Technorino's client detection icons.
 pub const CLIENT_WEBCHAT: &str = "resource:chat/twitch.png";
 pub const CLIENT_ANDROID: &str = "resource:chat/android.png";
@@ -353,12 +351,6 @@ fn builtin(url: &str) -> Option<&'static [u8]> {
         BUTTON_BAN => Some(include_bytes!("../../../resources/buttons/ban.png")),
         BUTTON_TRASH_CAN => Some(include_bytes!("../../../resources/buttons/trashCan.png")),
         SHARED_CHAT => Some(include_bytes!("../../../resources/twitch/sharedChat.png")),
-        PLATFORM_TWITCH_18 => Some(include_bytes!(
-            "../../../resources/badges/platform-twitch-18.webp"
-        )),
-        PLATFORM_TWITCH_36 => Some(include_bytes!(
-            "../../../resources/badges/platform-twitch-36.webp"
-        )),
         CLIENT_WEBCHAT => Some(include_bytes!("../../../resources/chat/twitch.png")),
         CLIENT_ANDROID => Some(include_bytes!("../../../resources/chat/android.png")),
         CLIENT_IOS => Some(include_bytes!("../../../resources/chat/ios.png")),

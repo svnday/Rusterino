@@ -33,7 +33,7 @@ pub(super) struct ChannelPicker {
     multi_text: Entity<ChatInput>,
     /// Which field gets the keys next frame.
     focus: Option<bool>,
-    _events: [Subscription; 5],
+    _events: [Subscription; 6],
 }
 
 impl ChatWindow {
@@ -61,13 +61,12 @@ impl ChatWindow {
             }
             this.finish_channel_picker(true, cx);
         });
-        let added = cx.subscribe(&multi_text, |this, input, Submit(text), cx| {
-            if let Some(picker) = &mut this.dialogs.picker {
-                picker.pick.multi_text.clone_from(text);
-                picker.pick.add_multi();
-                // A name that couldn't be added stays to be fixed.
-                let left = picker.pick.multi_text.clone();
-                input.update(cx, |input, _| input.set_text(&left));
+        let added = cx.subscribe(&multi_text, |this, _, Submit(text), cx| {
+            this.add_multi(text, cx);
+        });
+        // The line under the field follows what is typed.
+        let multi_edited = cx.subscribe(&multi_text, |_, _, event: &InputEvent, cx| {
+            if *event == InputEvent::Edited {
                 cx.notify();
             }
         });
@@ -96,7 +95,30 @@ impl ChatWindow {
             text,
             multi_text,
             focus: Some(focus_multi),
-            _events: [submitted, added, edited, cancelled, multi_cancelled],
+            _events: [
+                submitted,
+                added,
+                edited,
+                multi_edited,
+                cancelled,
+                multi_cancelled,
+            ],
+        });
+        cx.notify();
+    }
+
+    /// Adds the chat meant by `text` to the Multi page's list. What can't
+    /// be one stays in the field.
+    fn add_multi(&mut self, text: &str, cx: &mut Context<Self>) {
+        let chat = self.session.multi_chat(text);
+        let Some(picker) = &mut self.dialogs.picker else {
+            return;
+        };
+        text.clone_into(&mut picker.pick.multi_text);
+        picker.pick.add_multi(chat);
+        let left = picker.pick.multi_text.clone();
+        picker.multi_text.update(cx, |input, cx| {
+            input.set_text_and_cursor(&left, usize::MAX, cx);
         });
         cx.notify();
     }
@@ -123,16 +145,22 @@ impl ChatWindow {
             }
             _ => None,
         };
+        if ok && picker.pick.kind == "multi" {
+            // A channel typed but not added yet counts.
+            let text = picker.multi_text.read(cx).text().to_owned();
+            let chat = self.session.multi_chat(&text);
+            if chat.is_none() && !text.trim().is_empty() {
+                self.dialogs.picker = Some(picker);
+                cx.notify();
+                return;
+            }
+            picker.pick.add_multi(chat);
+        }
         self.focus_input = true;
         // Afterwards typing goes to the split the picker was about.
         match picker.target {
             Target::Change(id) | Target::NewSplit(Some(id)) => self.focus_split = Some(id),
             Target::NewSplit(None) => {}
-        }
-        if picker.pick.kind == "multi" {
-            // A channel typed but not added yet counts.
-            picker.pick.multi_text = picker.multi_text.read(cx).text().to_owned();
-            picker.pick.add_multi();
         }
         if !ok {
             cx.notify();
@@ -189,6 +217,10 @@ impl ChatWindow {
         }
         let line = match picker.pick.site() {
             Some(site) => self.session.add_chat_line(site, &picker.pick.text),
+            None if picker.pick.kind == "multi" => {
+                let text = picker.multi_text.read(cx).text().to_owned();
+                self.session.multi_line(&text)
+            }
             None => None,
         };
         let line = self.add_chat_line(line).ml(px(22.0));
@@ -282,7 +314,7 @@ impl ChatWindow {
             }
         }
         if pick.kind == "multi" {
-            panel = panel.child(self.multi_page(picker, cx));
+            panel = panel.child(self.multi_page(picker, line.take(), cx));
         }
         let panel =
             panel.child(
@@ -312,7 +344,7 @@ impl ChatWindow {
     }
 
     /// `SelectChannelDialog`'s "Multi" page.
-    fn multi_page(&self, picker: &ChannelPicker, cx: &mut Context<Self>) -> Div {
+    fn multi_page(&self, picker: &ChannelPicker, line: Option<Div>, cx: &mut Context<Self>) -> Div {
         let pick = &picker.pick;
         let border = theme_color(self.theme.splits.header.border);
         let selected_bg = theme_color(self.theme.messages.selection);
@@ -330,14 +362,9 @@ impl ChatWindow {
         };
         let typed_empty = picker.multi_text.read(cx).text().is_empty();
         let add = cx.listener(|this, _, _, cx| {
-            if let Some(picker) = &mut this.dialogs.picker {
-                picker.pick.multi_text = picker.multi_text.read(cx).text().to_owned();
-                picker.pick.add_multi();
-                let left = picker.pick.multi_text.clone();
-                picker.multi_text.update(cx, |input, cx| {
-                    input.set_text_and_cursor(&left, usize::MAX, cx)
-                });
-                cx.notify();
+            if let Some(picker) = &this.dialogs.picker {
+                let text = picker.multi_text.read(cx).text().to_owned();
+                this.add_multi(&text, cx);
             }
         });
         let input_row = div()
@@ -363,7 +390,7 @@ impl ChatWindow {
                                 .left(px(6.0))
                                 .top(px(4.0))
                                 .text_color(theme_color(self.theme.messages.text_colors.system))
-                                .child("channel name"),
+                                .child(add_chat::MULTI_PLACEHOLDER),
                         )
                     }),
             )
@@ -409,7 +436,7 @@ impl ChatWindow {
                             .rounded(px(3.0))
                             .cursor_pointer()
                             .when(pick.multi_selected == Some(i), |d| d.bg(selected_bg))
-                            .child(format!("{child} (Twitch)"))
+                            .child(channel_pick::multi_label(child))
                             .on_click(pick_row),
                     )
                     .child(up)
@@ -440,6 +467,7 @@ impl ChatWindow {
                     .child(channel_pick::MULTI_NOTE),
             )
             .child(input_row)
+            .children(line.map(|line| line.ml(px(0.0))))
             .children(rows)
             .child("Channel indicator:")
             .children(indicators)

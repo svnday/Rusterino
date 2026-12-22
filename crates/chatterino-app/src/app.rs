@@ -15,10 +15,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use chatterino_core::channel_pick::{self, ChannelPick};
-use chatterino_core::layout::{
-    Direction, MultiSpec, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
-};
-use chatterino_core::multi_channel::{IndicatorMode, MultiChannel};
+use chatterino_core::layout::{Direction, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab};
+use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
@@ -44,6 +42,7 @@ use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
+use chatterino_session::merged::{self, MergedChats};
 use chatterino_session::youtube::Tone;
 use chatterino_session::{Legacy, Session, TokenNotice, add_chat};
 use commands::Commands;
@@ -321,8 +320,8 @@ pub struct ChatterinoApp {
     /// Files waiting for "Image upload" to be confirmed.
     upload_prompt: Option<PendingUpload>,
     /// Multi-channel splits' merged messages (chatterino7's
-    /// `MultiChannel`), by split.
-    multi: HashMap<SplitId, MultiChannel>,
+    /// `MultiChannel`).
+    multi: MergedChats,
     commands: Commands,
     /// `/emotes/favouriteEmotes`, written back to the settings store on save.
     favourite_emotes: Vec<String>,
@@ -486,7 +485,7 @@ impl ChatterinoApp {
             images,
             chat_view: ChatView::pausable(),
             inputs: HashMap::new(),
-            multi: HashMap::new(),
+            multi: MergedChats::default(),
             commands: commands::load(),
             command_items: Vec::new(),
             favourite_emotes: session.settings.get(&keys::FAVOURITE_EMOTES),
@@ -1191,27 +1190,23 @@ impl ChatterinoApp {
     /// first split in any window that does (`WindowManager::scrollToMessage`
     /// skips mentions and AutoMod splits), selecting its tab and window.
     fn go_to_message(&mut self, from: SplitId, channel: &str, message_id: &str) {
-        // A multi-channel split scrolls itself (its merged channel has
-        // the message).
-        if self
-            .multi
-            .get(&from)
-            .is_some_and(|m| m.channel.find_message(message_id).is_some())
-        {
-            self.chat_view.scroll_to_message(from, message_id);
-            return;
-        }
-        if self
-            .session
-            .state
-            .channel(channel)
-            .and_then(|c| c.find_message(message_id))
-            .is_none()
+        // A multi-channel split shows the message itself.
+        let merged = self
+            .find_split(from)
+            .and_then(|split| self.multi.of(split))
+            .is_some_and(|merged| merged.find_message(message_id).is_some());
+        if !merged
+            && self
+                .session
+                .state
+                .channel(channel)
+                .and_then(|c| c.find_message(message_id))
+                .is_none()
         {
             return;
         }
         let shows = |s: &Split| s.shows_chat(channel);
-        let own = self.find_split(from).is_some_and(shows).then_some(from);
+        let own = (merged || self.find_split(from).is_some_and(shows)).then_some(from);
         let found = self
             .session
             .layout
@@ -1453,31 +1448,13 @@ impl ChatterinoApp {
                     {
                         pick.set_site(site);
                     }
-                    if let Some((line, tone)) = self.session.add_chat_line(site, &pick.text) {
-                        let color = tone
-                            .color()
-                            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
-                        ui.horizontal(|ui| {
-                            ui.set_max_width(240.0);
-                            let weak = ui.visuals().weak_text_color();
-                            let (dot, _) =
-                                ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-                            ui.painter()
-                                .circle_filled(dot.center(), 4.0, color.unwrap_or(weak));
-                            let line = match (tone, color) {
-                                (Tone::Error, Some(color)) => {
-                                    egui::RichText::new(line).color(color)
-                                }
-                                (Tone::Quiet, _) => egui::RichText::new(line).weak(),
-                                _ => egui::RichText::new(line),
-                            };
-                            ui.add(egui::Label::new(line).truncate());
-                        });
+                    if let Some(line) = self.session.add_chat_line(site, &pick.text) {
+                        add_chat_line(ui, line);
                     }
                     field = Some(edit);
                 }
                 if pick.kind == "multi" {
-                    multi_channel_page(ui, pick);
+                    multi_channel_page(ui, pick, &mut self.session);
                 }
                 if pick.kind != before {
                     dialog.frames = 0;
@@ -1516,6 +1493,16 @@ impl ChatterinoApp {
                     return;
                 }
                 target
+            }
+            None if ok && dialog.pick.kind == "multi" => {
+                // A channel typed but not added yet counts.
+                let chat = self.session.multi_chat(&dialog.pick.multi_text);
+                if chat.is_none() && !dialog.pick.multi_text.trim().is_empty() {
+                    self.channel_dialog = Some(dialog);
+                    return;
+                }
+                dialog.pick.add_multi(chat);
+                None
             }
             _ => None,
         };
@@ -1620,12 +1607,17 @@ impl ChatterinoApp {
         let me = self.session.account.as_ref().map(|a| a.login.as_str());
         let sources: Vec<Source<'_>> = ids
             .iter()
-            .filter_map(|id| {
-                let split = self.find_split(*id)?;
-                let channel = self.session.state.channel(&split_channel_name(split)?)?;
+            .filter_map(|id| self.find_split(*id))
+            // Every chat of a multi-channel split.
+            .flat_map(|split| {
+                let names = split_channel_names(split);
+                names.into_iter().map(move |name| (split, name))
+            })
+            .filter_map(|(split, name)| {
+                let channel = self.session.state.channel(&name)?;
                 let live = channel.live.status.live;
                 Some(Source {
-                    split: *id,
+                    split: split.id,
                     channel: &channel.name,
                     messages: if split.filters.is_empty() {
                         SourceMessages::Whole(channel)
@@ -1864,37 +1856,17 @@ impl ChatterinoApp {
         self.find_split(split).and_then(split_channel_name)
     }
 
-    /// Keeps each multi-channel split's merged messages up to date with
-    /// its channels, and forgets those of closed splits.
+    /// Keeps the merged messages of multi-channel splits up to date.
     fn sync_multi_channels(&mut self) {
-        let specs: Vec<(SplitId, MultiSpec)> = self
+        let splits = self
             .session
             .layout
             .windows
             .iter()
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
-            .chain(self.overlays.splits())
-            .filter(|s| s.kind == "multi")
-            .filter_map(|s| Some((s.id, s.multi.clone()?)))
-            .collect();
-        self.multi
-            .retain(|id, _| specs.iter().any(|(split, _)| split == id));
-        for (id, spec) in specs {
-            let multi = self
-                .multi
-                .entry(id)
-                .or_insert_with(|| MultiChannel::new(Vec::new(), spec.indicator, 0));
-            if multi.children != spec.children || multi.indicator != spec.indicator {
-                *multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
-            }
-            multi.set_active(spec.active);
-            multi
-                .channel
-                .set_limit(self.session.state.scrollback_limit());
-            let state = &self.session.state;
-            multi.sync(|name| state.channel(name));
-        }
+            .chain(self.overlays.splits());
+        self.multi.sync(splits, &self.session.state);
     }
 
     /// The `reloadEmotes` split action (`Split::actions`).
@@ -1907,8 +1879,12 @@ impl ChatterinoApp {
     /// `changeMultichannelContext` and "Set Context": picks the channel a
     /// multi-channel split sends to.
     fn change_multichannel_context(&mut self, split: SplitId, arg: Option<&str>) {
-        if let Some(split) = self.split_mut(split) {
-            chatterino_session::split_menu::change_multichannel_context(split, arg);
+        let changed = self.split_mut(split).is_some_and(|split| {
+            chatterino_session::split_menu::change_multichannel_context(split, arg)
+        });
+        // The message being answered is in the chat it sent to before.
+        if changed && let Some(input) = self.inputs.get_mut(&split) {
+            input.set_reply(&self.ctx, None);
         }
     }
 
@@ -1916,21 +1892,7 @@ impl ChatterinoApp {
     /// multi-channel split, the channel holding message `id`
     /// (`ChannelView::inferChannel`).
     fn split_channel_with(&self, split: SplitId, id: &str) -> Option<String> {
-        let multi = self.find_split(split).and_then(|s| s.multi.as_ref());
-        if let Some(multi) =
-            multi.filter(|_| self.find_split(split).is_some_and(|s| s.kind == "multi"))
-        {
-            let has = |name: &&String| {
-                self.session
-                    .state
-                    .channel(name)
-                    .is_some_and(|c| c.threads.contains_key(id) || c.find_message(id).is_some())
-            };
-            if let Some(found) = multi.children.iter().find(has) {
-                return Some(found.clone());
-            }
-        }
-        self.split_channel(split)
+        merged::message_channel(self.find_split(split)?, &self.session.state, id)
     }
 
     /// `ChannelView::setInputReply`: the split's box replies to the
@@ -1941,10 +1903,8 @@ impl ChatterinoApp {
         let Some(name) = self.split_channel_with(split, id) else {
             return;
         };
-        if let Some(spec) = self.split_mut(split).and_then(|s| s.multi.as_mut())
-            && let Some(index) = spec.children.iter().position(|c| *c == name)
-        {
-            spec.active = index;
+        if let Some(split) = self.split_mut(split) {
+            merged::set_context(split, &name);
         }
         let Some(channel) = self.session.state.channel(&name) else {
             return;
@@ -2110,7 +2070,11 @@ impl ChatterinoApp {
 
     fn split_chat_action(&mut self, split: SplitId, action: ChatAction) {
         match action {
-            ChatAction::OpenUserCard { user, channel } => {
+            ChatAction::OpenUserCard { user, mut channel } => {
+                // A whisper in a multi-channel split: the split's context.
+                if channel.starts_with("/multi:") {
+                    channel = self.split_channel(split).unwrap_or_default();
+                }
                 self.open_user_card(split, &user, &channel);
             }
             ChatAction::Reply { message_id } => self.set_input_reply(split, &message_id),
@@ -3085,13 +3049,10 @@ impl ChatterinoApp {
             egui::pos2(rect.min.x, body_top),
             egui::pos2(rect.max.x, rect.max.y - input_height),
         );
-        let merged = (split.kind == "multi")
-            .then(|| self.multi.get(&id))
-            .flatten();
-        let shown = match merged {
-            Some(multi) => Some(&multi.channel),
-            None => self.session.state.channel(&name),
-        };
+        let shown = self
+            .multi
+            .of(&split)
+            .or_else(|| self.session.state.channel(&name));
         if let Some(channel) = shown {
             let mut chat_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -3144,7 +3105,8 @@ impl ChatterinoApp {
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
                 (!split.filters.is_empty() || hide_similar || connection.active())
                     .then_some((&include, generation));
-            self.chat_view.multi = merged.map(|m| m.indicator);
+            self.chat_view.multi = merged::marks(&split);
+            self.chat_view.multi_live = self.chat_view.multi.is_some() && live;
             // ChannelView::getFlags: ModeratorTools in moderation mode.
             self.chat_view.moderation_mode = split.moderation_mode;
             self.chat_view
@@ -3164,6 +3126,7 @@ impl ChatterinoApp {
                 filter,
             );
             self.chat_view.multi = None;
+            self.chat_view.multi_live = false;
             self.chat_view.moderation_mode = false;
             if let Some(chat) = chat_actions.into_iter().next() {
                 action = Some(SplitAction::Chat(id, chat));
@@ -3821,9 +3784,29 @@ fn visuals(theme: &Theme) -> egui::Visuals {
     v
 }
 
+/// The line under an add-chat field: a dot, and what the typed name is.
+fn add_chat_line(ui: &mut egui::Ui, (line, tone): (String, Tone)) {
+    let color = tone
+        .color()
+        .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
+    ui.horizontal(|ui| {
+        ui.set_max_width(240.0);
+        let weak = ui.visuals().weak_text_color();
+        let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot.center(), 4.0, color.unwrap_or(weak));
+        let line = match (tone, color) {
+            (Tone::Error, Some(color)) => egui::RichText::new(line).color(color),
+            (Tone::Quiet, _) => egui::RichText::new(line).weak(),
+            _ => egui::RichText::new(line),
+        };
+        ui.add(egui::Label::new(line).truncate());
+    });
+}
+
 /// `SelectChannelDialog`'s "Multi" page: the channels in one split, in
 /// order, and how messages show where they're from.
-fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick) {
+fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick, session: &mut Session) {
     ui.indent("multi-page", |ui| {
         ui.set_max_width(260.0);
         ui.label(channel_pick::MULTI_NOTE);
@@ -3831,7 +3814,7 @@ fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick) {
         ui.horizontal(|ui| {
             let field = ui.add(
                 egui::TextEdit::singleline(&mut pick.multi_text)
-                    .hint_text("channel name")
+                    .hint_text(add_chat::MULTI_PLACEHOLDER)
                     .desired_width(150.0),
             );
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -3847,7 +3830,10 @@ fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick) {
             }
         });
         if add {
-            pick.add_multi();
+            pick.add_multi(session.multi_chat(&pick.multi_text));
+        }
+        if let Some(line) = session.multi_line(&pick.multi_text) {
+            add_chat_line(ui, line);
         }
         // The list can be reordered (InternalMove in the C++ list).
         let mut swap = None;
@@ -3855,7 +3841,10 @@ fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick) {
         for (i, child) in pick.multi.iter().enumerate() {
             ui.horizontal(|ui| {
                 if ui
-                    .selectable_label(pick.multi_selected == Some(i), format!("{child} (Twitch)"))
+                    .selectable_label(
+                        pick.multi_selected == Some(i),
+                        channel_pick::multi_label(child),
+                    )
                     .clicked()
                 {
                     pick.multi_selected = Some(i);

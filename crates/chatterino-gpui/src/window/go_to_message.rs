@@ -20,17 +20,23 @@ impl ChatWindow {
         message_id: &str,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .session
-            .state
-            .channel(channel)
-            .and_then(|c| c.find_message(message_id))
-            .is_none()
+        // A multi-channel split shows the message itself.
+        let merged = self
+            .split_by_id(from)
+            .and_then(|split| self.merged.of(split))
+            .is_some_and(|merged| merged.find_message(message_id).is_some());
+        if !merged
+            && self
+                .session
+                .state
+                .channel(channel)
+                .and_then(|c| c.find_message(message_id))
+                .is_none()
         {
             return;
         }
         let shows = |s: &chatterino_core::layout::Split| s.shows_chat(channel);
-        let own = self.find_split(from).is_some_and(shows).then_some(from);
+        let own = (merged || self.find_split(from).is_some_and(shows)).then_some(from);
         let found = self.session.layout.windows.iter().find_map(|window| {
             window.tabs.iter().enumerate().find_map(|(index, tab)| {
                 tab.splits
@@ -50,13 +56,13 @@ impl ChatWindow {
             });
         }
         self.select_window(window);
-        self.scroll_to_message(split, channel, message_id);
+        self.scroll_to_message(split, message_id);
         cx.notify();
     }
 
     /// Puts the message at the top of `split`'s view.
-    fn scroll_to_message(&mut self, split: SplitId, channel: &str, message_id: &str) {
-        let Some(channel) = self.session.state.channel(channel) else {
+    fn scroll_to_message(&mut self, split: SplitId, message_id: &str) {
+        let Some(channel) = self.shown_channel(split) else {
             return;
         };
         let Some(view) = self.splits.get(&split) else {

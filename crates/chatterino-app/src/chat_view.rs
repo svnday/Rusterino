@@ -28,9 +28,9 @@ use chatterino_core::client_detection::Client;
 use chatterino_core::highlights::Rgba;
 use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory};
 use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
-use chatterino_core::multi_channel::IndicatorMode;
+use chatterino_core::multi_channel::Marks;
 use chatterino_core::pause::{self, PauseReason, Pauses};
-use chatterino_core::platform;
+use chatterino_core::platform::{self, Platform};
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
@@ -830,9 +830,12 @@ pub struct ChatView {
     /// A user card's view (`ChannelView::Context::UserCard`), which offers
     /// "Go to message".
     pub card_view: bool,
-    /// Set while drawing a multi-channel split: its channel indicator
-    /// (`ChannelView::getMultiChannelInfo`).
-    pub multi: Option<IndicatorMode>,
+    /// Set while drawing a multi-channel split: how its
+    /// messages are marked (`ChannelView::getMultiChannelInfo`).
+    pub multi: Option<Marks>,
+    /// Whether that split's context channel is live, which its merged
+    /// channel doesn't know.
+    pub multi_live: bool,
     /// The message the input is replying to (`replyNavigationTarget_`);
     /// drawn with an outline. Set before each `show`.
     pub reply_target: Option<String>,
@@ -896,6 +899,7 @@ impl Default for ChatView {
             thread_view: false,
             card_view: false,
             multi: None,
+            multi_live: false,
             reply_target: None,
             moderation_mode: false,
             my_login: None,
@@ -1312,10 +1316,12 @@ impl ChatView {
             .show_viewport(ui, |ui, viewport| {
                 let width = ui.available_width();
                 let ppp = ui.ctx().pixels_per_point();
-                // The indicator mode changes what's drawn.
-                let indicator = self.multi.map_or(0, |m| m as u64 + 1);
+                // The marks change what's drawn.
+                let marks = self.multi.map_or(0, Marks::key);
                 let moderation = self.moderation_mode && !self.moderation_actions.is_empty();
-                let show_timestamps = self.timestamps.shown_in(channel.live.status.live);
+                let show_timestamps = self
+                    .timestamps
+                    .shown_in(channel.live.status.live || self.multi_live);
                 let key = (
                     (width * 4.0) as u32
                         ^ (((ppp * 100.0) as u32) << 20)
@@ -1323,7 +1329,7 @@ impl ChatView {
                     images
                         .generation
                         .wrapping_add(badge_generation << 32)
-                        .wrapping_add(indicator << 60)
+                        .wrapping_add(marks << 60)
                         // Going live can hide the timestamps.
                         ^ (u64::from(show_timestamps) << 63),
                 );
@@ -1343,10 +1349,8 @@ impl ChatView {
                         channel.name == MENTIONS_CHANNEL
                             || channel.name == AUTOMOD_CHANNEL
                             || channel.name == ACTIVITY_CHANNEL,
-                    ) || self.multi == Some(IndicatorMode::ChannelName),
-                    // Every channel is on Twitch, so "if unselected" never
-                    // shows the badge.
-                    platform_badge: self.multi == Some(IndicatorMode::PlatformBadgeAlways),
+                    ) || self.multi.is_some_and(Marks::names),
+                    marks: self.multi,
                     color_usernames: self.color_usernames,
                     bold_usernames: self.bold_usernames,
                     // ChannelView::getFlags: no RepliedMessage in reply
@@ -1834,7 +1838,7 @@ impl ChatView {
                         .then(|| hovered.and_then(|(seq, _)| index.message_by_key(channel, seq)))
                         .flatten()
                         .map(|m| m.channel.trim_start_matches('#').to_owned())
-                        .filter(|c| !c.is_empty())
+                        .filter(|c| !c.is_empty() && !c.starts_with('/'))
                         .unwrap_or_else(|| channel.name.clone())
                 };
                 // `linksDoubleClickOnly`: clicks don't open links, double
@@ -2867,7 +2871,7 @@ fn username_right_click(
             .is_some_and(|login| login.eq_ignore_ascii_case(&user))
     });
     let behavior = match own {
-        Some(_) if can_reply => {
+        Some(own) if can_reply && threads::site_has_replies(own) => {
             if options.right_click_modifier == KeyboardModifier::None {
                 return None;
             }
@@ -2997,7 +3001,7 @@ struct LayoutCtx<'a> {
     show_channel_name: bool,
     /// `MessageElementFlag::PlatformBadgeAlways`: the Twitch badge where
     /// the channel name would go.
-    platform_badge: bool,
+    marks: Option<Marks>,
     /// `colorUsernames` and `boldUsernames`, for mentions.
     color_usernames: bool,
     bold_usernames: bool,
@@ -3724,8 +3728,8 @@ impl LayoutCtx<'_> {
 
         // TextElement::addToContainer: the platform badge in place of the
         // channel name element.
-        if self.platform_badge && msg.kind == MessageKind::Chat {
-            self.platform_badge(&mut lines);
+        if let Some(site) = self.marks.and_then(|marks| marks.logo(msg)) {
+            self.site_logo(&mut lines, site);
         }
         // MessageBuilder::appendChannelName, shown in /mentions.
         let own_channel_name = msg.words.iter().any(|w| matches!(w, Word::ChannelName(_)));
@@ -3849,6 +3853,7 @@ impl LayoutCtx<'_> {
             }
             // The reply button, not on whispers, announcements or subs.
             if self.reply_button
+                && threads::site_has_replies(msg)
                 && msg.rare.whisper_to.is_none()
                 && !msg.traits.announcement
                 && !msg.traits.subscription
@@ -4076,16 +4081,9 @@ impl LayoutCtx<'_> {
         }
     }
 
-    /// `getTwitchBadge`: the Twitch logo for multi-channel splits.
-    fn platform_badge(&mut self, lines: &mut Lines) {
-        let set = ImageSet::from_urls(
-            [
-                Some(crate::images::PLATFORM_TWITCH_18.to_owned()),
-                Some(crate::images::PLATFORM_TWITCH_36.to_owned()),
-                None,
-            ],
-            [18.0, 18.0],
-        );
+    /// `getTwitchBadge`: a site's logo, for multi-channel splits.
+    fn site_logo(&mut self, lines: &mut Lines, site: Platform) {
+        let set = site.logo_image();
         let Some((url, size)) = self.image(&set) else {
             return;
         };
@@ -4093,7 +4091,7 @@ impl LayoutCtx<'_> {
             rect: Rect::NOTHING,
             link: None,
             layers: vec![(url, size)],
-            tooltip: vec![(None, "Twitch".to_owned())],
+            tooltip: vec![(None, site.name().to_owned())],
             dim: false,
             background: None,
             menu: Vec::new(),

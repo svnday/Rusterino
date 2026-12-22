@@ -79,7 +79,7 @@ impl ChatWindow {
                 Some(id) => s.id == id,
                 None => s.kind != "automod" && s.kind != "activity",
             })
-            .filter_map(super::split_channel_name)
+            .flat_map(super::notebook::split_channels)
             .collect();
         let mut names: Vec<String> = Vec::new();
         let mut sources: Vec<Vec<Arc<Message>>> = Vec::new();

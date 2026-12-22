@@ -76,27 +76,6 @@ impl ThreadDialog {
 }
 
 impl ChatWindow {
-    /// The channel of `split` that keeps the thread `root_id`: in a multi
-    /// split, the child channel it is in.
-    fn thread_channel(&self, split: SplitId, root_id: &str) -> Option<String> {
-        let multi = self
-            .find_split(split)
-            .filter(|s| s.kind == "multi")
-            .and_then(|s| s.multi.as_ref());
-        if let Some(multi) = multi {
-            let has = |name: &&String| {
-                self.session
-                    .state
-                    .channel(name)
-                    .is_some_and(|c| c.threads.contains_key(root_id))
-            };
-            if let Some(found) = multi.children.iter().find(has) {
-                return Some(found.clone());
-            }
-        }
-        self.split_channel_name(split)
-    }
-
     /// `ChannelView::showReplyThreadPopup` for the thread `root_id`.
     pub(super) fn open_reply_thread(
         &mut self,
@@ -104,7 +83,7 @@ impl ChatWindow {
         root_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(name) = self.thread_channel(split, root_id) else {
+        let Some(name) = self.message_channel(split, root_id) else {
             return;
         };
         let Some(root) = self

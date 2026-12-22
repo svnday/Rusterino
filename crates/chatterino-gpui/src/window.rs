@@ -62,10 +62,12 @@ use std::time::Duration;
 
 use chatterino_core::layout::{Rect, Split, SplitId};
 use chatterino_core::message_view::MessageIndex;
+use chatterino_core::multi_channel::Marks;
 use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, Theme, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_session::commands::{self, CommandHost, Commands};
+use chatterino_session::merged::{self, MergedChats, shown_channel_name};
 use chatterino_session::split_filters::SplitFilter;
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
@@ -109,6 +111,8 @@ struct SplitView {
     wheel: wheel::Wheel,
     /// Mentions and highlights that just came, pulsing.
     arrivals: arrival_flash::Arrivals,
+    /// How the rows were marked when last measured.
+    marks: Option<Marks>,
 }
 
 struct Seen {
@@ -139,6 +143,15 @@ impl SplitView {
             slide: Default::default(),
             wheel: Default::default(),
             arrivals: Default::default(),
+            marks: None,
+        }
+    }
+
+    /// Measures the rows again when they are marked in another way.
+    fn set_marks(&mut self, marks: Option<Marks>) {
+        if self.marks != marks {
+            self.marks = marks;
+            self.list.remeasure();
         }
     }
 
@@ -307,6 +320,8 @@ pub struct ChatWindow {
     /// The channel the running command was typed in: where a command that
     /// needs UI this renderer lacks says so.
     command_channel: String,
+    /// What the multi-channel splits show.
+    merged: MergedChats,
     /// What `/copy` wants on the clipboard, written once the command
     /// returns: only then is there a GPUI context to write it with.
     copied: Option<String>,
@@ -445,6 +460,7 @@ impl ChatWindow {
             tab_visits: Default::default(),
             commands: commands::load(),
             command_channel: String::new(),
+            merged: MergedChats::default(),
             copied: None,
             hotkeys: hotkeys::LoadedHotkeys::default(),
             split_menu: None,
@@ -689,6 +705,9 @@ impl ChatWindow {
         self.record_tab_visit();
         self.watch_last_read_tabs();
         self.watch_input_pulses(cx);
+        let all = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
+        self.merged
+            .sync(all.flat_map(|t| t.splits.splits()), &self.session.state);
         let shown = self.session.layout.windows.iter().filter_map(|window| {
             let tabs = &window.tabs;
             tabs.iter().find(|t| t.selected).or(tabs.first())
@@ -697,11 +716,12 @@ impl ChatWindow {
         let settings_generation = self.applied.unwrap_or(0);
         let connection = self.session.connection_hiding();
         for split in shown.flat_map(|tab| tab.splits.splits()) {
-            let Some(channel) =
+            let Some(context) =
                 split_channel_name(split).and_then(|name| self.session.state.channel(&name))
             else {
                 continue;
             };
+            let channel = self.merged.of(split).unwrap_or(context);
             // A paused split keeps what it shows; new messages wait.
             if let Some(view) = self.splits.get_mut(&split.id)
                 && pause::paused(&mut view.pauses, self.pause_modifier_held)
@@ -714,13 +734,13 @@ impl ChatWindow {
                 me,
                 settings_generation,
                 split,
-                channel.live.status.live,
+                // A merged chat filters with its context's live status.
+                context.live.status.live,
                 connection,
             );
-            self.splits
-                .entry(split.id)
-                .or_insert_with(SplitView::new)
-                .sync(channel, Some(&filter));
+            let view = self.splits.entry(split.id).or_insert_with(SplitView::new);
+            view.sync(channel, Some(&filter));
+            view.set_marks(merged::marks(split));
             let id = split.id;
             self.chats.entry(id).or_insert_with(|| {
                 let window = cx.entity();
@@ -834,16 +854,17 @@ impl ChatWindow {
         on_layout: &OnLayout,
     ) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
-            let channel = self.session.state.channel(channel)?;
+            let channel = self.merged.channel(&self.session.state, channel)?;
             Some((
                 view.index.seq(index),
                 view.index.ordinal(index),
                 view.index.message(channel, index)?,
             ))
         });
+        let marks = self.splits.get(&split).and_then(|view| view.marks);
         let selection = self.selected_items(split, index);
         let moderation = self.split_moderation(split);
-        let live = self.channel_live(channel);
+        let live = self.split_live(split);
         let style = match &self.moderation_style {
             Some(style) if moderation => style,
             _ => &self.style,
@@ -858,6 +879,7 @@ impl ChatWindow {
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel,
+            marks,
         };
         match message {
             Some((seq, ordinal, message)) => {
@@ -925,7 +947,7 @@ impl ChatWindow {
             .flat_map(|window| &window.tabs)
             .flat_map(|tab| tab.splits.splits())
             .find(|s| s.id == id)
-            .and_then(split_channel_name);
+            .and_then(shown_channel_name);
         let (Some(channel), Some(view)) = (channel, self.splits.get(&id)) else {
             return div().id("no-chat").size_full().into_any_element();
         };
@@ -994,7 +1016,7 @@ impl ChatWindow {
             // Modern looks: one line under the header, not a box.
             header = header.border_0().border_b_1();
         }
-        let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
+        let chat = match (shown_channel_name(split), self.splits.get(&split.id)) {
             (Some(_), Some(_)) => match self.chats.get(&split.id) {
                 // Drawn again only when something changed in the chat.
                 Some(entity) => div()
@@ -1086,7 +1108,7 @@ impl ChatWindow {
             .w_full()
             .child(chat)
             .children(self.slide_watch(split.id))
-            .children(split_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
+            .children(shown_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
             .children(self.wheel_scroll(split.id))
             .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
@@ -1288,10 +1310,10 @@ impl ChatWindow {
     }
 }
 
-/// The channel whose messages a split shows.
+/// The channel a split is about; for a multi-channel split, its context
+/// channel. [`shown_channel_name`] is the one whose messages it shows.
 fn split_channel_name(split: &Split) -> Option<String> {
     match split.kind.as_str() {
-        // Merged multi-channel chat isn't ported: the active channel.
         "multi" => split
             .multi
             .as_ref()
@@ -1369,7 +1391,8 @@ impl CommandHost for ChatWindow {
     }
 
     fn clear_messages(&mut self, split: SplitId, channel: &str) {
-        let Some(channel) = self.session.state.channel(channel) else {
+        let merged = self.split_by_id(split).and_then(|s| self.merged.of(s));
+        let Some(channel) = merged.or_else(|| self.session.state.channel(channel)) else {
             return;
         };
         let Some(view) = self.splits.get_mut(&split) else {
