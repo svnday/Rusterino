@@ -874,31 +874,18 @@ impl SplitInput {
         forward: bool,
     ) {
         let cursor = cursor(ctx, id).unwrap_or_else(|| self.text.chars().count());
-        match self.tab.as_mut() {
-            Some(tab) => tab.step(forward),
-            None => {
-                let (query, _) = completion::text_under_cursor(&self.text, cursor);
-                if query.chars().count() <= 1 {
-                    return;
-                }
-                let sources = CompletionSources {
-                    channel: c.channel,
-                    commands: c.commands,
-                    settings: c.settings,
-                };
-                let first = completion::is_first_word(&self.text, cursor, &self.ignored_prefix());
-                let completions = completion::tab_completions(&query, first, &sources);
-                // An empty list still counts as a completion in progress.
-                self.tab = Some(TabCompletion {
-                    completions,
-                    row: 0,
-                });
-            }
-        }
-        let Some(current) = self.tab.as_ref().and_then(|t| t.current()) else {
+        let sources = CompletionSources {
+            channel: c.channel,
+            commands: c.commands,
+            settings: c.settings,
+        };
+        let prefix = self.ignored_prefix();
+        let tab = &mut self.tab;
+        let Some((text, new_cursor)) =
+            completion::press_tab(&self.text, cursor, tab, forward, &prefix, &sources)
+        else {
             return;
         };
-        let (text, new_cursor) = completion::insert_tab_completion(&self.text, cursor, current);
         self.text = text;
         self.popup = None;
         self.set_text_cursor(ctx, id, new_cursor);

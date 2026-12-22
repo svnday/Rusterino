@@ -22,7 +22,7 @@ use crate::highlights::{AnnouncementColor, MessageTraits, Rgba};
 use crate::links::Link;
 use crate::message::{Header, HeaderKind, Message, MessageKind};
 use crate::threads::Reply;
-use crate::words::{Button, Layers, Mention, Word, WordAction};
+use crate::words::{Button, Layers, Mention, TwitchGif, Word, WordAction};
 use crate::{MessageId, Rgb, intern};
 
 /// A shared record with a name to look it up by.
@@ -283,11 +283,11 @@ impl Writer<'_> {
                 self.u(u64::from(*end));
                 self.out.push(*style);
             }
-            Word::TwitchGif { id, start, end } => {
+            Word::TwitchGif(gif) => {
                 self.out.push(13);
-                self.s(id);
-                self.u(u64::from(*start));
-                self.u(u64::from(*end));
+                self.s(&gif.id);
+                self.u(u64::from(gif.start));
+                self.u(u64::from(gif.end));
             }
         }
     }
@@ -858,7 +858,7 @@ impl<'a> Reader<'a> {
             13 => {
                 let id = self.s()?.into();
                 let (start, end) = self.span()?;
-                Word::TwitchGif { id, start, end }
+                Word::TwitchGif(Box::new(TwitchGif { id, start, end }))
             }
             _ => return None,
         })
@@ -1245,11 +1245,11 @@ mod tests {
             announcement_color: AnnouncementColor::Purple,
             ..MessageTraits::default()
         };
-        flags.words.push(Word::TwitchGif {
+        flags.words.push(Word::TwitchGif(Box::new(TwitchGif {
             id: "gif1".into(),
             start: 0,
             end: 1,
-        });
+        })));
         assert_eq!(round_trip(&flags), flags);
         for client in [
             Client::Unknown,

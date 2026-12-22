@@ -48,6 +48,9 @@ const PIXEL_BUDGET: usize = 32 * 1024 * 1024;
 /// ...except those drawn this recently, which are on screen or about to
 /// be again: freeing them would only load them straight back.
 const BUDGET_GRACE: Duration = Duration::from_secs(10);
+/// `Image::maxBytesRam`: images whose frames take more memory than this
+/// are not shown. GPUI decodes all frames at once.
+const MAX_BYTES_RAM: u64 = 20 * 1024 * 1024;
 
 thread_local! {
     /// The decoded size (all frames) of each image GPUI has decoded, by
@@ -205,10 +208,13 @@ impl Images {
             let loaded = match fetched {
                 Ok(bytes) => {
                     let loaded = load(bytes);
-                    if loaded.is_none() {
-                        tracing::warn!(%url, "image is in a format the GPUI renderer can't show");
+                    match loaded {
+                        Ok(loaded) => Some(loaded),
+                        Err(why) => {
+                            tracing::warn!(%url, "{why}");
+                            None
+                        }
                     }
-                    loaded
                 }
                 Err(err) => {
                     tracing::warn!(%url, %err, "image download failed");
@@ -284,23 +290,54 @@ impl PaintSamples {
 }
 
 /// Reads the format and size from the file's header; GPUI decodes the
-/// rest when it first draws the image.
-pub(crate) fn load(bytes: Vec<u8>) -> Option<Loaded> {
+/// rest when it first draws the image. Or says why it can't be shown.
+pub(crate) fn load(bytes: Vec<u8>) -> Result<Loaded, &'static str> {
+    const UNKNOWN: &str = "image is in a format the GPUI renderer can't show";
     let reader = image::ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
-        .ok()?;
-    let format = match reader.format()? {
-        image::ImageFormat::Png => gpui::ImageFormat::Png,
-        image::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
-        image::ImageFormat::WebP => gpui::ImageFormat::Webp,
-        image::ImageFormat::Gif => gpui::ImageFormat::Gif,
-        _ => return None,
+        .map_err(|_| UNKNOWN)?;
+    let format = match reader.format() {
+        Some(image::ImageFormat::Png) => gpui::ImageFormat::Png,
+        Some(image::ImageFormat::Jpeg) => gpui::ImageFormat::Jpeg,
+        Some(image::ImageFormat::WebP) => gpui::ImageFormat::Webp,
+        Some(image::ImageFormat::Gif) => gpui::ImageFormat::Gif,
+        _ => return Err(UNKNOWN),
     };
-    let (width, height) = reader.into_dimensions().ok()?;
-    Some(Loaded {
+    let (width, height) = reader.into_dimensions().map_err(|_| UNKNOWN)?;
+    let frame = u64::from(width) * u64::from(height) * 4;
+    if frame == 0 {
+        return Err("image is empty");
+    }
+    let most = MAX_BYTES_RAM / frame;
+    if frame_count(&bytes, format, most + 1) > most {
+        return Err("image takes too much memory");
+    }
+    Ok(Loaded {
         image: Arc::new(gpui::Image::from_bytes(format, bytes)),
         size: [width as f32, height as f32],
     })
+}
+
+/// How many frames an image has, without decoding them. Stops counting at
+/// `enough`.
+fn frame_count(bytes: &[u8], format: gpui::ImageFormat, enough: u64) -> u64 {
+    let frames = match format {
+        gpui::ImageFormat::Gif => {
+            let mut options = gif::DecodeOptions::new();
+            options.skip_frame_decoding(true);
+            options.read_info(Cursor::new(bytes)).map_or(1, |mut gif| {
+                let mut frames = 0;
+                while frames < enough && matches!(gif.next_frame_info(), Ok(Some(_))) {
+                    frames += 1;
+                }
+                frames
+            })
+        }
+        gpui::ImageFormat::Webp => image_webp::WebPDecoder::new(Cursor::new(bytes))
+            .map_or(1, |webp| u64::from(webp.num_frames())),
+        _ => 1,
+    };
+    frames.max(1)
 }
 
 /// `ImageExpirationPool::freeOld`, as egui does it: forgets images that
@@ -412,6 +449,67 @@ mod tests {
 
     #[test]
     fn rejects_what_gpui_cannot_decode() {
-        assert!(load(b"not an image".to_vec()).is_none());
+        assert!(load(b"not an image".to_vec()).is_err());
+    }
+
+    /// A GIF of `frames` frames that say their size is `side` x `side` and
+    /// hold a single pixel, so the file is small.
+    fn gif(side: u16, frames: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut gif = gif::Encoder::new(&mut bytes, side, side, &[0, 0, 0, 255, 255, 255]).unwrap();
+        for _ in 0..frames {
+            let pixel = gif::Frame::from_indexed_pixels(1, 1, vec![1], None);
+            gif.write_frame(&pixel).unwrap();
+        }
+        drop(gif);
+        bytes
+    }
+
+    /// An animated WebP of `frames` frames that say their size is `side` x
+    /// `side`.
+    fn webp(side: u32, frames: usize) -> Vec<u8> {
+        let chunk = |name: &[u8; 4], data: &[u8]| {
+            let mut out = name.to_vec();
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend(data);
+            out.resize(out.len().next_multiple_of(2), 0);
+            out
+        };
+        let u24 = |n: u32| n.to_le_bytes()[..3].to_vec();
+        let mut pixel = Vec::new();
+        image_webp::WebPEncoder::new(&mut pixel)
+            .encode(&[0; 4], 1, 1, image_webp::ColorType::Rgba8)
+            .unwrap();
+        // Behind `RIFF`, the size and `WEBP`: the one `VP8L` chunk.
+        let pixel = &pixel[12..];
+        let mut data = b"WEBP".to_vec();
+        let flags = vec![0b10, 0, 0, 0];
+        data.extend(chunk(
+            b"VP8X",
+            &[flags, u24(side - 1), u24(side - 1)].concat(),
+        ));
+        data.extend(chunk(b"ANIM", &[0; 6]));
+        let head = [u24(0), u24(0), u24(0), u24(0), u24(100), vec![0]].concat();
+        for _ in 0..frames {
+            data.extend(chunk(b"ANMF", &[&head, pixel].concat()));
+        }
+        chunk(b"RIFF", &data)
+    }
+
+    #[test]
+    fn refuses_animations_that_take_too_much_memory() {
+        let files: [fn(u16, usize) -> Vec<u8>; 2] = [gif, |side, n| webp(side.into(), n)];
+        for file in files {
+            // 6 GB in 700 frames.
+            let bytes = file(1500, 700);
+            assert!(bytes.len() < 100_000, "{}", bytes.len());
+            assert!(load(bytes).is_err());
+            // 100 x 100 x 4 bytes: 524 frames fit in 20 MB.
+            assert_eq!(load(file(100, 524)).unwrap().size, [100.0, 100.0]);
+            assert!(load(file(100, 525)).is_err());
+            // One frame can be too much, too.
+            assert!(load(file(2289, 1)).is_ok());
+            assert!(load(file(2290, 1)).is_err());
+        }
     }
 }

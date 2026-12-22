@@ -3364,7 +3364,7 @@ impl LayoutCtx<'_> {
             | Word::Styled { .. }
             | Word::Emote { .. }
             | Word::Cheer(_)
-            | Word::TwitchGif { .. } => {}
+            | Word::TwitchGif(_) => {}
         }
     }
 
@@ -4255,9 +4255,9 @@ impl LayoutCtx<'_> {
                         .map_or(color, |[r, g, b]| Color32::from_rgb(r, g, b));
                     self.text(lines, &amount, color, true);
                 }
-                Word::TwitchGif { id, start, end } => {
-                    let original = msg.text.get(*start as usize..*end as usize).unwrap_or("");
-                    self.twitch_gif(lines, id, original);
+                Word::TwitchGif(gif) => {
+                    let original = msg.text.get(gif.start as usize..gif.end as usize);
+                    self.twitch_gif(lines, &gif.id, original.unwrap_or(""));
                 }
                 Word::Emote {
                     emote,
@@ -6095,11 +6095,13 @@ mod cost {
 
         let gif = || {
             let mut msg = chat_message("look GIFNAME");
-            msg.words.push(Word::TwitchGif {
-                id: "abc".into(),
-                start: 5,
-                end: 12,
-            });
+            let id = "abc".into();
+            msg.words
+                .push(Word::TwitchGif(Box::new(chatterino_core::TwitchGif {
+                    id,
+                    start: 5,
+                    end: 12,
+                })));
             msg
         };
         let options = ElementOptions {
