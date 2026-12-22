@@ -187,10 +187,19 @@ impl UserCards {
 
     /// `ChannelView::showUserInfoPopup` and `UserInfoPopup::setData`:
     /// `name` may be `id:<user id>`.
-    pub fn open(&mut self, name: &str, channel: &str, split: SplitId, session: &Session) {
+    /// `kept` is what the split shows if that isn't just the channel's
+    /// messages.
+    pub fn open(
+        &mut self,
+        name: &str,
+        channel: &str,
+        split: SplitId,
+        kept: Option<&Channel>,
+        session: &Session,
+    ) {
         let id = self.next_id;
         self.next_id += 1;
-        let info = session.new_card(id, name, channel, split);
+        let info = session.new_card(id, name, channel, split, kept);
         self.loader
             .fetch(&info, &FetchOptions::from_session(session));
         // QPoint offset(width / 3, height / 5) from the cursor, on the

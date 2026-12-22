@@ -453,15 +453,15 @@ impl ChatWindow {
         let selection = self.selection.as_ref().filter(|s| !s.is_empty())?;
         let split = selection.split;
         let span = selection.span?;
-        let channel_name = self
+        let shown = self
             .session
             .layout
             .windows
             .iter()
             .flat_map(|window| &window.tabs)
             .flat_map(|tab| tab.splits.splits())
-            .find(|s| s.id == split)
-            .and_then(shown_channel_name)?;
+            .find(|s| s.id == split)?;
+        let channel_name = shown_channel_name(shown)?;
         let on_action = Self::on_action(split, cx);
         // The same items the split draws, moderation buttons included.
         let moderation = self.split_moderation(split);
@@ -473,7 +473,7 @@ impl ChatWindow {
         .for_channel(live);
         let style = &*style;
         let view = self.splits.get(&split)?;
-        let channel = self.merged.channel(&self.session.state, &channel_name)?;
+        let channel = self.merged.shown(shown, &self.session.state)?;
         let mut lines = Vec::new();
         for index in span.from.0..=span.to.0.min(view.index.len().saturating_sub(1)) {
             let Some(message) = view.index.message(channel, index) else {

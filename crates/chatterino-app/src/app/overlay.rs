@@ -22,7 +22,7 @@ use crate::chat_view::ChatView;
 use crate::popup_viewport::DialogWindow;
 use crate::window_hotkeys::{self, WindowAction};
 use chatterino_session::merged;
-use chatterino_session::split_filters::passes as passes_split_filters;
+use chatterino_session::split_filters::HiddenEverywhere;
 
 /// How long the outline and close button stay after the mouse stopped
 /// moving (`shortInteraction_`).
@@ -35,7 +35,6 @@ pub(super) struct Overlay {
     /// filters stay after the split closes.
     last_split: Split,
     channel: String,
-    filters: Vec<String>,
     view: ChatView,
     /// Click-through (`inert_`).
     inert: bool,
@@ -77,14 +76,12 @@ impl ChatterinoApp {
         };
         let last_split = found.clone();
         let channel = split_channel_name(found).unwrap_or_default();
-        let filters = found.filters.clone();
         let mut view = ChatView::overlay(&self.theme);
         view.follow(&self.chat_view);
         self.overlays.open.push(Overlay {
             split,
             last_split,
             channel,
-            filters,
             view,
             inert: false,
             // move(QCursor::pos() - rect().center()) for 300x500.
@@ -204,7 +201,6 @@ impl ChatterinoApp {
             if let Some(name) = split_channel_name(split) {
                 overlay.channel = name;
             }
-            overlay.filters.clone_from(&split.filters);
             overlay.last_split = split.clone();
         }
         overlay.view.set_overlay_theme(&self.theme);
@@ -239,29 +235,16 @@ impl ChatterinoApp {
             builder = builder.with_position(position);
         }
 
-        let merged = self.multi.of(&overlay.last_split);
         overlay.view.multi = merged::marks(&overlay.last_split);
-        let records = &self.filter_records;
-        let exclude_self = self
-            .session
-            .settings
-            .get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
-        let me = self.session.account.as_ref().map(|a| a.login.clone());
-        let hide_similar = self.session.settings.get(&keys::HIDE_SIMILAR);
-        let connection = self.session.connection_hiding();
-        let generation = self.applied_settings_generation;
+        let hidden =
+            HiddenEverywhere::new(&self.session.settings, self.session.connection_hiding());
         let window_hotkeys = &self.window_hotkeys;
         let images = &mut self.images;
         let badges = &self.session.emotes.badges;
         let badge_generation = self.session.emotes.badge_generation;
-        let channel = merged.or_else(|| self.session.state.channel(&overlay.channel));
-        let live = self
-            .session
-            .state
-            .channel(&overlay.channel)
-            .or(channel)
-            .is_some_and(|c| c.live.status.live);
-        overlay.view.multi_live = overlay.view.multi.is_some() && live;
+        let channel = self.multi.shown(&overlay.last_split, &self.session.state);
+        let context = self.session.state.channel(&overlay.channel);
+        overlay.view.chat_live = context.is_some_and(|c| c.live.status.live);
 
         let mut open = true;
         let mut new_scale = None;
@@ -309,31 +292,10 @@ impl ChatterinoApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(background))
                 .show(ui, |_| {
-                    let include = |m: &chatterino_core::Message| {
-                        !(hide_similar && m.similar)
-                            && !connection.hides(m)
-                            && passes_split_filters(
-                                records,
-                                &overlay.filters,
-                                exclude_self,
-                                me.as_deref(),
-                                live,
-                                m,
-                            )
-                    };
-                    let filter_generation = {
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::collections::hash_map::DefaultHasher::new();
-                        overlay.filters.hash(&mut h);
-                        generation.hash(&mut h);
-                        me.hash(&mut h);
-                        hide_similar.hash(&mut h);
-                        connection.generation_key().hash(&mut h);
-                        h.finish()
-                    };
-                    let filter: Option<crate::chat_view::MessageFilter<'_>> =
-                        (!overlay.filters.is_empty() || hide_similar || connection.active())
-                            .then_some((&include, filter_generation));
+                    let include = |m: &chatterino_core::Message| hidden.includes(m);
+                    let filter: Option<crate::chat_view::MessageFilter<'_>> = hidden
+                        .active()
+                        .then(|| (&include as _, hidden.generation()));
                     // The messages sit on a layer of their own that the
                     // mouse doesn't reach (the whole window moves it) and
                     // that is scaled by the overlay zoom.

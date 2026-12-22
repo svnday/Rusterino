@@ -29,7 +29,7 @@ pub(super) struct SearchDialog {
     /// What was searched: the sources' messages when it opened, oldest
     /// first, shared with their channels.
     snapshot: Vec<Arc<Message>>,
-    /// Whether they came from more than one channel.
+    /// Whether they are from more than one channel.
     multi: bool,
     /// The messages that match the query.
     results: Vec<Arc<Message>>,
@@ -67,7 +67,7 @@ impl ChatWindow {
     /// every split of the main window except AutoMod ones.
     // Reached from the hotkeys and the split menu.
     pub fn open_search(&mut self, split: Option<SplitId>, cx: &mut Context<Self>) {
-        let channels: Vec<String> = self
+        let splits = self
             .session
             .layout
             .windows
@@ -78,29 +78,10 @@ impl ChatWindow {
             .filter(|s| match split {
                 Some(id) => s.id == id,
                 None => s.kind != "automod" && s.kind != "activity",
-            })
-            .flat_map(super::notebook::split_channels)
-            .collect();
-        let mut names: Vec<String> = Vec::new();
-        let mut sources: Vec<Vec<Arc<Message>>> = Vec::new();
-        for name in channels {
-            if names.contains(&name) {
-                continue;
-            }
-            let Some(channel) = self.session.state.channel(&name) else {
-                continue;
-            };
-            // Including what the channel keeps on disk.
-            let mut all = Vec::new();
-            channel.for_each_message(&mut |m| all.push(Arc::clone(m)));
-            sources.push(all);
-            names.push(name);
-        }
-        if names.is_empty() {
+            });
+        let Some(searched) = self.merged.searched(splits, &self.session.state) else {
             return;
-        }
-        let slices: Vec<&[Arc<Message>]> = sources.iter().map(Vec::as_slice).collect();
-        let snapshot = search::snapshot(&slices);
+        };
         let id = self.dialogs.next_id();
         let colors = self.input_colors();
         let query = cx.new(|cx| ChatInput::new(colors, cx));
@@ -118,9 +99,9 @@ impl ChatWindow {
         let list = ListState::new(0, ListAlignment::Bottom, px(200.0));
         list.set_follow_mode(gpui::FollowMode::Tail);
         let dialog = SearchDialog {
-            title: search::window_title(&names),
-            multi: names.len() > 1,
-            snapshot,
+            title: search::window_title(&searched.names),
+            multi: !searched.one_chat(),
+            snapshot: searched.snapshot(),
             results: Vec::new(),
             list,
             query,

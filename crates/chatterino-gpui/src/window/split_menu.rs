@@ -316,13 +316,8 @@ impl ChatWindow {
             }
             // `ChannelView::clearMessages`: what is shown so far goes away.
             SplitCommand::ClearMessages => {
-                let next = self
-                    .shown_channel(id)
-                    .and_then(|channel| channel.messages.iter().map(|m| m.seq + 1).max());
-                if let (Some(next), Some(view)) = (next, self.splits.get_mut(&id)) {
-                    view.index.hide_before(next);
-                    // The list starts over from what is left.
-                    view.seen = None;
+                if let Some(view) = self.splits.get_mut(&id) {
+                    view.clear();
                     self.sync_views(cx);
                 }
             }

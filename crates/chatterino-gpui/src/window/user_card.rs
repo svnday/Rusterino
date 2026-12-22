@@ -141,7 +141,8 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) {
         let id = self.dialogs.next_id();
-        let info = self.session.new_card(id, user, channel, split);
+        let kept = self.split_by_id(split).and_then(|s| self.merged.of(s));
+        let info = self.session.new_card(id, user, channel, split, kept);
         let loader = self.card_loader.get_or_insert_with(|| {
             CardLoader::new(
                 self.session.runtime.clone(),

@@ -6,7 +6,7 @@
 use chrono::{DateTime, Local, TimeDelta};
 use std::sync::Arc;
 
-use crate::{Channel, Message, MessageKind, Word, format_duration};
+use crate::{Channel, Message, MessageId, MessageKind, Word, format_duration};
 
 /// `TimeoutStackStyle`: whether repeated timeouts of one user, or
 /// repeated clears, are merged into one line with a count.
@@ -223,7 +223,149 @@ pub fn list_of_users_message(
     msg
 }
 
+/// Changes that greyed messages out which a channel remembers, for the
+/// channels that show some of its messages. Those look many times a second.
+const GREYED_OUT_KEPT: usize = 64;
+
+/// A timeout, a cleared chat or a deletion: which messages it greys out.
+#[derive(Debug, Clone)]
+pub(crate) struct GreyedOut {
+    what: Which,
+    /// In a merged channel, the chat it is about. Users with the same name
+    /// in the others have nothing to do with it.
+    chat: Option<Arc<str>>,
+}
+
+#[derive(Debug, Clone)]
+enum Which {
+    /// Everything but system lines and whispers.
+    All,
+    /// By [`Message::timeout_key`].
+    User(Arc<str>),
+    Message {
+        id: MessageId,
+        deleted: bool,
+        /// The chat had it in memory, so whoever shows it has it there too.
+        in_memory: bool,
+    },
+}
+
+impl GreyedOut {
+    fn new(what: Which) -> Self {
+        Self { what, chat: None }
+    }
+
+    pub(crate) fn message(id: &str) -> Self {
+        Self::new(Which::Message {
+            id: MessageId::new(id),
+            deleted: false,
+            in_memory: true,
+        })
+    }
+
+    fn deleted(id: &str, in_memory: bool) -> Self {
+        Self::new(Which::Message {
+            id: MessageId::new(id),
+            deleted: true,
+            in_memory,
+        })
+    }
+
+    /// The same change where `chat`'s messages are merged with others.
+    pub(crate) fn within(mut self, chat: &str) -> Self {
+        self.chat.get_or_insert_with(|| chat.into());
+        self
+    }
+
+    fn deletes(&self) -> bool {
+        matches!(self.what, Which::Message { deleted: true, .. })
+    }
+
+    /// Whether `msg` looks different after this.
+    fn changes(&self, msg: &Message) -> bool {
+        let elsewhere = |chat: &Arc<str>| {
+            let from = msg.channel.trim_start_matches('#');
+            !from.eq_ignore_ascii_case(chat)
+        };
+        if self.chat.as_ref().is_some_and(elsewhere) {
+            return false;
+        }
+        let whisper = msg.rare.whisper_to.is_some();
+        match &self.what {
+            Which::All => {
+                let system = msg.kind == MessageKind::System && !msg.is_redemption_line();
+                !msg.disabled && !system && !whisper
+            }
+            Which::User(user) => {
+                let theirs = msg.timeout_key() == Some(&**user) && !msg.moderation_action;
+                !msg.disabled && theirs && !whisper
+            }
+            Which::Message { id, deleted, .. } => {
+                msg.id.as_ref() == Some(id) && (!msg.disabled || (*deleted && !msg.deleted))
+            }
+        }
+    }
+}
+
 impl Channel {
+    /// Greys out the messages `change` is about, on disk too.
+    pub(crate) fn grey_out(&mut self, change: GreyedOut) {
+        for msg in &mut self.messages {
+            if change.changes(msg) {
+                let msg = Arc::make_mut(msg);
+                msg.disabled = true;
+                msg.deleted |= change.deletes();
+            }
+        }
+        // What went to disk isn't told apart by chat.
+        if change.chat.is_none() {
+            match &change.what {
+                Which::All => self.cold.disable_all(),
+                // Deletion lines name a message (`msg:<id>`), not a user.
+                Which::User(user) if user.starts_with("msg:") => {}
+                Which::User(user) => self.cold.disable_user(user),
+                // Only so many of these are remembered.
+                Which::Message {
+                    id,
+                    deleted: true,
+                    in_memory: false,
+                } => {
+                    self.cold.delete(&id.to_string());
+                }
+                Which::Message { .. } => {}
+            }
+        }
+        self.messages_greyed_out(change);
+    }
+
+    /// Greys out what `user` ([`Message::timeout_key`]) wrote, also what is
+    /// only on disk or in a filtered split any more, without a line about
+    /// it.
+    pub(crate) fn disable_user(&mut self, user: &str) {
+        self.grey_out(GreyedOut::new(Which::User(user.into())));
+    }
+
+    /// Notes that some messages were greyed out, for splits that merge
+    /// this chat with others or show only part of it.
+    pub(crate) fn messages_greyed_out(&mut self, change: GreyedOut) {
+        if self.greyed_out.len() == GREYED_OUT_KEPT {
+            self.greyed_out.pop_front();
+        }
+        self.greyed_out.push_back(change);
+        self.log.greyed_out += 1;
+    }
+
+    /// What was greyed out since [`MessageLog::greyed_out`] was `seen`,
+    /// oldest first.
+    ///
+    /// [`MessageLog::greyed_out`]: crate::MessageLog::greyed_out
+    pub(crate) fn greyed_out_since(&self, seen: u64) -> impl Iterator<Item = &GreyedOut> {
+        let new = self.log.greyed_out.saturating_sub(seen);
+        let known = self.greyed_out.len();
+        let new = usize::try_from(new).unwrap_or(known).min(known);
+        self.greyed_out.range(known - new..)
+    }
+
     /// Replaces the message at `index`, with a new seq so views lay it out
     /// again (`Channel::replaceMessage`).
     /// Puts `message` in place of the one at `index`, with a new number
@@ -237,17 +379,7 @@ impl Channel {
     /// `Channel::disableAllMessages`: everything but system lines and
     /// whispers is greyed out.
     pub fn disable_all_messages(&mut self) {
-        for msg in &mut self.messages {
-            if (msg.kind == MessageKind::System && !msg.is_redemption_line())
-                || msg.rare.whisper_to.is_some()
-                || msg.disabled
-            {
-                continue;
-            }
-            Arc::make_mut(msg).disabled = true;
-        }
-        self.messages_greyed_out();
-        self.cold.disable_all();
+        self.grey_out(GreyedOut::new(Which::All));
     }
 
     /// `Channel::addOrReplaceTimeout` / `addOrReplaceChannelTimeout`: greys
@@ -304,20 +436,7 @@ impl Channel {
             }
         }
         if let Some(user) = &user {
-            for msg in &mut self.messages {
-                if msg.timeout_key() == Some(&**user)
-                    && !msg.moderation_action
-                    && msg.rare.whisper_to.is_none()
-                    && !msg.disabled
-                {
-                    Arc::make_mut(msg).disabled = true;
-                }
-            }
-            self.messages_greyed_out();
-            // Deletion lines name a message (`msg:<id>`), not a user.
-            if !user.starts_with("msg:") {
-                self.cold.disable_user(user);
-            }
+            self.disable_user(user);
         }
         if add {
             self.push(message);
@@ -367,22 +486,20 @@ impl Channel {
     /// `IrcMessageHandler::handleClearMessageMessage`: greys out the
     /// message and says what was deleted.
     pub fn delete_message(&mut self, id: &str, options: &ModerationOptions) -> bool {
-        let deleted: Arc<Message> = match self.messages.iter_mut().find(|m| m.has_id(id)) {
-            Some(msg) => {
-                let changed = Arc::make_mut(msg);
-                changed.disabled = true;
-                changed.deleted = true;
-                let msg = msg.clone();
-                self.messages_greyed_out();
-                msg
-            }
-            // An old message that went to disk: it is marked there, and
-            // only gets a line here if it is at hand without reading the
-            // file.
-            None => match self.cold.delete(id) {
-                Some(msg) => msg,
-                None => return false,
-            },
+        let in_memory = self.messages.iter_mut().find(|m| m.has_id(id));
+        let in_memory = in_memory.map(|msg| {
+            let changed = Arc::make_mut(msg);
+            changed.disabled = true;
+            changed.deleted = true;
+            msg.clone()
+        });
+        // A filtered split may still show one that is gone here.
+        self.messages_greyed_out(GreyedOut::deleted(id, in_memory.is_some()));
+        // An old message that went to disk is marked there, and only gets a
+        // line here if it is at hand without reading the file.
+        let deleted = in_memory.or_else(|| self.cold.delete(id));
+        let Some(deleted) = deleted else {
+            return false;
         };
         if options.show_deletions {
             let deletion = deletion_message(&deleted, options.deleted_message_length_limit);

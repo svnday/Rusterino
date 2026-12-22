@@ -51,10 +51,8 @@ impl CommandHost for ChatterinoApp {
         self.ctx.copy_text(text);
     }
 
-    fn clear_messages(&mut self, split: SplitId, channel: &str) {
-        if let Some(channel) = self.session.state.channel(channel) {
-            self.chat_view.clear_messages(split, channel);
-        }
+    fn clear_messages(&mut self, split: SplitId) {
+        self.chat_view.clear_messages(split);
     }
 }
 

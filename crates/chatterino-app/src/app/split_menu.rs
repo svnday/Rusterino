@@ -7,7 +7,7 @@ use chatterino_core::split_menu::{MenuAction, MenuEntry};
 use chatterino_session::split_menu::SplitCommand;
 use eframe::egui;
 
-use super::{ChatterinoApp, split_channel_name};
+use super::ChatterinoApp;
 
 /// An open "How to..." window (`showTutorialVideo`). The GIF plays like
 /// a `QMovie`: one frame decoded at a time, since all of them at once
@@ -192,16 +192,7 @@ impl ChatterinoApp {
                 ));
             }
             SplitCommand::ChatterList => self.open_chatter_list(id),
-            SplitCommand::ClearMessages => {
-                let shown = self.multi.of(split).or_else(|| {
-                    split_channel_name(split)
-                        .as_deref()
-                        .and_then(|n| self.session.state.channel(n))
-                });
-                if let Some(channel) = shown {
-                    self.chat_view.clear_messages(id, channel);
-                }
-            }
+            SplitCommand::ClearMessages => self.chat_view.clear_messages(id),
         }
     }
 

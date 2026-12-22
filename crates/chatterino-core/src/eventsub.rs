@@ -16,7 +16,7 @@ use chatterino_helix::SubscriptionRequest;
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 
-use crate::moderation::ModerationOptions;
+use crate::moderation::{GreyedOut, ModerationOptions};
 use crate::{Button, Channel, Mention, Message, Rgb, Word, WordAction, format_duration};
 
 /// The subscriptions `TwitchChannel::refreshPubSub` keeps for a channel.
@@ -788,8 +788,8 @@ impl Channel {
     pub fn disable_message(&mut self, id: &str) {
         if let Some(msg) = self.messages.iter_mut().find(|m| m.has_id(id)) {
             Arc::make_mut(msg).disabled = true;
-            self.messages_greyed_out();
         }
+        self.messages_greyed_out(GreyedOut::message(id));
     }
 
     /// Applies an EventSub notification for this channel.

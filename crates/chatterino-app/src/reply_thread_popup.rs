@@ -48,9 +48,14 @@ pub enum PopupEvent {
     },
 }
 
+pub type ThreadMessages<'a> = dyn Fn(u64, &Channel, &Arc<Message>, &str) -> Vec<Arc<Message>> + 'a;
+
 /// What the popups draw from.
 pub struct PopupContext<'a> {
     pub channel_of: &'a dyn Fn(&str) -> Option<&'a Channel>,
+    /// The messages of a thread (its root and that one's id) in a channel,
+    /// for a popup opened from this split.
+    pub messages: &'a ThreadMessages<'a>,
     pub commands: &'a [CommandItem],
     pub completion: CompletionSettings,
     pub images: &'a mut ImageStore,
@@ -75,12 +80,10 @@ pub struct ReplyThreadPopups {
     next_id: u64,
 }
 
-/// The thread as a channel of its own (`Channel::thread_messages`).
-fn thread_channel(channel: &Channel, root: &Arc<Message>, root_id: &str) -> Channel {
-    let mut virtual_channel = Channel::with_limit(&channel.name, usize::MAX);
-    virtual_channel
-        .messages
-        .extend(channel.thread_messages(root, root_id));
+/// The thread's messages as a channel of its own.
+fn thread_channel(name: &str, messages: Vec<Arc<Message>>) -> Channel {
+    let mut virtual_channel = Channel::with_limit(name, usize::MAX);
+    virtual_channel.messages = messages.into();
     virtual_channel
 }
 
@@ -185,6 +188,7 @@ impl ReplyThreadPopups {
     pub fn show(&mut self, ctx: &egui::Context, deps: PopupContext<'_>) -> Vec<PopupEvent> {
         let PopupContext {
             channel_of,
+            messages,
             commands,
             completion,
             images,
@@ -207,7 +211,8 @@ impl ReplyThreadPopups {
             popup.view.set_reply_options(replies);
             let thread = channel.threads.get(&popup.root_id);
             let root = thread.map_or(&popup.root, |t| &t.root);
-            let snapshot = thread_channel(channel, root, &popup.root_id);
+            let messages = messages(popup.split, channel, root, &popup.root_id);
+            let snapshot = thread_channel(&channel.name, messages);
             let title = format!(
                 "Reply Thread - @{} in {}",
                 root.sender.login.as_deref().unwrap_or_default(),
@@ -339,7 +344,7 @@ mod tests {
         c.apply(&line("a", "amy", tags, "@bob one"));
         c.apply(&line("b", "cat", tags, "@bob two"));
         let root = c.messages[0].clone();
-        let snapshot = thread_channel(&c, &root, "r");
+        let snapshot = thread_channel(&c.name, c.thread_messages(&root, "r"));
         let texts: Vec<_> = snapshot.messages.iter().map(|m| &*m.text).collect();
         assert_eq!(texts, ["root", "one", "two"]);
         assert!(Arc::ptr_eq(&snapshot.messages[0], &root));

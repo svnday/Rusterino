@@ -21,6 +21,7 @@ pub mod connection_messages;
 pub mod emoji;
 pub mod emote_popup;
 pub mod eventsub;
+pub mod filtered_channel;
 pub mod filters;
 pub mod followed_channels;
 pub mod format_time;
@@ -74,7 +75,7 @@ pub mod user_data;
 pub mod usernotice;
 pub mod words;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 pub use chatterino_providers::badges::{ExternalBadge, FfzChannelBadges, SharedBadges};
@@ -106,6 +107,12 @@ static PREV_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// The number for a message added at the end or in place of another.
 pub(crate) fn next_seq() -> u64 {
     NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A number above that of every message there is, wherever it is shown:
+/// what [`message_view::MessageIndex::hide_before`] takes to clear a view.
+pub fn number_after_all() -> u64 {
+    NEXT_SEQ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The number for history added at the start.
@@ -364,6 +371,8 @@ pub struct Channel {
     /// How the message list changed, for views that follow it
     /// incrementally ([`message_view::MessageIndex`]).
     log: MessageLog,
+    /// What `log.greyed_out` counted last, newest last.
+    greyed_out: VecDeque<moderation::GreyedOut>,
     /// Writes new messages to the chat logs (`Channel::addMessage` with
     /// `MessageContext::Original`). Only the channels the app joins have
     /// one.
@@ -385,6 +394,9 @@ pub struct MessageLog {
     pub popped: u64,
     /// Messages appended at the back since the last structure change.
     pub pushed: u64,
+    /// Messages dropped from the front, ever: `popped` that no structure
+    /// change resets.
+    pub evicted: u64,
     /// Bumped when messages were greyed out where they are, which isn't a
     /// structure change.
     pub greyed_out: u64,
@@ -404,6 +416,7 @@ impl MessageLog {
             structure: 0,
             popped: 0,
             pushed: 0,
+            evicted: 0,
             greyed_out: 0,
             cold_first: 0,
             cold_end: 0,
@@ -471,6 +484,7 @@ impl Channel {
             waiting_redemptions: Vec::new(),
             limit: limit.max(1),
             log: MessageLog::new(),
+            greyed_out: VecDeque::new(),
             logger: None,
         }
     }
@@ -570,9 +584,40 @@ impl Channel {
             });
         }
         let skip = messages.len().saturating_sub(self.limit);
-        self.messages = messages.into_iter().skip(skip).collect();
+        let before = std::mem::replace(
+            &mut self.messages,
+            messages.into_iter().skip(skip).collect(),
+        );
+        if self.messages.len() >= self.limit {
+            // The oldest ones made room, as they do for appended ones.
+            let kept: HashSet<u64> = self.messages.iter().map(|m| m.seq).collect();
+            let gone = before.iter().take_while(|m| !kept.contains(&m.seq));
+            self.log.evicted += gone.count() as u64;
+        }
         self.trim();
         self.structure_changed();
+    }
+
+    /// Replaces the newest `count` messages with ones another channel
+    /// holds. Those that stay as they are don't count as a change.
+    pub(crate) fn replace_newest(&mut self, count: usize, messages: Vec<Arc<Message>>) {
+        let start = self.messages.len().saturating_sub(count);
+        let same = self
+            .messages
+            .range(start..)
+            .zip(&messages)
+            .take_while(|(old, new)| Arc::ptr_eq(old, new))
+            .count();
+        let changed = start + same < self.messages.len();
+        self.messages.truncate(start + same);
+        let new = messages.into_iter().skip(same);
+        if changed {
+            self.messages.extend(new);
+            self.trim();
+            self.structure_changed();
+        } else {
+            new.for_each(|m| self.push_shared(m));
+        }
     }
 
     /// How many messages the channel keeps.
@@ -697,6 +742,7 @@ impl Channel {
             return;
         };
         self.log.popped += 1;
+        self.log.evicted += 1;
         self.message_removed_from_start(&removed);
         let cold_quota = self.limit - capacity.min(self.limit);
         if self.cold.is_active() && (cold_quota > 0 || !self.cold.is_empty()) {
@@ -715,12 +761,6 @@ impl Channel {
             cold_end: cold.end,
             ..self.log
         }
-    }
-
-    /// Notes that some messages were greyed out, for splits that merge
-    /// this chat with others.
-    pub(crate) fn messages_greyed_out(&mut self) {
-        self.log.greyed_out += 1;
     }
 
     /// Notes a change other than appending or dropping from the front.

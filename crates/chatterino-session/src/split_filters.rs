@@ -1,87 +1,103 @@
 //! Which messages a split shows (`ChannelView::shouldIncludeMessage`):
-//! its filters (`FilterSet`) and the "hide similar messages" setting.
+//! its filters (`FilterSet`), and what the settings hide in every split.
 //! UI-free, so both renderers filter the same way.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use chatterino_core::Message;
 use chatterino_core::connection_messages::ConnectionHiding;
 use chatterino_core::filters::{FilterRecord, MessageContext, filter_set_passes};
+use chatterino_settings::{Settings, keys};
 
-/// Whether `m` passes a split's filters `filters` (filter record ids).
-/// With `exclude_self` ("Exclude my own messages"), our own messages always
-/// pass.
-pub fn passes(
-    records: &[FilterRecord],
-    filters: &[String],
-    exclude_self: bool,
-    me: Option<&str>,
-    live: bool,
-    m: &Message,
-) -> bool {
-    if exclude_self
-        && me.is_some_and(|me| {
-            m.sender
-                .login
-                .as_deref()
-                .is_some_and(|l| l.eq_ignore_ascii_case(me))
-        })
-    {
-        return true;
-    }
-    filter_set_passes(
-        records,
-        filters,
-        &MessageContext {
-            message: m,
-            channel_live: live,
-            watching: None,
-        },
-    )
-}
-
-/// What one split filters with, borrowed for one sync.
-pub struct SplitFilter<'a> {
+/// What splits' filters go by.
+/// [`MergedChats`](crate::merged::MergedChats) keeps the messages that pass.
+#[derive(Clone, Copy)]
+pub struct FilterRules<'a> {
+    /// The saved filters (Settings > Filters).
     pub records: &'a [FilterRecord],
-    pub filters: &'a [String],
+    /// "Exclude my own messages": ours always pass.
     pub exclude_self: bool,
     pub me: Option<&'a str>,
-    /// The channel is live (the `live` filter variable).
-    pub live: bool,
+}
+
+impl<'a> FilterRules<'a> {
+    pub fn new(records: &'a [FilterRecord], settings: &Settings, me: Option<&'a str>) -> Self {
+        Self {
+            records,
+            exclude_self: settings.get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER),
+            me,
+        }
+    }
+
+    /// Whether `m` passes a split's filters `filters` (filter record ids).
+    /// `live`: its channel is live (the `channel.live` filter variable).
+    pub fn passes(&self, filters: &[String], live: bool, m: &Message) -> bool {
+        if self.exclude_self
+            && self.me.is_some_and(|me| {
+                m.sender
+                    .login
+                    .as_deref()
+                    .is_some_and(|l| l.eq_ignore_ascii_case(me))
+            })
+        {
+            return true;
+        }
+        filter_set_passes(
+            self.records,
+            filters,
+            &MessageContext {
+                message: m,
+                channel_live: live,
+                watching: None,
+            },
+        )
+    }
+
+    /// A number that changes whenever other messages may pass `filters`
+    /// than before.
+    pub fn generation(&self, filters: &[String]) -> u64 {
+        let mut h = DefaultHasher::new();
+        for id in filters {
+            let mut records = self.records.iter();
+            let record = records.find(|r| r.id.eq_ignore_ascii_case(id));
+            record.map(|r| (&r.id, &r.filter_text)).hash(&mut h);
+        }
+        self.me.filter(|_| self.exclude_self).hash(&mut h);
+        h.finish()
+    }
+}
+
+/// What the settings hide in every split, borrowed for one sync.
+#[derive(Clone, Copy)]
+pub struct HiddenEverywhere {
     /// `hideSimilar`: skip messages marked similar.
-    pub hide_similar: bool,
-    /// Changes whenever the answers may: the settings generation.
-    pub settings_generation: u64,
+    pub similar: bool,
     /// "Hide connection messages".
     pub connection: ConnectionHiding,
 }
 
-impl SplitFilter<'_> {
-    /// Whether anything is filtered at all.
+impl HiddenEverywhere {
+    pub fn new(settings: &Settings, connection: ConnectionHiding) -> Self {
+        Self {
+            similar: settings.get(&keys::HIDE_SIMILAR),
+            connection,
+        }
+    }
+
+    /// Whether anything is hidden at all.
     pub fn active(&self) -> bool {
-        self.hide_similar || self.connection.active() || !self.filters.is_empty()
+        self.similar || self.connection.active()
     }
 
     pub fn includes(&self, m: &Message) -> bool {
-        !(self.hide_similar && m.similar)
-            && !self.connection.hides(m)
-            && passes(
-                self.records,
-                self.filters,
-                self.exclude_self,
-                self.me,
-                self.live,
-                m,
-            )
+        !(self.similar && m.similar) && !self.connection.hides(m)
     }
 
     /// A number that changes whenever [`Self::includes`] may answer
     /// differently, for `MessageIndex::sync`.
     pub fn generation(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.filters.hash(&mut h);
-        self.settings_generation.hash(&mut h);
-        self.me.hash(&mut h);
-        self.hide_similar.hash(&mut h);
+        let mut h = DefaultHasher::new();
+        self.similar.hash(&mut h);
         self.connection.generation_key().hash(&mut h);
         h.finish()
     }

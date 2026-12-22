@@ -69,6 +69,16 @@ pub(super) enum Moving {
     Divider(Resize),
 }
 
+impl Moving {
+    /// The split being dragged. It is in no tab until it is dropped.
+    pub(super) fn split(&self) -> Option<&Split> {
+        match self {
+            Moving::Split(drag) => Some(&drag.split),
+            _ => None,
+        }
+    }
+}
+
 impl ChatWindow {
     /// Whether a split is being dragged: the containers make room for
     /// drops along their edges (`addSpacing`).

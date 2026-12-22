@@ -175,7 +175,7 @@ pub enum ChatAction {
     JumpToChannel(String),
     /// "Go to message" (`WindowManager::scrollToMessage`, or the view's
     /// own split): scroll a split showing the message's channel to it.
-    GoToMessage { channel: String, message_id: String },
+    GoToMessage { message_id: String },
     /// A moderation button was clicked (`Link::UserAction`): run its
     /// command with the message's `{user.name}`, `{msg.id}` and
     /// `{msg.text}`.
@@ -837,9 +837,9 @@ pub struct ChatView {
     /// Set while drawing a multi-channel split: how its
     /// messages are marked (`ChannelView::getMultiChannelInfo`).
     pub multi: Option<Marks>,
-    /// Whether that split's context channel is live, which its merged
-    /// channel doesn't know.
-    pub multi_live: bool,
+    /// Set while drawing a split: whether its chat is live, which the
+    /// channel of a merged or filtered split doesn't know.
+    pub chat_live: bool,
     /// The message the input is replying to (`replyNavigationTarget_`);
     /// drawn with an outline. Set before each `show`.
     pub reply_target: Option<String>,
@@ -903,7 +903,7 @@ impl Default for ChatView {
             thread_view: false,
             card_view: false,
             multi: None,
-            multi_live: false,
+            chat_live: false,
             reply_target: None,
             moderation_mode: false,
             my_login: None,
@@ -1164,17 +1164,19 @@ impl ChatView {
 
     /// Hides the messages a split shows now; new ones still appear
     /// (`ChannelView::clearMessages`).
-    pub fn clear_messages(&mut self, split: u64, channel: &Channel) {
-        let next = channel
-            .messages
-            .iter()
-            .map(|m| m.seq + 1)
-            .max()
-            .unwrap_or(0);
-        self.views.entry(split).or_default().index.hide_before(next);
+    pub fn clear_messages(&mut self, split: u64) {
+        let index = &mut self.views.entry(split).or_default().index;
+        index.hide_before(chatterino_core::number_after_all());
         if let Some(cache) = self.splits.get_mut(&split) {
             cache.clear();
         }
+    }
+
+    /// Starts a split's view over: it shows another channel now.
+    pub fn forget(&mut self, split: u64) {
+        self.splits.remove(&split);
+        self.views.remove(&split);
+        self.selections.remove(&split);
     }
 
     /// `ChannelView::updateLastReadMessage`: the newest message the split
@@ -1325,7 +1327,7 @@ impl ChatView {
                 let moderation = self.moderation_mode && !self.moderation_actions.is_empty();
                 let show_timestamps = self
                     .timestamps
-                    .shown_in(channel.live.status.live || self.multi_live);
+                    .shown_in(channel.live.status.live || self.chat_live);
                 let key = (
                     (width * 4.0) as u32
                         ^ (((ppp * 100.0) as u32) << 20)
@@ -1900,12 +1902,7 @@ impl ChatView {
                         // `Link::JumpToMessage`: this view's split, or the
                         // split a search or popup belongs to.
                         Some(ElementLink::JumpToMessage(message_id)) => {
-                            actions.extend(source_channel().map(|channel| {
-                                ChatAction::GoToMessage {
-                                    channel,
-                                    message_id,
-                                }
-                            }));
+                            actions.push(ChatAction::GoToMessage { message_id });
                         }
                         // The chat may have moved since the button was
                         // pressed, and it is about whoever is under it.
@@ -2323,10 +2320,7 @@ fn context_menu(
         && let Some(id) = msg.id.as_ref().map(ToString::to_string)
         && ui.button("Go to message").clicked()
     {
-        actions.push(ChatAction::GoToMessage {
-            channel: place.channel.to_owned(),
-            message_id: id,
-        });
+        actions.push(ChatAction::GoToMessage { message_id: id });
         ui.close();
     }
     if !place.activity.is_empty() {
