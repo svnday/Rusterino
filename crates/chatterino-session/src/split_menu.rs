@@ -5,7 +5,7 @@
 
 use chatterino_core::layout::Split;
 use chatterino_core::multi_channel::MultiChannel;
-use chatterino_core::platform::Platform;
+use chatterino_core::platform::{Platform, split_key};
 use chatterino_core::split_menu::{self, MenuAction, MenuContext, MenuEntry, Toggle};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::hotkeys::{Category, Hotkeys};
@@ -78,6 +78,11 @@ fn twitch_name(split: &Split) -> Option<String> {
     }
 }
 
+/// The chat on another site a split's menu acts on, likewise.
+fn other_site_chat(split: &Split) -> Option<String> {
+    split_channel_name(split).filter(|c| Platform::of(c) != Platform::Twitch)
+}
+
 /// The shortcut text of a menu action (`getDisplaySequence`).
 pub fn shortcut(hotkeys: &Hotkeys, action: MenuAction) -> String {
     let Some(hotkey) = split_menu::hotkey_for(action) else {
@@ -130,6 +135,15 @@ pub fn change_multichannel_context(split: &mut Split, arg: Option<&str>) -> bool
 }
 
 impl Session {
+    /// The page of a chat on another site.
+    fn other_site_url(&self, key: &str) -> Option<String> {
+        match split_key(key) {
+            (Platform::YouTube, _) => self.youtube.url(key),
+            (Platform::Kick, slug) => Some(format!("https://kick.com/{slug}")),
+            (Platform::Twitch, _) => None,
+        }
+    }
+
     /// The `reloadEmotes` split action (`Split::actions`) for `channel`:
     /// its third-party emotes unless the argument is `subscriber`, and the
     /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
@@ -167,6 +181,7 @@ impl Session {
         let ctx = MenuContext {
             kind: &split.kind,
             is_twitch: twitch_name.is_some(),
+            other_site: other_site_chat(split).is_some(),
             has_mod_rights: channel.is_some_and(|c| self.has_mod_rights(c)),
             live: channel.is_some_and(|c| c.live.status.live),
             has_custom_player: !self.settings.get(&keys::CUSTOM_URI_SCHEME).is_empty(),
@@ -217,7 +232,11 @@ impl Session {
                 line: "/clip".to_owned(),
             },
             MenuAction::OpenInBrowser => {
-                crate::incognito::open_stream(&split_menu::channel_url(&twitch_name?));
+                let url = match other_site_chat(split) {
+                    Some(key) => self.other_site_url(&key)?,
+                    None => split_menu::channel_url(&twitch_name?),
+                };
+                crate::incognito::open_stream(&url);
                 return None;
             }
             MenuAction::OpenPlayerInBrowser => {
@@ -249,7 +268,10 @@ impl Session {
             // `TwitchChannel::reconnect` → `TwitchIrcServer::connect`: a
             // fresh connection that joins every channel again.
             MenuAction::Reconnect => {
-                self.reconnect();
+                match other_site_chat(split) {
+                    Some(key) => self.youtube.reconnect(&key, &mut self.state),
+                    None => self.reconnect(),
+                }
                 return None;
             }
             // SplitHeader::reloadChannelEmotes

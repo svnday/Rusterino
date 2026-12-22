@@ -7,6 +7,7 @@
 pub mod account_check;
 pub mod accounts;
 pub mod activity;
+pub mod add_chat;
 pub mod autorun;
 pub mod browser;
 pub mod card_extras;
@@ -40,6 +41,8 @@ pub mod twitch_services;
 pub mod updates;
 pub mod uploads;
 pub mod user_card;
+pub mod youtube;
+mod youtube_message;
 
 pub use chat_options::{
     BadgeOptions, automod_error_message, badge_tooltip, completion_settings, disk_cache,

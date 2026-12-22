@@ -13,6 +13,7 @@ pub mod ivr;
 pub mod paints;
 pub mod pronouns;
 pub mod seventv;
+pub mod site_badges;
 pub mod twitch;
 mod twitch_outliers;
 pub mod zonian;

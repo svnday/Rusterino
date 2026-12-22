@@ -1242,6 +1242,7 @@ dependencies = [
  "chatterino-providers",
  "chatterino-settings",
  "chatterino-twitch",
+ "chatterino-youtube",
  "chrono",
  "cpu-time",
  "image",

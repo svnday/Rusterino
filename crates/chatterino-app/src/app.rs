@@ -44,7 +44,8 @@ use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
-use chatterino_session::{Legacy, Session, TokenNotice};
+use chatterino_session::youtube::Tone;
+use chatterino_session::{Legacy, Session, TokenNotice, add_chat};
 use commands::Commands;
 
 const TABS_KEY: &str = "tabs";
@@ -1151,14 +1152,12 @@ impl ChatterinoApp {
                 self.select_tab_uid(tab, split);
             }
             Some(quick_switcher::Choice::NewTab(name)) => {
-                let name = Channel::normalize_name(&name);
-                if !name.is_empty() && !name.contains(char::is_whitespace) {
+                if let Some(name) = chatterino_session::add_chat::typed_chat(&name) {
                     self.new_tab_with_channel(&name);
                 }
             }
             Some(quick_switcher::Choice::NewPopup(name)) => {
-                let name = Channel::normalize_name(&name);
-                if !name.is_empty() && !name.contains(char::is_whitespace) {
+                if let Some(name) = chatterino_session::add_chat::typed_chat(&name) {
                     self.open_in_popup(&name);
                 }
             }
@@ -1428,36 +1427,68 @@ impl ChatterinoApp {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(&self.ctx, |ui| {
-                // SelectChannelDialog's Twitch page: a channel, or one of
-                // the special channels, then chatterino7's "Multi" page.
+                // SelectChannelDialog: a site's chat, or one of the special
+                // channels, then chatterino7's "Multi" page.
                 let pick = &mut dialog.pick;
+                let before = pick.kind;
                 let mut field = None;
                 for (kind, label, tip) in channel_pick::KINDS {
                     let radio = ui.radio_value(&mut pick.kind, kind, label);
                     if !tip.is_empty() {
                         radio.on_hover_text(tip);
                     }
-                    if kind == "twitch" {
-                        field = Some(
-                            ui.add_enabled(
-                                pick.kind == "twitch",
-                                egui::TextEdit::singleline(&mut pick.text)
-                                    .hint_text("channel name")
-                                    .desired_width(220.0),
-                            ),
-                        );
+                    // The picked site's page is a field, with what the
+                    // typed name turns out to be under it.
+                    let Some(site) = pick.site().filter(|site| kind == site.id()) else {
+                        continue;
+                    };
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut pick.text)
+                            .id_salt("select-channel-name")
+                            .hint_text(add_chat::placeholder(site))
+                            .desired_width(240.0),
+                    );
+                    if edit.changed()
+                        && let Some(site) = add_chat::linked_site(&pick.text)
+                    {
+                        pick.set_site(site);
                     }
+                    if let Some((line, tone)) = self.session.add_chat_line(site, &pick.text) {
+                        let color = tone
+                            .color()
+                            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
+                        ui.horizontal(|ui| {
+                            ui.set_max_width(240.0);
+                            let weak = ui.visuals().weak_text_color();
+                            let (dot, _) =
+                                ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                            ui.painter()
+                                .circle_filled(dot.center(), 4.0, color.unwrap_or(weak));
+                            let line = match (tone, color) {
+                                (Tone::Error, Some(color)) => {
+                                    egui::RichText::new(line).color(color)
+                                }
+                                (Tone::Quiet, _) => egui::RichText::new(line).weak(),
+                                _ => egui::RichText::new(line),
+                            };
+                            ui.add(egui::Label::new(line).truncate());
+                        });
+                    }
+                    field = Some(edit);
                 }
-                let field = field.expect("the Twitch page has a field");
                 if pick.kind == "multi" {
                     multi_channel_page(ui, pick);
                 }
-                if dialog.frames < 3 && dialog.pick.kind == "twitch" {
-                    field.request_focus();
-                    dialog.frames += 1;
+                if pick.kind != before {
+                    dialog.frames = 0;
                 }
-                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    done = Some(true);
+                if let Some(field) = field {
+                    if dialog.frames < 3 {
+                        field.request_focus();
+                        dialog.frames += 1;
+                    } else if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        done = Some(true);
+                    }
                 }
                 ui.horizontal(|ui| {
                     if ui.button("OK").clicked() {
@@ -1474,15 +1505,48 @@ impl ChatterinoApp {
         let Some(ok) = done else {
             return;
         };
-        let dialog = self.channel_dialog.take().expect("open");
+        let mut dialog = self.channel_dialog.take().expect("open");
+        let target = match dialog.pick.site() {
+            Some(site) if ok => {
+                let target = self.session.add_chat_target(site, &dialog.pick.text);
+                if target.is_none() && !dialog.pick.text.trim().is_empty() {
+                    // The line under the field says what is wrong.
+                    dialog.frames = 0;
+                    self.channel_dialog = Some(dialog);
+                    return;
+                }
+                target
+            }
+            _ => None,
+        };
+        let chat = target.as_ref().map(|t| t.key.as_str());
         let applied = ok
             && self
                 .split_mut(dialog.split)
-                .is_some_and(|split| dialog.pick.apply(split));
+                .is_some_and(|split| dialog.pick.apply(split, chat));
+        if applied && dialog.new_split {
+            self.title_new_tab(dialog.split, target.and_then(|t| t.title));
+        }
         if applied {
             self.sync_channels();
         } else if dialog.new_split {
             self.close_split(dialog.split);
+        }
+    }
+
+    /// Names the tab that `split` is alone in, unless it has a name.
+    fn title_new_tab(&mut self, split: SplitId, title: Option<String>) {
+        let tabs = self
+            .session
+            .layout
+            .windows
+            .iter_mut()
+            .flat_map(|w| &mut w.tabs);
+        for tab in tabs {
+            let splits = tab.splits.splits();
+            if splits.len() == 1 && splits[0].id == split && tab.custom_title.is_none() {
+                tab.custom_title.clone_from(&title);
+            }
         }
     }
 

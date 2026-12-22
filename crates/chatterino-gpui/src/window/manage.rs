@@ -5,18 +5,20 @@
 
 use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
 use chatterino_core::platform::{Platform, split_key};
+use chatterino_session::add_chat;
 use chatterino_session::room_modes::RoomMode;
+use chatterino_session::youtube::Tone;
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
 use super::ChatWindow;
 use super::channel_picker::Target;
-use crate::input::{Cancelled, ChatInput, Submit};
+use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::theme_color;
 
 /// What the open prompt's text is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PromptKind {
-    /// A new tab showing the channel.
+    /// A new tab showing a chat on [`Prompt::site`].
     NewTab,
     /// A new split, to the right of this one.
     AddSplit(Option<SplitId>),
@@ -36,7 +38,7 @@ pub(super) enum PromptKind {
 impl PromptKind {
     fn title(self) -> &'static str {
         match self {
-            Self::NewTab => "New tab: channel name",
+            Self::NewTab => "New tab",
             Self::AddSplit(_) => "Add split: channel name",
             Self::ChangeChannel(_) => "Change channel: channel name",
             Self::RenameTab(_) => "Tab title (empty for the default)",
@@ -50,8 +52,10 @@ impl PromptKind {
 
 pub(super) struct Prompt {
     kind: PromptKind,
+    /// The site a new tab's chat is on.
+    site: Platform,
     input: gpui::Entity<ChatInput>,
-    _events: [gpui::Subscription; 2],
+    _events: [gpui::Subscription; 3],
 }
 
 /// `channel` as Twitch names it: no `#`, lowercase. A pasted channel
@@ -163,10 +167,23 @@ impl ChatWindow {
         let cancelled = cx.subscribe(&input, |this, _, _: &Cancelled, cx| {
             this.finish_prompt(None, cx);
         });
+        let edited = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if *event == InputEvent::Edited
+                && let Some(prompt) = &mut this.prompt
+                && prompt.kind == PromptKind::NewTab
+            {
+                // A pasted link says which site it is for.
+                if let Some(site) = add_chat::linked_site(input.read(cx).text()) {
+                    prompt.site = site;
+                }
+                cx.notify();
+            }
+        });
         self.prompt = Some(Prompt {
             kind,
+            site: Platform::Twitch,
             input,
-            _events: [submitted, cancelled],
+            _events: [submitted, cancelled, edited],
         });
         self.focus_prompt = true;
         self.prompt_opened();
@@ -195,6 +212,26 @@ impl ChatWindow {
         let Some(prompt) = self.prompt.take() else {
             return;
         };
+        if prompt.kind == PromptKind::NewTab
+            && let Some(text) = text.filter(|text| !text.trim().is_empty())
+        {
+            let Some(target) = self.session.add_chat_target(prompt.site, text) else {
+                // The line under the field says what is wrong. Enter
+                // emptied the field.
+                prompt.input.update(cx, |input, cx| {
+                    input.set_text_and_cursor(text, usize::MAX, cx);
+                });
+                self.prompt = Some(prompt);
+                cx.notify();
+                return;
+            };
+            self.apply_channel(PromptKind::NewTab, &target.key);
+            if let Some(tab) = self.window_mut().tabs.last_mut() {
+                tab.custom_title = target.title;
+            }
+            self.layout_changed(cx);
+            return;
+        }
         // Afterwards typing goes to the split the prompt was about.
         if let PromptKind::AddSplit(Some(id))
         | PromptKind::ChangeChannel(id)
@@ -331,8 +368,75 @@ impl ChatWindow {
         cx.notify();
     }
 
+    /// The switch between the sites a chat can be on.
+    fn site_switch(&self, picked: Platform, cx: &mut Context<Self>) -> Div {
+        let splits = &self.theme.splits;
+        let on = theme_color(self.theme.tabs.selected.backgrounds.regular);
+        let choices = add_chat::SITES.map(|site| {
+            div()
+                .id(site.id())
+                .flex_1()
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(7.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .when(site == picked, |choice| choice.bg(on))
+                .child(
+                    gpui::img(super::header::platform_logo(site))
+                        .flex_none()
+                        .size(px(14.0)),
+                )
+                .child(site.name())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(prompt) = &mut this.prompt {
+                        prompt.site = site;
+                    }
+                    // The keys stay with the field.
+                    this.focus_prompt = true;
+                    cx.notify();
+                }))
+        });
+        div()
+            .flex()
+            .gap(px(3.0))
+            .p(px(3.0))
+            .rounded(px(4.0))
+            .bg(theme_color(splits.input.background))
+            .children(choices)
+    }
+
+    /// The line under an add-chat field: what the typed name is. Always
+    /// one line high, so the dialog doesn't jump.
+    pub(super) fn add_chat_line(&self, line: Option<(String, Tone)>) -> Div {
+        let quiet = theme_color(self.theme.messages.text_colors.system);
+        let row = div().h(px(18.0)).flex().items_center().gap(px(7.0));
+        let Some((text, tone)) = line else {
+            return row;
+        };
+        let dot = tone
+            .color()
+            .map_or(quiet, |[r, g, b]| rgba(u32::from_be_bytes([r, g, b, 0xff])));
+        row.child(div().flex_none().size(px(8.0)).rounded_full().bg(dot))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(tone != Tone::Live, |text| text.text_color(dot))
+                    .child(SharedString::from(text)),
+            )
+    }
+
     /// The open prompt, over everything else.
-    pub(super) fn prompt_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn prompt_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let prompt = self.prompt.as_ref()?;
+        let new_tab = (prompt.kind == PromptKind::NewTab).then_some(prompt.site);
+        let text = prompt.input.read(cx).text().to_owned();
+        let line = new_tab.and_then(|site| self.session.add_chat_line(site, &text));
+        let switch = new_tab.map(|site| self.site_switch(site, cx));
+        let line = new_tab.map(|_| self.add_chat_line(line));
         let prompt = self.prompt.as_ref()?;
         let splits = &self.theme.splits;
         let button = |id: &'static str, label: &'static str| {
@@ -361,8 +465,10 @@ impl ChatWindow {
             .text_size(px(12.0))
             .text_color(theme_color(splits.header.text))
             .child(SharedString::from(prompt.kind.title()))
+            .children(switch)
             .child(
                 div()
+                    .relative()
                     .w_full()
                     .px(px(6.0))
                     .py(px(5.0))
@@ -371,8 +477,19 @@ impl ChatWindow {
                     .font_family(self.style.font.clone())
                     .text_size(self.style.font_size)
                     .line_height(self.style.font_size * 1.3)
-                    .child(prompt.input.clone()),
+                    .child(prompt.input.clone())
+                    .when_some(new_tab.filter(|_| text.is_empty()), |field, site| {
+                        field.child(
+                            div()
+                                .absolute()
+                                .left(px(6.0))
+                                .top(px(5.0))
+                                .text_color(theme_color(self.theme.messages.text_colors.system))
+                                .child(add_chat::placeholder(site)),
+                        )
+                    }),
             )
+            .children(line)
             .child(
                 div()
                     .flex()

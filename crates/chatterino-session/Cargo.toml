@@ -18,6 +18,7 @@ chatterino-liveupdates.workspace = true
 chatterino-providers.workspace = true
 chatterino-settings.workspace = true
 chatterino-twitch.workspace = true
+chatterino-youtube.workspace = true
 chrono.workspace = true
 cpu-time = "1"
 image.workspace = true

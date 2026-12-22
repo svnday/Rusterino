@@ -100,7 +100,12 @@ impl Channel {
                 // QDateTime::secsTo; an unparsable time counts as 0.
                 let diff = DateTime::parse_from_rfc3339(&stream.started_at)
                     .map_or(0, |since| (now - since.with_timezone(&Utc)).num_seconds());
-                status.uptime = format!("{}h {}m", diff / 3600, diff % 3600 / 60);
+                status.uptime = if stream.started_at.is_empty() {
+                    // Another site that doesn't say.
+                    String::new()
+                } else {
+                    format!("{}h {}m", diff / 3600, diff % 3600 / 60)
+                };
                 status.uptime_seconds = diff;
                 status.rerun = false;
                 status.stream_type.clone_from(&stream.kind);
@@ -143,7 +148,12 @@ impl Channel {
 
     /// `TwitchChannel::onLiveStatusChanged`: the channel's live/offline line.
     fn on_live_status_changed(&mut self, live: bool) {
-        let name = formatted_name(&self.name, &self.live.display_name);
+        let name = match self.platform() {
+            crate::platform::Platform::Twitch => {
+                formatted_name(&self.name, &self.live.display_name)
+            }
+            _ => self.localized_name(),
+        };
         let text = if !live {
             format!("{name} is now offline.")
         } else {
