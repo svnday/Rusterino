@@ -59,6 +59,7 @@ pub mod search;
 pub mod send;
 pub mod shared_chat;
 pub mod similarity;
+pub mod site_chat;
 pub mod split_header;
 pub mod split_menu;
 pub mod streamer_mode;
@@ -1495,6 +1496,8 @@ pub struct ChatState {
     logger: Option<logging::SharedLogger>,
     /// The logged-in login, `None` when anonymous.
     login: Option<String>,
+    /// Who is signed in on other sites, in lower case ([`site_chat`]).
+    site_logins: Vec<(Platform, String)>,
     highlight_settings: HighlightSettings,
     highlights: HighlightController,
     ignores: IgnoreSettings,
@@ -1537,6 +1540,7 @@ impl Default for ChatState {
             scrollback_limit: DEFAULT_MESSAGE_LIMIT,
             logger: None,
             login: None,
+            site_logins: Vec::new(),
             highlight_settings: HighlightSettings::default(),
             highlights: HighlightController::new(&HighlightSettings::default(), None),
             ignores: IgnoreSettings::default(),

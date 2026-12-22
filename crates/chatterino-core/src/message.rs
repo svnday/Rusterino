@@ -208,6 +208,16 @@ impl Message {
         Platform::of(&self.channel)
     }
 
+    /// The badges drawn with Twitch's images. On another site `badges`
+    /// only says who someone is there (`moderator`), for highlights and
+    /// filters; the images are in [`Rare::external_badges`].
+    pub fn twitch_badges(&self) -> &[Badge] {
+        match self.platform() {
+            Platform::Twitch => &self.badges,
+            _ => &[],
+        }
+    }
+
     /// A channel point redemption without user input
     /// (`makeChannelPointRewardMessage`): only its reward header. Stored
     /// as a system line, but Qt Chatterino doesn't flag it `System`.

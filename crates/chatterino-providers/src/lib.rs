@@ -37,6 +37,10 @@ pub struct ImageSet {
     /// Width and height at 1x, before the image has loaded. Once it loads,
     /// its real size times its scale is used instead.
     pub size: [f32; 2],
+    /// The images come in no known size, so their scales mean nothing:
+    /// their shorter side is drawn as long as `size`'s
+    /// (`Image::fromAutoscaledUrl`).
+    pub fit: bool,
 }
 
 impl ImageSet {
@@ -50,7 +54,28 @@ impl ImageSet {
                 c.map(|url| Image { url, scale: 0.25 }),
             ],
             size,
+            fit: false,
         }
+    }
+
+    /// One image of unknown size, its shorter side drawn `side` long at 1x.
+    pub fn fitted(url: String, side: f32) -> Self {
+        Self {
+            images: [Some(Image { url, scale: 1.0 }), None, None],
+            size: [side, side],
+            fit: true,
+        }
+    }
+
+    /// The width and height at 1x of `image`, one of this set's, once it
+    /// has loaded and turned out to be `loaded` pixels.
+    pub fn drawn_size(&self, image: &Image, loaded: [f32; 2]) -> [f32; 2] {
+        let scale = if self.fit {
+            self.size[0].min(self.size[1]) / loaded[0].min(loaded[1]).max(1.0)
+        } else {
+            image.scale
+        };
+        [loaded[0] * scale, loaded[1] * scale]
     }
 
     /// The image to draw at `pixels_per_point`: the smallest one that is at
@@ -92,6 +117,9 @@ pub enum Provider {
     SevenTv,
     /// Emojis (`providers/emoji`).
     Emoji,
+    /// Kick's and YouTube's own emotes, in their chats.
+    Kick,
+    YouTube,
 }
 
 impl Provider {
@@ -102,6 +130,8 @@ impl Provider {
             Self::Ffz => "FrankerFaceZ",
             Self::SevenTv => "7TV",
             Self::Emoji => "Emoji",
+            Self::Kick => "Kick",
+            Self::YouTube => "YouTube",
         }
     }
 }
@@ -194,6 +224,20 @@ mod tests {
 
         let only_1x = ImageSet::from_urls([Some("1".into()), None, None], [28.0, 28.0]);
         assert_eq!(only_1x.best_for(2.0).unwrap().url, "1");
+    }
+
+    #[test]
+    fn images_of_unknown_size_are_drawn_to_fit() {
+        let known = ImageSet::from_urls([None, Some("2".into()), None], [28.0, 28.0]);
+        let image = known.images[1].as_ref().unwrap();
+        assert_eq!(known.drawn_size(image, [64.0, 56.0]), [32.0, 28.0]);
+
+        let fitted = ImageSet::fitted("x".into(), 28.0);
+        let image = fitted.images[0].as_ref().unwrap();
+        assert_eq!(fitted.drawn_size(image, [112.0, 112.0]), [28.0, 28.0]);
+        assert_eq!(fitted.drawn_size(image, [200.0, 100.0]), [56.0, 28.0]);
+        assert_eq!(fitted.drawn_size(image, [14.0, 14.0]), [28.0, 28.0]);
+        assert_eq!(fitted.drawn_size(image, [0.0, 0.0]), [0.0, 0.0]);
     }
 
     #[test]

@@ -50,6 +50,7 @@ pub fn emote(id: &str, name: &str) -> Emote {
                 }),
             ],
             size: [w, h],
+            fit: false,
         },
         zero_width: false,
         tooltip: format!("{name}\nTwitch Emote"),

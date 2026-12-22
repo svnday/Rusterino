@@ -430,7 +430,7 @@ pub fn split_with(
                 || chars[current].1 == ' '
                 || md_links.peek().is_some_and(|l| l.start == current);
             words.push(Word::Emote {
-                emote: crate::intern::twitch_emote(&range.id, name),
+                emote: crate::intern::own_emote(&range.id, name),
                 layers: Layers::default(),
                 trailing_space,
             });

@@ -132,7 +132,7 @@ impl EmoteProviders {
             Provider::Bttv => self.bttv_global,
             Provider::Ffz => self.ffz_global,
             Provider::SevenTv => self.seventv_global,
-            Provider::Twitch | Provider::Emoji => true,
+            Provider::Twitch | Provider::Emoji | Provider::Kick | Provider::YouTube => true,
         }
     }
 
@@ -141,7 +141,7 @@ impl EmoteProviders {
             Provider::Bttv => self.bttv_channel,
             Provider::Ffz => self.ffz_channel,
             Provider::SevenTv => self.seventv_channel,
-            Provider::Twitch | Provider::Emoji => true,
+            Provider::Twitch | Provider::Emoji | Provider::Kick | Provider::YouTube => true,
         }
     }
 }
@@ -411,7 +411,9 @@ impl EmoteLoader {
                 Provider::Bttv => bttv::fetch_global(&client).await,
                 Provider::Ffz => ffz::fetch_global(&client).await,
                 Provider::SevenTv => seventv::fetch_global(&client).await,
-                Provider::Twitch | Provider::Emoji => return Err(FetchError::NotFound),
+                Provider::Twitch | Provider::Emoji | Provider::Kick | Provider::YouTube => {
+                    return Err(FetchError::NotFound);
+                }
             };
             emotes.map(|e| Loaded::GlobalEmotes(provider, e))
         });
@@ -435,7 +437,7 @@ impl EmoteLoader {
                 let emotes = seventv::fetch_channel(&client, &id).await;
                 channel_emotes(c, Provider::SevenTv, emotes)
             }),
-            Provider::Twitch | Provider::Emoji => {}
+            Provider::Twitch | Provider::Emoji | Provider::Kick | Provider::YouTube => {}
         }
     }
 
@@ -727,7 +729,7 @@ fn set(sets: &mut EmoteSets, provider: Provider, emotes: EmoteMap) {
         Provider::Bttv => sets.bttv = emotes,
         Provider::Ffz => sets.ffz = emotes,
         Provider::SevenTv => sets.seventv = emotes,
-        Provider::Twitch | Provider::Emoji => {}
+        Provider::Twitch | Provider::Emoji | Provider::Kick | Provider::YouTube => {}
     }
 }
 

@@ -104,16 +104,22 @@ pub fn badges(badges: &[Badge]) -> Arc<[Badge]> {
     set.get(badges, || Arc::from(badges))
 }
 
-/// The Twitch emote with this ID and code, shared
-/// (`TwitchEmotes::getOrCreateEmote`).
-pub fn twitch_emote(id: &str, name: &str) -> Arc<Emote> {
+/// The emote a message has at a [`chatterino_twitch::EmoteRange`], shared:
+/// the Twitch emote with this ID and code
+/// (`TwitchEmotes::getOrCreateEmote`), or in another site's chat the one
+/// with this image ([`crate::site_chat`]).
+pub fn own_emote(id: &str, name: &str) -> Arc<Emote> {
     let mut table = TWITCH_EMOTES.lock().unwrap_or_else(|e| e.into_inner());
     let key = (id.to_owned(), name.to_owned());
     if let Some(emote) = table.map.get(&key) {
         return emote.clone();
     }
     table.sweep(|e| Arc::strong_count(e) > 1);
-    let emote = Arc::new(chatterino_providers::twitch::emote(id, name));
+    let emote = Arc::new(if id.starts_with("https://") {
+        crate::site_chat::emote(id, name)
+    } else {
+        chatterino_providers::twitch::emote(id, name)
+    });
     table.map.insert(key, emote.clone());
     emote
 }
@@ -138,8 +144,8 @@ mod tests {
         }];
         assert!(Arc::ptr_eq(&badges(&b), &badges(&b.clone())));
         assert!(Arc::ptr_eq(
-            &twitch_emote("25", "Kappa"),
-            &twitch_emote("25", "Kappa")
+            &own_emote("25", "Kappa"),
+            &own_emote("25", "Kappa")
         ));
     }
 }

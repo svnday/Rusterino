@@ -911,7 +911,7 @@ impl Row<'_, '_> {
             Lookup::Failed => return None,
         };
         let size = match &loaded {
-            Some(loaded) => [loaded.size[0] * image.scale, loaded.size[1] * image.scale],
+            Some(loaded) => set.drawn_size(image, loaded.size),
             None => set.size,
         };
         Some((loaded, [size[0] * zoom, size[1] * zoom]))
@@ -944,7 +944,7 @@ impl Row<'_, '_> {
             Lookup::Failed => return None,
         };
         let size = match &loaded {
-            Some(loaded) => [loaded.size[0] * image.scale, loaded.size[1] * image.scale],
+            Some(loaded) => set.drawn_size(image, loaded.size),
             None => set.size,
         };
         Some((loaded, [size[0] * scale, size[1] * scale]))
@@ -987,7 +987,7 @@ impl Row<'_, '_> {
                 self.external_badge(b);
             }
         }
-        for badge in msg.badges.iter() {
+        for badge in msg.twitch_badges() {
             if !opts.shows_twitch(&badge.name) {
                 continue;
             }

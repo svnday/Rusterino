@@ -62,7 +62,7 @@ pub const DELETED_MESSAGE_LENGTH_LIMIT: usize = 50;
 const STACK_LOOKBACK: usize = 20;
 const STACK_SECONDS: i64 = 5;
 
-fn moderation_message(text: &str, time: DateTime<Local>) -> Message {
+pub(crate) fn moderation_message(text: &str, time: DateTime<Local>) -> Message {
     let mut msg = Message::system(text);
     msg.time = time;
     msg.moderation_action = true;

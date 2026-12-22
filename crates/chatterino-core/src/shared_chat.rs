@@ -108,6 +108,7 @@ pub fn make_badge(source_id: &str, source_name: &str, avatar: Option<&str>) -> E
                 }),
             ],
             size: [18.0, 18.0],
+            fit: false,
         },
         None => ImageSet {
             images: [
@@ -119,6 +120,7 @@ pub fn make_badge(source_id: &str, source_name: &str, avatar: Option<&str>) -> E
                 None,
             ],
             size: [18.0, 18.0],
+            fit: false,
         },
     };
     let tooltip = if source_name.is_empty() {

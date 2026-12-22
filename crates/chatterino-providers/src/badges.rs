@@ -44,6 +44,21 @@ pub enum BadgeSource {
     /// The source channel of a shared chat message
     /// (`makeSharedChatBadge`), drawn before the Twitch badges.
     SharedChat,
+    /// Another site's own badge, in that site's chat.
+    Site(SiteBadge),
+}
+
+/// What another site's badge stands for, as Twitch's badges are grouped
+/// for the "Visible badges" settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SiteBadge {
+    /// The site's staff.
+    GlobalAuthority,
+    /// The streamer, moderators and VIPs.
+    ChannelAuthority,
+    /// Subscribers and members.
+    Subscription,
+    Vanity,
 }
 
 /// One badge (the `Emote` Chatterino keeps for it).
@@ -128,6 +143,7 @@ pub fn bttv_badge(badge: &Value) -> Option<(String, ExternalBadge)> {
             None,
         ],
         size: [18.0, 18.0],
+        fit: false,
     };
     Some((
         url.to_owned(),
