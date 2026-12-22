@@ -58,7 +58,8 @@ jobs:
 
   # Clicks through the real GPUI app (Xvfb + xdotool, against the fake Twitch
   # server) and checks what select, copy, double / triple click and the
-  # right-click menu did in the chat, the search popup and the user card.
+  # right-click menu did in the chat, the search popup and the user card, and
+  # where a dragged split ends up.
   gpui-e2e:
     name: GPUI interactions
     runs-on: ubuntu-latest

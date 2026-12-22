@@ -150,6 +150,10 @@ impl ChatWindow {
             .size_full()
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
             .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                // The first listener hears keys the drag took for itself.
+                if this.dragged_split().is_some() {
+                    return;
+                }
                 this.select_window(id);
                 if this.zoom_keys(event, cx) {
                     cx.stop_propagation();
@@ -241,7 +245,7 @@ impl ChatWindow {
         self.session.layout.windows.push(window);
         self.select_window(uid);
         self.focus_input = true;
-        self.session.sync_channels(self.moving.split().into_iter());
+        self.session.sync_channels(std::iter::empty());
         self.session.save_layout();
     }
 

@@ -12,7 +12,9 @@
 
 use std::collections::HashSet;
 
-use chatterino_core::layout::{Docked, ResizeHandle, SplitId, Window, WindowUid};
+use chatterino_core::layout::{
+    Direction, Docked, Landing, ResizeHandle, SplitId, Window, WindowUid,
+};
 use chatterino_core::popup_window;
 use chatterino_core::tab_history::TabHistory;
 use chatterino_session::browser::BrowserEvent;
@@ -20,8 +22,8 @@ use chatterino_settings::Size;
 use chatterino_settings::keys;
 use eframe::egui;
 
-use super::ChatterinoApp;
 use super::notebook::NotebookUi;
+use super::{ChatterinoApp, SplitDrag};
 
 /// What a window keeps while the app runs. The window being drawn has its
 /// values in the app's own fields; the others wait here.
@@ -243,12 +245,15 @@ impl ChatterinoApp {
         if !self.window_dialog_open() || !dialogs_alive {
             self.dialogs_window = selected;
         }
+        // First: a drop or a new popup selects a window directly.
+        if self.window_order.first() != Some(&selected) {
+            self.window_order.retain(|u| *u != selected);
+            self.window_order.insert(0, selected);
+        }
         if selected == self.selected_window {
             return;
         }
         self.selected_window = selected;
-        self.window_order.retain(|u| *u != selected);
-        self.window_order.insert(0, selected);
         let Some(index) = self
             .session
             .layout
@@ -397,6 +402,7 @@ impl ChatterinoApp {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
+                self.drag_takes_keys(ui.ctx());
                 if docked.is_none() {
                     self.title_bar_panel(ui, false);
                 }
@@ -456,10 +462,6 @@ impl ChatterinoApp {
         let window = self.session.layout.windows.remove(index);
         if let Some(docked) = &window.docked {
             self.session.browser.closed(docked.key);
-        }
-        // A split dragged out of it closes with it.
-        if self.split_drag.as_ref().is_some_and(|d| d.window == uid.0) {
-            self.split_drag = None;
         }
         self.window_order.retain(|u| *u != uid.0);
         if window.docked.is_none()
@@ -568,23 +570,52 @@ impl ChatterinoApp {
         })
     }
 
+    /// A dragged split has the keyboard, as in Qt (`DoDragDrop` on Windows,
+    /// `QBasicDrag::eventFilter` on Linux): Escape ends the drag and the
+    /// other keys do nothing, so no hotkey closes or moves what is dragged
+    /// or dropped on. For a window's pass, before anything in it reads the
+    /// keys.
+    pub(super) fn drag_takes_keys(&mut self, ctx: &egui::Context) {
+        let Some(drag) = &mut self.split_drag else {
+            return;
+        };
+        ctx.input_mut(|i| {
+            if i.key_pressed(egui::Key::Escape) {
+                drag.ended = Some(true);
+            }
+            i.events.retain(|event| {
+                use egui::Event::{Copy, Cut, Ime, Key, Paste, PasteImage, Text};
+                let typed = matches!(event, Copy | Cut | Ime(_) | Text(_));
+                let pasted = matches!(event, Paste(_) | PasteImage(_));
+                !typed && !pasted && !matches!(event, Key { pressed: true, .. })
+            });
+        });
+        // egui has read Tab and the arrows already.
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+
     /// Ends a drag the origin window saw end this frame, once every window
     /// has said where the split would land (`ui` calls it last).
     pub(super) fn end_split_drag(&mut self) {
-        match self.split_drag.as_ref().and_then(|d| d.ended) {
-            Some(true) => self.cancel_split_drag(),
-            Some(false) => self.finish_split_drag(),
-            None => {}
+        let Some(drag) = self.split_drag.take_if(|d| d.ended.is_some()) else {
+            return;
+        };
+        // Wherever it ends up, it wasn't drawn meanwhile, so egui took the
+        // keys from it (`SplitContainer::addSplit` gives them back).
+        self.focus_input = HashSet::from([drag.split]);
+        if drag.ended == Some(false) {
+            self.finish_split_drag(drag);
         }
     }
 
     /// Where the dragged split would land in the window being drawn, or
     /// `None` when the mouse isn't over a place in it.
-    pub(super) fn set_drop_hover(
-        &mut self,
-        target: Option<(Option<Vec<usize>>, chatterino_core::layout::Direction)>,
-    ) {
-        let here = self.window().uid.0;
+    pub(super) fn set_drop_hover(&mut self, target: Option<(Option<Vec<usize>>, Direction)>) {
+        let window = self.window();
+        let (here, tab) = (window.uid, self.selected_tab_index());
+        let Some(tab) = window.tabs.get(tab).map(|t| t.uid) else {
+            return;
+        };
         let Some(drag) = &mut self.split_drag else {
             return;
         };
@@ -593,45 +624,47 @@ impl ChatterinoApp {
         if drag.ended.is_some() {
             return;
         }
-        let placed = drag.pointer.is_some() || drag.window == here;
+        let placed = drag.pointer.is_some() || drag.window == here.0;
         match target {
-            Some((node, direction)) => drag.hover = Some((here, node, direction)),
-            None if placed && drag.hover.as_ref().is_some_and(|h| h.0 == here) => {
-                drag.hover = None;
+            Some((node, direction)) => {
+                drag.hover = Some(Landing {
+                    window: here,
+                    tab,
+                    node,
+                    direction,
+                });
             }
-            None => {}
+            None => {
+                drag.hover.take_if(|h| placed && h.window.0 == here.0);
+            }
         }
     }
 
     /// The mouse button was let go: the split lands where the drop
-    /// preview was, in whichever window (`DropOverlay::dropEvent`), or goes
-    /// back where it was.
-    pub(super) fn finish_split_drag(&mut self) {
-        let hover = self.split_drag.as_mut().and_then(|d| d.hover.take());
-        let Some((uid, node, direction)) = hover else {
-            self.cancel_split_drag();
+    /// preview was, in whichever window (`DropOverlay::dropEvent`), or
+    /// stays where it was.
+    fn finish_split_drag(&mut self, drag: SplitDrag) {
+        let Some(landing) = drag.hover else {
             return;
         };
-        let Some(index) = self
-            .session
-            .layout
-            .windows
-            .iter()
-            .position(|w| w.uid.0 == uid)
-        else {
-            self.cancel_split_drag();
+        if !self.session.layout.move_split(drag.split, &landing) {
             return;
-        };
-        let before = self.active_window;
-        self.active_window = index;
-        self.drop_split(node.as_deref(), direction);
-        self.active_window = before;
-        if uid != self.window().uid.0 {
+        }
+        self.focused = Some(drag.split);
+        let uid = landing.window.0;
+        if uid != drag.window {
             // The window it landed in comes to the front with it.
             self.selected_window = uid;
             self.dialogs_window = uid;
             self.ctx
                 .send_viewport_cmd_to(self.viewport_of(uid), egui::ViewportCommand::Focus);
+            // In the window it left, the first split takes the keys over
+            // (`SplitContainer::releaseSplit`).
+            let windows = &self.session.layout.windows;
+            let left = windows.iter().find(|w| w.uid.0 == drag.window);
+            let tab = left.and_then(|w| w.tabs.iter().find(|t| t.selected).or(w.tabs.first()));
+            let first = tab.and_then(|t| t.splits.splits().first().map(|s| s.id));
+            self.focus_input.extend(first);
         }
         self.sync_channels();
     }

@@ -131,8 +131,8 @@ impl ChatWindow {
             if picker.unsaved && self.session.settings.save() == SaveResult::Failed {
                 tracing::warn!("could not save the favourite emotes");
             }
-            // Typing goes back to the split.
-            self.focus_split = Some(picker.split);
+            // Typing goes back to the split, or stays in one that was
+            // clicked since.
             self.focus_input = true;
             cx.notify();
         }
@@ -349,7 +349,19 @@ impl ChatWindow {
             && std::mem::take(&mut picker.focus_search)
         {
             window.focus(&picker.search.read(cx).focus_handle(cx), cx);
+            self.focus_split = Some(picker.split);
         }
+    }
+
+    /// The split the picker types for, while its search box has the keys.
+    pub(super) fn searching_emotes_for(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<SplitId> {
+        let picker = self.picker.as_ref()?;
+        let searching = picker.search.focus_handle(cx).is_focused(window);
+        searching.then_some(picker.split)
     }
 
     /// The picker, drawn over the bottom of `split`'s chat, which is

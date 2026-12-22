@@ -72,6 +72,13 @@ in the next stable release.
   1,000 messages, so in a busy chat they were gone soon. This also goes for
   tabs in the background. In the GPUI renderer, searching a filtered chat now
   finds only what it shows.
+- **Dragging a split is safer** (both renderers): a split you're dragging
+  keeps its place in its tab until you drop it. Before, closing or moving a
+  tab in the middle of a drag could replace another tab's chats, and in the
+  GPUI renderer, closing the app then lost the split, and its overlay window
+  closed. Keys do nothing during a drag, except Escape, which cancels it. A
+  dropped split now gets an equal share of the space, whatever size it had
+  before, and what you type next goes to it.
 
 ## 0.3.0
 

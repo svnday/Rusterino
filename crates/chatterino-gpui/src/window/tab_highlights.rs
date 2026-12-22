@@ -14,6 +14,7 @@ impl ChatWindow {
     /// Once per tick, over every window's tabs.
     pub(super) fn update_tab_highlights(&mut self) {
         let highlight_mentions = self.session.settings.get(&keys::HIGHLIGHT_MENTIONS);
+        let held = self.dragged_split();
         let tabs: Vec<(u64, bool, bool, Vec<String>)> = self
             .session
             .layout
@@ -23,6 +24,7 @@ impl ChatWindow {
             .map(|t| {
                 let names = t
                     .splits
+                    .without(held)
                     .splits()
                     .into_iter()
                     .flat_map(super::notebook::split_channels)

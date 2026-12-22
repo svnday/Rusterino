@@ -56,12 +56,13 @@ impl ChatWindow {
                 "enter" => Some(0),
                 _ => return,
             };
-            // Only keys typed in the question's window.
+            // Only keys typed in the question's window, and not those a
+            // dragged split takes.
             let mine = this
                 .update(cx, |this, _| {
-                    this.confirm
-                        .as_ref()
-                        .is_some_and(|c| c.window == this.window().uid.0)
+                    let here = this.window().uid.0;
+                    this.dragged_split().is_none()
+                        && this.confirm.as_ref().is_some_and(|c| c.window == here)
                 })
                 .unwrap_or(false);
             if !mine {
