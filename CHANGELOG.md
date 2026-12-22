@@ -26,6 +26,9 @@ in the next stable release.
   could take gigabytes. Emotes use their smaller size instead.
 - **Tabs that didn't light up**: a message that arrived together with a chat's
   history, or was replaced right away, didn't mark its tab.
+- **Smaller gaps around emotes** (GPUI): emotes made their line, and the space
+  above the message, taller than Chatterino does. Now they overlap their line
+  a little, as in Chatterino, so messages sit closer together.
 
 ## 0.4.0
 

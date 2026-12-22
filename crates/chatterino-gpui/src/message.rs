@@ -405,6 +405,10 @@ pub struct Assets<'a> {
     pub marks: Option<Marks>,
 }
 
+/// Half of `COMPACT_EMOTES_OFFSET`: how far an emote reaches past its
+/// line, above and below.
+const EMOTE_OVERHANG: f32 = 2.0;
+
 /// How tightly chat rows are packed (Settings > GPUI > Message density).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Density {
@@ -500,6 +504,13 @@ impl Style {
     /// A text line's height.
     pub fn line_height(&self) -> Pixels {
         self.font_size * self.density.line_factor()
+    }
+
+    /// How far an emote reaches past its line, above and below, so that
+    /// it doesn't push lines and messages apart (as `isCompactEmote`).
+    /// Not past the message's padding: the next message would cover it.
+    fn emote_overhang(&self) -> Pixels {
+        px((EMOTE_OVERHANG * self.zoom).min(self.density.row_padding()))
     }
 
     /// This style for a channel's rows: without timestamps while the
@@ -1148,7 +1159,12 @@ impl Row<'_, '_> {
         if self.texts.is_some() {
             self.next_text = Some(emote.name.clone());
         }
-        let mut holder = div().flex_none().relative().w(px(size[0])).h(px(size[1]));
+        let mut holder = div()
+            .flex_none()
+            .relative()
+            .w(px(size[0]))
+            .h(px(size[1]))
+            .my(-self.style.emote_overhang());
         // `removeSpacesBetweenEmotes`: hug the emote image before.
         let emoji = emote.provider == chatterino_providers::Provider::Emoji;
         if self.style.remove_emote_spaces && self.after_emote && !emoji {
@@ -2067,4 +2083,34 @@ fn reply_curve(color: Rgba, height: Pixels) -> impl IntoElement {
     .flex_none()
     .w(px(18.0))
     .h(height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(density: Density, zoom: f32) -> Style {
+        let mut style = Style::new(&Theme::default(), "", 13.0 * zoom);
+        style.density = density;
+        style.zoom = zoom;
+        style
+    }
+
+    #[test]
+    fn emotes_reach_past_their_line_as_in_chatterino() {
+        // `COMPACT_EMOTES_OFFSET`: 4 px less line height, half on each side.
+        assert_eq!(style(Density::Normal, 1.0).emote_overhang(), px(2.0));
+        assert_eq!(style(Density::Comfortable, 1.0).emote_overhang(), px(2.0));
+        assert_eq!(style(Density::Comfortable, 1.5).emote_overhang(), px(3.0));
+    }
+
+    #[test]
+    fn emotes_stay_within_their_message() {
+        for density in [Density::Compact, Density::Normal, Density::Comfortable] {
+            for zoom in [0.5, 1.0, 2.0, 4.0] {
+                let overhang = style(density, zoom).emote_overhang();
+                assert!(overhang <= px(density.row_padding()), "{density:?} {zoom}");
+            }
+        }
+    }
 }
