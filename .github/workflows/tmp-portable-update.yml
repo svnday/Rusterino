@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [plain, old-script, brackets, unicode, renamed, relaunch]
+        case: [relaunch]
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh

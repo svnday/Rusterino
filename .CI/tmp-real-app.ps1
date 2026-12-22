@@ -35,8 +35,26 @@ $r = New-Object U+RECT
 "rect $($r.L) $($r.T) $($r.R) $($r.B)"
 Shot 'start'
 function Click($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 300; [U]::mouse_event(2,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 80; [U]::mouse_event(4,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 700 }
-Click ($r.L + 200) ($r.T + 300)
-Shot 'after-click'
+
+Click 490 51
+Shot 'popup'
+$sw = [Diagnostics.Stopwatch]::StartNew()
+function T($m) { "{0,6:n2}s {1}" -f $sw.Elapsed.TotalSeconds, $m }
+foreach ($y in 130, 140, 150, 160, 170, 180, 190) { [U]::SetCursorPos(612, $y) | Out-Null; Start-Sleep -Milliseconds 60; [U]::mouse_event(2,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 40; [U]::mouse_event(4,0,0,0,[IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+Shot 'clicked'
+$last = ''
+while ($sw.Elapsed.TotalSeconds -lt 60) {
+    $ps = Get-CimInstance Win32_Process -Filter "Name='rusterino.exe' or Name='powershell.exe'" | ForEach-Object { "$($_.ProcessId):$($_.Name)<$($_.ParentProcessId)" }
+    $misc = Get-ChildItem "$app\Misc" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)=$($_.Length)" }
+    $e = Get-Item "$app\rusterino.exe"
+    $now = "procs[$($ps -join ' ')] exe=$($e.Length) $($e.LastWriteTime.ToString('HH:mm:ss')) misc[$($misc -join ' ')]"
+    if ($now -ne $last) { T $now; $last = $now }
+    Start-Sleep -Milliseconds 100
+}
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | ForEach-Object { $_.CommandLine }
+Shot 'end'
+"product version now: $((Get-Item "$app\rusterino.exe").VersionInfo.ProductVersion)"
+if (Test-Path "$app\Misc\update-log.txt") { Get-Content "$app\Misc\update-log.txt" }
 Get-Content shots/app.log | Select-Object -Last 30
 Get-Process rusterino -ErrorAction SilentlyContinue | Stop-Process -Force
 exit 0
