@@ -2,6 +2,9 @@
 //! which hotkey a key press is, and what it asks for. Each renderer
 //! turns its key events into Qt key names and carries the actions out.
 
+use std::collections::HashMap;
+
+use chatterino_core::commands::{Command, CommandEnv, exec_custom_command};
 use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys, KeyCombo};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +71,7 @@ pub const SPLIT_ACTIONS: &[&str] = &[
     "setModerationMode",
     "popupOverlay",
     "toggleOverlayInertia",
+    "runCommand",
 ];
 
 /// The window and split hotkeys bound to one key press.
@@ -114,6 +118,16 @@ pub fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
         )),
         _ => None,
     }
+}
+
+/// The text a `runCommand` hotkey runs as if it was typed, with its
+/// variables filled in. `input` is what's in the split's input box.
+pub fn command_line(arguments: &[String], env: &CommandEnv, input: &str) -> Option<String> {
+    let text = arguments.first()?.replace('\n', " ");
+    let words: Vec<_> = text.split(' ').map(str::to_owned).collect();
+    let typed = HashMap::from([("input.text".to_owned(), input.to_owned())]);
+    let command = Command::new("(hotkey)", &text);
+    Some(exec_custom_command(&words, &command, env, &typed))
 }
 
 /// Whether a key press is `combo`: `key` is Qt's name for the key
@@ -174,6 +188,24 @@ mod tests {
         let pressed = popup_pressed(&hotkeys, "Esc", false, false, false);
         assert!(pressed.iter().any(|(action, _)| *action == "delete"));
         assert!(popup_pressed(&hotkeys, "Esc", true, false, false).is_empty());
+    }
+
+    #[test]
+    fn a_command_hotkey_types_its_line() {
+        let env = CommandEnv {
+            channel_name: "forsen".to_owned(),
+            ..CommandEnv::default()
+        };
+        let line = |text: &str| command_line(&[text.to_owned()], &env, "typed so far");
+        assert_eq!(
+            line("/shoutout\n{channel.name}").as_deref(),
+            Some("/shoutout forsen")
+        );
+        assert_eq!(
+            line("say {input.text}!").as_deref(),
+            Some("say typed so far!")
+        );
+        assert_eq!(command_line(&[], &env, ""), None);
     }
 
     #[test]

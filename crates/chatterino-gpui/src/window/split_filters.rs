@@ -30,6 +30,16 @@ impl SplitFilters {
     pub(super) fn records(&self) -> &[FilterRecord] {
         &self.records
     }
+
+    /// Whether the "Select filters" box is open.
+    pub(super) fn picking(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    /// A window closed: its box goes too.
+    pub(super) fn forget_window(&mut self, uid: u64) {
+        self.picker.take_if(|picker| picker.window == uid);
+    }
 }
 
 impl ChatWindow {

@@ -76,6 +76,43 @@ impl UserDataStore {
         self.update();
     }
 
+    /// Which of `others` have a note or a color that the user has none of
+    /// here.
+    pub fn missing<'a>(
+        &self,
+        others: &'a BTreeMap<String, UserData>,
+    ) -> Vec<(&'a String, &'a UserData)> {
+        others
+            .iter()
+            .filter(|(id, other)| {
+                let mine = self.users.get(*id);
+                !id.is_empty()
+                    && (!other.notes.is_empty() && mine.is_none_or(|m| m.notes.is_empty())
+                        || other.color.is_some() && mine.is_none_or(|m| m.color.is_none()))
+            })
+            .collect()
+    }
+
+    /// Adds the notes and colors of `others` for the users that have none
+    /// here. Returns for how many.
+    pub fn fill_in(&mut self, others: &BTreeMap<String, UserData>) -> usize {
+        let missing = self.missing(others);
+        for (id, other) in &missing {
+            let mine = self.users.entry((*id).clone()).or_default();
+            if mine.notes.is_empty() {
+                mine.notes.clone_from(&other.notes);
+            }
+            if mine.color.is_none() {
+                mine.color.clone_from(&other.color);
+            }
+        }
+        let count = missing.len();
+        if count > 0 {
+            self.update();
+        }
+        count
+    }
+
     /// Drops empty entries and saves.
     fn update(&mut self) {
         self.users.retain(|_, u| !u.is_empty());
@@ -143,6 +180,30 @@ mod tests {
             "**friend**"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fills_in_only_what_is_missing() {
+        let user = |color: Option<&str>, notes: &str| UserData {
+            color: color.map(str::to_owned),
+            notes: notes.to_owned(),
+        };
+        let mut store = UserDataStore::default();
+        store.set_notes("1", "mine");
+        store.set_notes("2", "mine too");
+        let others = BTreeMap::from([
+            ("1".to_owned(), user(None, "theirs")),
+            ("2".to_owned(), user(Some("#ff0000"), "theirs")),
+            ("3".to_owned(), user(None, "theirs")),
+            ("4".to_owned(), user(None, "")),
+            (String::new(), user(None, "nobody")),
+        ]);
+        assert_eq!(store.fill_in(&others), 2);
+        assert_eq!(store.get("1"), Some(&user(None, "mine")));
+        assert_eq!(store.get("2"), Some(&user(Some("#ff0000"), "mine too")));
+        assert_eq!(store.get("3"), Some(&user(None, "theirs")));
+        assert_eq!(store.get("4"), None);
+        assert_eq!(store.fill_in(&others), 0, "nothing is left to fill in");
     }
 
     #[test]

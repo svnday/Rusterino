@@ -200,9 +200,11 @@ impl Session {
         let mut settings = match settings_dir() {
             Some(dir) => {
                 carry_over_settings_file(&dir, legacy.settings_dir.as_deref());
-                let (settings, err) = Settings::load(&dir);
+                let (mut settings, err) = Settings::load(&dir);
                 if let Some(err) = err {
                     tracing::warn!("settings.json: {err}");
+                } else if let Ok(paths) = Paths::new(None) {
+                    crate::import::on_first_start(&paths, &mut settings);
                 }
                 settings
             }
@@ -298,7 +300,7 @@ impl Session {
             layout,
             ids,
             user_data: settings_dir()
-                .map(|d| UserDataStore::load(d.join("user-data.json")))
+                .map(|d| UserDataStore::load(d.join(crate::import::USER_DATA)))
                 .unwrap_or_default(),
             layout_path,
             saved_layout: String::new(),

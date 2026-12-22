@@ -11,6 +11,8 @@ use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, 
 use chatterino_settings::hotkeys::{Category, Hotkeys};
 use chatterino_settings::keys;
 
+use crate::commands::command_env;
+use crate::hotkeys::command_line;
 use crate::notifications::toggle_muted_channel;
 use crate::room_modes::room_modes_text;
 use crate::{NOTIFIED_CHANNELS, Session};
@@ -40,7 +42,8 @@ pub enum SplitCommand {
     ClearMessages,
     /// `Split::setModerationMode`.
     SetModerationMode(bool),
-    /// Run this command line in the split's channel (`/clip`).
+    /// Run this line in the split's channel as if it was typed (`/clip`,
+    /// a `runCommand` hotkey).
     Run {
         channel: String,
         line: String,
@@ -82,6 +85,11 @@ fn twitch_name(split: &Split) -> Option<String> {
 /// The chat on another site a split's menu acts on, likewise.
 fn other_site_chat(split: &Split) -> Option<String> {
     split_channel_name(split).filter(|c| Platform::of(c) != Platform::Twitch)
+}
+
+/// The chat whose highlight sounds a split's menu turns off.
+fn muted_name(split: &Split) -> Option<String> {
+    twitch_name(split).or_else(|| other_site_chat(split))
 }
 
 /// The shortcut text of a menu action (`getDisplaySequence`).
@@ -210,10 +218,10 @@ impl Session {
                     name,
                 )
             }),
-            muted: twitch_name.as_deref().is_some_and(|name| {
+            muted: muted_name(split).is_some_and(|name| {
                 crate::notifications::is_muted_channel(
                     &self.settings.get(&keys::MUTED_CHANNELS),
-                    name,
+                    &name,
                 )
             }),
             mention_tab_highlights: self.settings.get(&keys::HIGHLIGHT_MENTIONS),
@@ -326,7 +334,7 @@ impl Session {
             }
             MenuAction::ToggleMuted => {
                 let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
-                toggle_muted_channel(&mut muted, &Channel::normalize_name(&twitch_name?));
+                toggle_muted_channel(&mut muted, &Channel::normalize_name(&muted_name(split)?));
                 self.settings.set(&keys::MUTED_CHANNELS, muted);
                 self.settings.save();
                 return None;
@@ -336,12 +344,14 @@ impl Session {
     }
 
     /// A split hotkey (`Split::addShortcuts`) for the focused split. The
-    /// notification and mute hotkeys take `on`, `off` or `toggle`.
+    /// notification and mute hotkeys take `on`, `off` or `toggle`; `input`
+    /// is what's in the split's input box.
     pub fn split_hotkey(
         &mut self,
         split: &Split,
         name: &str,
         args: &[String],
+        input: &str,
     ) -> Option<SplitCommand> {
         let is_whispers = split.kind == "whispers";
         let twitch_name = twitch_name(split);
@@ -360,6 +370,12 @@ impl Session {
             "popupOverlay" => MenuAction::PopupOverlay,
             "toggleOverlayInertia" => {
                 return Some(SplitCommand::ToggleOverlayInertia(args.first().cloned()));
+            }
+            "runCommand" => {
+                let channel = split_channel_name(split)?;
+                let env = command_env(self, &channel);
+                let line = command_line(args, &env, input)?;
+                return Some(SplitCommand::Run { channel, line });
             }
             "clearMessages" => MenuAction::ClearMessages,
             "openModView" => MenuAction::OpenModView,
@@ -385,7 +401,7 @@ impl Session {
             }
             "setHighlightSounds" => {
                 let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
-                split_menu::set_muted(&mut muted, &twitch_name?, mode);
+                split_menu::set_muted(&mut muted, &muted_name(split)?, mode);
                 self.settings.set(&keys::MUTED_CHANNELS, muted);
                 self.settings.save();
                 return None;
@@ -411,5 +427,16 @@ mod tests {
             Some(MENTIONS_CHANNEL)
         );
         assert_eq!(twitch_name(&split), None);
+    }
+
+    #[test]
+    fn chats_of_any_site_can_be_muted() {
+        let mut split = Split::chat(1, "Forsen");
+        for name in ["forsen", "kick:quiet", "youtube:@quiet"] {
+            split.set_chat(name);
+            assert_eq!(muted_name(&split).as_deref(), Some(name));
+        }
+        split.kind = "mentions".to_owned();
+        assert_eq!(muted_name(&split), None);
     }
 }

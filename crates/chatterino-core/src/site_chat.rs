@@ -396,6 +396,12 @@ impl ChatState {
         }
     }
 
+    /// Who is signed in on a site other than Twitch, in lower case.
+    pub fn site_login(&self, platform: Platform) -> Option<&str> {
+        let site = self.site_logins.iter().find(|l| l.platform == platform);
+        site.map(|l| l.login.as_str())
+    }
+
     pub(crate) fn rebuild_site_highlights(&mut self) {
         for site in &mut self.site_logins {
             // YouTube's names start with an "@", and not everyone types it.

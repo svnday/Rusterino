@@ -441,6 +441,23 @@ impl Highlight {
         self.enabled.unwrap_or(self.kind.info().enabled)
     }
 
+    /// Whether it can match anything: not without a pattern, nor with a
+    /// regex or a filter that isn't valid.
+    pub fn can_match(&self) -> bool {
+        let on = Self {
+            enabled: Some(true),
+            ..self.clone()
+        };
+        let settings = HighlightSettings {
+            highlights: vec![on],
+            blacklist: Vec::new(),
+            block_domain: None,
+        };
+        !HighlightController::new(&settings, Some("someone"))
+            .checks
+            .is_empty()
+    }
+
     /// `getName`: the user's name for it, or a default.
     pub fn display_name(&self) -> String {
         if !self.name.is_empty() {
