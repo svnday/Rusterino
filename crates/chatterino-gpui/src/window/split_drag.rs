@@ -6,7 +6,8 @@
 //! is let go (Windows and X11 capture it), so that window follows the
 //! pointer and keeps it in screen coordinates; every window then shows
 //! where the split would land in it. On Windows a click of another button
-//! ends the capture. The window under the pointer then follows a split.
+//! ends the capture. The window under the pointer then follows a split,
+//! up to its border, where the drag ends.
 
 use chatterino_core::layout::{
     self, DropTarget, Landing, Placement, Rect, ResizeHandle, SplitId, TabUid, WindowUid,
@@ -147,7 +148,10 @@ impl ChatWindow {
         // isn't drawn: no element hears of a modifier let go.
         self.pause_modifiers_changed(event.modifiers, cx);
         if !event.dragging() {
-            // The button came up where nothing told us.
+            // The button came up where nothing told us, or the mouse is
+            // on a window's border, where Windows doesn't say: where it
+            // was last isn't where the split was let go.
+            self.cancel_split_drag(cx);
             self.mouse_released(
                 uid,
                 (event.position.x.as_f32(), event.position.y.as_f32()),
@@ -314,7 +318,8 @@ impl ChatWindow {
         }
     }
 
-    /// Escape while dragging: the split stays where it was.
+    /// Escape while dragging, or the mouse was lost: the split stays
+    /// where it was.
     fn cancel_split_drag(&mut self, cx: &mut Context<Self>) {
         if let Moving::Split(_) = self.moving {
             self.moving = Moving::Nothing;

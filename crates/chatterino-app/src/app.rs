@@ -333,8 +333,9 @@ pub struct ChatterinoApp {
     command_items: Vec<chatterino_core::completion::CommandItem>,
     /// The split that was clicked or typed in last (`selected split`).
     focused: Option<SplitId>,
-    /// The split whose input box gets the keys when it is drawn next.
-    focus_input: Option<SplitId>,
+    /// Splits whose input boxes get their window's keys when they are
+    /// drawn next.
+    focus_input: HashSet<SplitId>,
     /// Per window, the selected tab and whether the window had focus last
     /// frame, to notice when splits are left (last read message line).
     last_read_watch: HashMap<u64, (Option<u64>, bool)>,
@@ -499,7 +500,7 @@ impl ChatterinoApp {
             command_items: Vec::new(),
             favourite_emotes: session.settings.get(&keys::FAVOURITE_EMOTES),
             focused: None,
-            focus_input: None,
+            focus_input: HashSet::new(),
             last_read_watch: HashMap::new(),
             channel_dialog: None,
             room_mode_prompt: None,
@@ -2444,7 +2445,7 @@ impl ChatterinoApp {
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
                 // In the next frame: in this one, egui takes the focus
                 // from whatever wasn't clicked.
-                SplitAction::FocusInput(id) => self.focus_input = Some(id),
+                SplitAction::FocusInput(id) => self.focus_input = HashSet::from([id]),
                 SplitAction::Chat(id, ChatAction::GoToMessage { message_id }) => {
                     self.go_to_message(id, &message_id, true);
                 }
@@ -2890,7 +2891,7 @@ impl ChatterinoApp {
         if input_hidden && focused_split && input_ui.ctx().memory(|m| m.focused().is_none()) {
             input_ui.ctx().memory_mut(|m| m.request_focus(input_id));
         }
-        if self.focus_input.take_if(|split| *split == id).is_some() {
+        if self.focus_input.remove(&id) {
             input_ui.ctx().memory_mut(|m| m.request_focus(input_id));
         }
         let now = std::time::Instant::now();

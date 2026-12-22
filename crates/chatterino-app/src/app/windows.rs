@@ -22,8 +22,8 @@ use chatterino_settings::Size;
 use chatterino_settings::keys;
 use eframe::egui;
 
-use super::ChatterinoApp;
 use super::notebook::NotebookUi;
+use super::{ChatterinoApp, SplitDrag};
 
 /// What a window keeps while the app runs. The window being drawn has its
 /// values in the app's own fields; the others wait here.
@@ -245,12 +245,15 @@ impl ChatterinoApp {
         if !self.window_dialog_open() || !dialogs_alive {
             self.dialogs_window = selected;
         }
+        // First: a drop or a new popup selects a window directly.
+        if self.window_order.first() != Some(&selected) {
+            self.window_order.retain(|u| *u != selected);
+            self.window_order.insert(0, selected);
+        }
         if selected == self.selected_window {
             return;
         }
         self.selected_window = selected;
-        self.window_order.retain(|u| *u != selected);
-        self.window_order.insert(0, selected);
         let Some(index) = self
             .session
             .layout
@@ -594,10 +597,14 @@ impl ChatterinoApp {
     /// Ends a drag the origin window saw end this frame, once every window
     /// has said where the split would land (`ui` calls it last).
     pub(super) fn end_split_drag(&mut self) {
-        match self.split_drag.as_ref().and_then(|d| d.ended) {
-            Some(true) => self.split_drag = None,
-            Some(false) => self.finish_split_drag(),
-            None => {}
+        let Some(drag) = self.split_drag.take_if(|d| d.ended.is_some()) else {
+            return;
+        };
+        // Wherever it ends up, it wasn't drawn meanwhile, so egui took the
+        // keys from it (`SplitContainer::addSplit` gives them back).
+        self.focus_input = HashSet::from([drag.split]);
+        if drag.ended == Some(false) {
+            self.finish_split_drag(drag);
         }
     }
 
@@ -636,10 +643,7 @@ impl ChatterinoApp {
     /// The mouse button was let go: the split lands where the drop
     /// preview was, in whichever window (`DropOverlay::dropEvent`), or
     /// stays where it was.
-    fn finish_split_drag(&mut self) {
-        let Some(drag) = self.split_drag.take() else {
-            return;
-        };
+    fn finish_split_drag(&mut self, drag: SplitDrag) {
         let Some(landing) = drag.hover else {
             return;
         };
@@ -647,7 +651,6 @@ impl ChatterinoApp {
             return;
         }
         self.focused = Some(drag.split);
-        self.focus_input = Some(drag.split);
         let uid = landing.window.0;
         if uid != drag.window {
             // The window it landed in comes to the front with it.
@@ -655,6 +658,13 @@ impl ChatterinoApp {
             self.dialogs_window = uid;
             self.ctx
                 .send_viewport_cmd_to(self.viewport_of(uid), egui::ViewportCommand::Focus);
+            // In the window it left, the first split takes the keys over
+            // (`SplitContainer::releaseSplit`).
+            let windows = &self.session.layout.windows;
+            let left = windows.iter().find(|w| w.uid.0 == drag.window);
+            let tab = left.and_then(|w| w.tabs.iter().find(|t| t.selected).or(w.tabs.first()));
+            let first = tab.and_then(|t| t.splits.splits().first().map(|s| s.id));
+            self.focus_input.extend(first);
         }
         self.sync_channels();
     }

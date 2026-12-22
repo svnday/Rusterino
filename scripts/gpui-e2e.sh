@@ -83,7 +83,7 @@ dump_debug() {
     echo "$w [$(xdotool getwindowname "$w" 2>/dev/null)] $(xdotool getwindowgeometry "$w" 2>/dev/null | tr '\n' ' ')"
   done
   echo "--- focus: $(xdotool getwindowfocus 2>/dev/null)"
-  shot final
+  shot "final ${1:-}"
 }
 die() { echo "$*"; failures=$((failures + 1)); dump_debug; exit 1; }
 
@@ -212,7 +212,7 @@ fi
 # Dragging a split, in a fresh app with its own folder and window layout.
 # Whatever happens in the middle of a drag, the split has a place in the saved
 # layout: the tab it came from, until it's dropped.
-[ "$failures" -eq 0 ] || dump_debug # While the app that failed is here.
+[ "$failures" -eq 0 ] || dump_debug chat # While the app that failed is here.
 kill "$app" 2>/dev/null
 wait "$app" 2>/dev/null
 export HOME=$HOME/drag

@@ -1164,8 +1164,7 @@ impl ChatWindow {
         if self.window().main {
             self.window_handle = Some(window.window_handle());
         }
-        // A split that is about to get the focus keeps its claim.
-        if self.drawing_selected() && !self.focus_input {
+        if self.drawing_selected() {
             self.track_focused_split(window, cx);
         }
         self.note_pointer(window);
@@ -1183,8 +1182,8 @@ impl ChatWindow {
             if std::mem::take(&mut self.focus_prompt) {
                 self.focus_prompt(window, cx);
                 self.focus_input = false;
-            } else if self.focus_login(window, cx) {
-                // The login dialog keeps the keys.
+            } else if self.window().main && self.focus_login(window, cx) {
+                // The login dialog keeps the keys of the window it is in.
             } else if self.dragged_split().is_none()
                 // A drag has the keys until it ends.
                 && std::mem::take(&mut self.focus_input)
