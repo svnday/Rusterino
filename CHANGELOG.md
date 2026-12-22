@@ -21,6 +21,18 @@ in the next stable release.
 - **Platform logo on tabs** (both renderers): "Show platform logo on tabs"
   (Settings > General > Interface, off by default) puts the Twitch or YouTube
   logo beside a tab's name.
+- **Twitch and YouTube in one split** (both renderers): the split picker's
+  "Multi" page takes YouTube names and links too. By default, messages from
+  the site you aren't sending to have its logo in front. Replies and mod
+  actions go to the chat the message is from. The GPUI renderer now shows
+  every chat of a "Multi" split; before, it showed only the selected one.
+- **YouTube sign-in** (both renderers): the new Settings > YouTube page
+  connects a Google project of your own, with a step-by-step guide, signs you
+  in, and shows how much of the day's YouTube quota is left. Sending messages
+  and moderating come next. Your client secret and sign-in are kept in Windows
+  Credential Manager. The page also chooses whether chats show Super Chats,
+  Super Stickers and memberships. YouTube support is experimental, and the page
+  says what YouTube can't do: undo a timeout, or lift bans made elsewhere.
 
 ## 0.3.0
 

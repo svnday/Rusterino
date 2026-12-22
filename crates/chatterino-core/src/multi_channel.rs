@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use crate::platform::short_name;
-use crate::{Channel, Message, MessageLog};
+use crate::platform::{Platform, short_name};
+use crate::{Channel, Message, MessageKind, MessageLog};
 
 /// How a multi-channel split marks where a message is from
 /// (`MultiChannelIndicatorMode`). Stored by its C++ enum name.
@@ -64,6 +64,51 @@ impl IndicatorMode {
             Self::PlatformBadgeIfUnselected => "Platform badge if unselected",
             Self::PlatformBadgeAlways => "Platform badge",
             Self::ChannelName => "Channel name",
+        }
+    }
+}
+
+/// How a merged chat marks its messages: the split's [`IndicatorMode`], and
+/// the site of its context channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marks {
+    pub mode: IndicatorMode,
+    pub context: Platform,
+}
+
+impl Marks {
+    /// The site whose logo goes in front of `msg`.
+    pub fn logo(self, msg: &Message) -> Option<Platform> {
+        let from = msg.channel.trim_start_matches('#');
+        if from.is_empty() || from.starts_with('/') {
+            return None;
+        }
+        let site = Platform::of(from);
+        // Twitch's own lines go without, as in chatterino7; elsewhere a
+        // line can be someone becoming a member.
+        if site == Platform::Twitch && msg.kind != MessageKind::Chat {
+            return None;
+        }
+        let shows = match self.mode {
+            IndicatorMode::PlatformBadgeAlways => true,
+            IndicatorMode::PlatformBadgeIfUnselected => site != self.context,
+            IndicatorMode::None | IndicatorMode::ChannelName => false,
+        };
+        shows.then_some(site)
+    }
+
+    /// Whether `#channel` goes in front of every message.
+    pub fn names(self) -> bool {
+        self.mode == IndicatorMode::ChannelName
+    }
+
+    /// Differs between marks that draw messages differently. 1 to 7.
+    pub fn key(self) -> u64 {
+        match self.mode {
+            IndicatorMode::None => 1,
+            IndicatorMode::PlatformBadgeAlways => 2,
+            IndicatorMode::ChannelName => 3,
+            IndicatorMode::PlatformBadgeIfUnselected => 4 + self.context as u64,
         }
     }
 }
@@ -363,6 +408,39 @@ mod tests {
         assert_eq!(multi.channel_of(&msg("b", "x", 0)), Some("b"));
         assert_eq!(multi.channel_of(&msg("#B", "x", 0)), Some("b"));
         assert_eq!(multi.channel_of(&msg("zzz", "x", 0)), Some("a"));
+    }
+
+    #[test]
+    fn marks_say_the_site() {
+        let chat = |channel: &str| {
+            let mut m = msg(channel, "x", 0);
+            m.kind = MessageKind::Chat;
+            m
+        };
+        let (twitch, youtube) = (chat("a"), chat("youtube:@a"));
+        let marks = |mode, context| Marks { mode, context };
+        let other = marks(IndicatorMode::PlatformBadgeIfUnselected, Platform::Twitch);
+        assert_eq!(other.logo(&twitch), None);
+        assert_eq!(other.logo(&youtube), Some(Platform::YouTube));
+        // The other way around once YouTube is the context.
+        let other = marks(IndicatorMode::PlatformBadgeIfUnselected, Platform::YouTube);
+        assert_eq!(other.logo(&twitch), Some(Platform::Twitch));
+        assert_eq!(other.logo(&youtube), None);
+        let always = marks(IndicatorMode::PlatformBadgeAlways, Platform::Twitch);
+        assert_eq!(always.logo(&twitch), Some(Platform::Twitch));
+        assert_eq!(always.logo(&youtube), Some(Platform::YouTube));
+        // Lines of a site: only other sites' ones.
+        assert_eq!(always.logo(&msg("a", "x", 0)), None);
+        assert_eq!(
+            always.logo(&msg("youtube:@a", "x", 0)),
+            Some(Platform::YouTube)
+        );
+        assert_eq!(always.logo(&msg("", "x", 0)), None);
+        assert!(marks(IndicatorMode::ChannelName, Platform::Twitch).names());
+        assert_eq!(
+            marks(IndicatorMode::ChannelName, Platform::Twitch).logo(&youtube),
+            None
+        );
     }
 
     #[test]

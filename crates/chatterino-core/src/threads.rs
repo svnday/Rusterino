@@ -13,6 +13,7 @@ use chrono::Local;
 use std::sync::Arc;
 
 use crate::message::{Message, MessageKind, Rgb};
+use crate::platform::Platform;
 
 /// `MessageThread::Subscription`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -231,11 +232,18 @@ impl ReplyStatus {
     }
 }
 
+/// Whether the site of `msg` has replies at all: YouTube's live chat
+/// doesn't.
+pub fn site_has_replies(msg: &Message) -> bool {
+    Platform::of(&msg.channel) != Platform::YouTube
+}
+
 /// `Message::isReplyable` for the message itself, without its thread.
 fn own_replyable(msg: &Message) -> bool {
     const ONE_DAY_SECS: i64 = 24 * 60 * 60;
     let has_login = msg.sender.login.as_deref().is_some_and(|l| !l.is_empty());
     has_login
+        && site_has_replies(msg)
         && msg.id.is_some()
         && msg.kind == MessageKind::Chat
         && !msg.traits.subscription
@@ -408,6 +416,10 @@ mod tests {
         let mut old = msg("c", "bob");
         old.time = Local::now() - chrono::Duration::days(2);
         assert_eq!(reply_status(&old, None), ReplyStatus::NotReplyable);
+
+        let mut youtube = msg("d", "bob");
+        youtube.channel = "youtube:@early".into();
+        assert_eq!(reply_status(&youtube, None), ReplyStatus::NotReplyable);
 
         assert_eq!(
             reply_status(&Message::system("hi"), None),

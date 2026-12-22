@@ -13,9 +13,10 @@ use std::sync::{Arc, LazyLock};
 
 use chatterino_core::client_detection::Client;
 use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
-use chatterino_core::platform;
+use chatterino_core::multi_channel::Marks;
+use chatterino_core::platform::{self, Platform};
 use chatterino_core::theme::Theme;
-use chatterino_core::threads::Reply;
+use chatterino_core::threads::{Reply, site_has_replies};
 use chatterino_core::words::WordAction;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
@@ -173,8 +174,9 @@ pub enum ChatAction {
     /// A `#channel` word: show that channel's split, or open it in a
     /// new tab (`Link::JumpToChannel`).
     JumpToChannel(String),
-    /// Left click on a name or mention (`Link::UserInfo`).
-    UserCard { login: String },
+    /// Left click on a name or mention (`Link::UserInfo`), in the chat
+    /// the message is from.
+    UserCard { login: String, channel: String },
     /// Right click on a name: `@name` goes to the input.
     Mention(String),
     /// Right click on a whisper's sender: `/w name ` goes to the input.
@@ -396,6 +398,8 @@ pub struct Assets<'a> {
     pub badges: &'a Badges,
     /// The split's channel, whose badges its messages use.
     pub channel: &'a str,
+    /// How a merged chat says where its messages are from.
+    pub marks: Option<Marks>,
 }
 
 /// How tightly chat rows are packed (Settings > GPUI > Message density).
@@ -978,6 +982,44 @@ impl Row<'_, '_> {
         self.push_any(image.into_any_element());
     }
 
+    /// The chat the message is from: its own in a multi-channel split and
+    /// in the special channels (mentions, activity), else the split's.
+    fn source(&self) -> &str {
+        let from = self
+            .msg
+            .map_or("", |msg| msg.channel.trim_start_matches('#'));
+        if self.assets.channel.starts_with('/') && !from.is_empty() && !from.starts_with('/') {
+            from
+        } else {
+            self.assets.channel
+        }
+    }
+
+    /// Where the message is from, in the splits several chats meet in: the
+    /// site's logo, or `#channel` (`MessageBuilder::appendChannelName`).
+    fn origin(&mut self, msg: &Message) {
+        let marks = self.assets.marks;
+        if let Some(site) = marks.and_then(|marks| marks.logo(msg)) {
+            self.site_logo(site);
+        }
+        if (shows_channel_name(self.assets.channel) || marks.is_some_and(Marks::names))
+            && !msg.channel.is_empty()
+            && !msg.channel.starts_with('/')
+        {
+            self.text(&platform::tag(&msg.channel), self.style.system);
+        }
+    }
+
+    /// `getTwitchBadge`: a site's logo, for multi-channel splits.
+    fn site_logo(&mut self, site: Platform) {
+        let Some((loaded, size)) = self.image(&site.logo_image()) else {
+            self.placeholder();
+            return;
+        };
+        let holder = self.image_box(loaded, size);
+        self.push_tip(holder, vec![(None, site.name().into())], Vec::new());
+    }
+
     /// `appendTwitchBadges` and the third-party badges after them.
     fn badges(&mut self, msg: &Message) {
         let opts = self.style.badges;
@@ -1004,17 +1046,7 @@ impl Row<'_, '_> {
                 self.external_badge(b);
                 continue;
             }
-            // A multi-channel split's or a special channel's (mentions,
-            // activity) messages use their own channel's badges.
-            let channel = match msg.channel.trim_start_matches('#') {
-                from if self.assets.channel.starts_with('/')
-                    && !from.is_empty()
-                    && !from.starts_with('/') =>
-                {
-                    from
-                }
-                _ => self.assets.channel,
-            };
+            let channel = self.source();
             let Some(image) = self.assets.badges.get(channel, &badge.name, &badge.version) else {
                 self.placeholder();
                 continue;
@@ -1223,7 +1255,7 @@ impl Row<'_, '_> {
         let mention = ChatAction::Mention(user.to_owned());
         let options = self.style.name_right_click;
         // Only the message's own sender follows the settings.
-        if !self.assets.can_reply || msg.sender.login.is_none() {
+        if !self.assets.can_reply || !site_has_replies(msg) || msg.sender.login.is_none() {
             return Some(RightClick::Always(mention));
         }
         let action = |behavior| match behavior {
@@ -1272,6 +1304,7 @@ impl Row<'_, '_> {
         }
         let card = ChatAction::UserCard {
             login: login.to_owned(),
+            channel: self.source().to_owned(),
         };
         let word = self.clickable(word, card, right);
         self.push_any(word.into_any_element());
@@ -1424,6 +1457,7 @@ impl Row<'_, '_> {
                 .child(name);
             let action = ChatAction::UserCard {
                 login: reply.login.clone(),
+                channel: self.source().to_owned(),
             };
             let right = Some(RightClick::Always(ChatAction::Mention(reply.login.clone())));
             line = line.child(self.clickable(word, action, right));
@@ -1895,13 +1929,13 @@ fn build<'a, 'b>(
         style,
         assets,
     };
-    // `MessageBuilder::appendChannelName`: `#channel` in the splits
-    // several channels meet in.
-    if shows_channel_name(out.assets.channel)
-        && !msg.channel.is_empty()
-        && !msg.channel.starts_with('/')
-    {
-        out.text(&platform::tag(&msg.channel), style.system);
+    let reply = msg
+        .reply
+        .as_ref()
+        .filter(|_| style.reply_context && msg.kind == MessageKind::Chat);
+    // Beside the message, not alone above the line of what it replies to.
+    if reply.is_none() {
+        out.origin(msg);
     }
     // The sub, announcement or watch streak header and its line break.
     if let Some(header) = &msg.rare.header
@@ -1934,11 +1968,9 @@ fn build<'a, 'b>(
             out.line_break();
         }
     }
-    if style.reply_context
-        && msg.kind == MessageKind::Chat
-        && let Some(reply) = &msg.reply
-    {
+    if let Some(reply) = reply {
         out.reply_context(reply);
+        out.origin(msg);
     }
     if !msg.is_redemption_line() && style.timestamps {
         out.text(&style.timestamp(msg.time), style.system);
@@ -2002,6 +2034,7 @@ fn build<'a, 'b>(
             // The reply button, not on whispers, announcements or subs.
             if style.reply_button
                 && out.assets.can_reply
+                && site_has_replies(msg)
                 && msg.rare.whisper_to.is_none()
                 && !msg.traits.announcement
                 && !msg.traits.subscription

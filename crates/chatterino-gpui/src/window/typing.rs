@@ -12,7 +12,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{ChatWindow, split_channel_name};
+use super::{ChatWindow, merged, split_channel_name};
 use crate::images::{Loaded, Lookup};
 use crate::input::{ChatInput, InputEvent};
 use crate::message::theme_color;
@@ -510,15 +510,15 @@ impl ChatWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = self
-            .session
-            .layout
-            .windows
-            .iter()
-            .flat_map(|window| &window.tabs)
-            .flat_map(|tab| tab.splits.splits())
-            .find(|s| s.id == split)
-            .and_then(split_channel_name);
+        // In a multi-channel split the message's chat becomes the one it
+        // sends to, so the reply goes where its parent is.
+        let name = self.message_channel(split, message_id);
+        if let (Some(name), Some(split)) = (&name, self.split_mut(split))
+            && merged::set_context(split, name)
+        {
+            self.session.save_layout();
+            self.sync_views(cx);
+        }
         let Some(channel) = name.and_then(|name| self.session.state.channel(&name)) else {
             return;
         };

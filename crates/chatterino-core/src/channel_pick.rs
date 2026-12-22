@@ -4,7 +4,7 @@
 
 use crate::layout::{MultiSpec, Split};
 use crate::multi_channel::IndicatorMode;
-use crate::platform::{Platform, normalize_key, short_name};
+use crate::platform::{Platform, short_name, split_key};
 
 /// The pages, in the dialog's order: what `Split::kind` becomes.
 pub const KINDS: [(&str, &str, &str); 8] = [
@@ -39,6 +39,12 @@ pub const KINDS: [(&str, &str, &str); 8] = [
 pub const MULTI_NOTE: &str = "Show multiple channels in one split. From the input box, you can \
                               select an active/context channel to send messages in.";
 
+/// What a chat is called in the "Multi" page's list.
+pub fn multi_label(key: &str) -> String {
+    let (site, name) = split_key(key);
+    format!("{name} ({})", site.name())
+}
+
 /// The chat meant by what was typed on a site's page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatTarget {
@@ -72,12 +78,6 @@ pub struct ChannelPick {
     pub multi_text: String,
     pub indicator: IndicatorMode,
     pub multi_active: usize,
-}
-
-/// A typed channel's key, or `None` when it can't be one.
-fn channel_name(text: &str) -> Option<String> {
-    let name = normalize_key(text);
-    (!name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
 }
 
 impl ChannelPick {
@@ -127,10 +127,13 @@ impl ChannelPick {
         self.kind = site.id();
     }
 
-    /// "Add" on the Multi page: the typed channel joins the list.
-    pub fn add_multi(&mut self) {
-        if let Some(name) = channel_name(&self.multi_text) {
-            self.multi.push(name);
+    /// "Add" on the Multi page: the chat meant by what was typed joins the
+    /// list, once. Without one the text stays.
+    pub fn add_multi(&mut self, chat: Option<String>) {
+        if let Some(key) = chat {
+            if !self.multi.contains(&key) {
+                self.multi.push(key);
+            }
             self.multi_text.clear();
         }
     }
@@ -266,11 +269,15 @@ mod tests {
     fn multi_list_adds_removes_and_moves() {
         let mut pick = ChannelPick::new(None);
         pick.kind = "multi";
-        for name in ["#A", "b", "  "] {
-            pick.multi_text = name.into();
-            pick.add_multi();
+        for chat in [Some("a"), Some("b"), None, Some("a")] {
+            pick.multi_text = "typed".into();
+            pick.add_multi(chat.map(str::to_owned));
+            // What isn't a chat stays to be fixed.
+            assert_eq!(pick.multi_text.is_empty(), chat.is_some());
         }
         assert_eq!(pick.multi, vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(multi_label("youtube:@early"), "@early (YouTube)");
+        assert_eq!(multi_label("a"), "a (Twitch)");
         pick.multi_selected = Some(0);
         pick.swap_multi(0, 1);
         assert_eq!(pick.multi_selected, Some(1));

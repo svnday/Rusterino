@@ -26,6 +26,7 @@ mod moderation;
 mod rows;
 mod table;
 mod widgets;
+mod youtube;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -36,7 +37,7 @@ use chatterino_session::settings_pages::view::{self, Item, PageContext};
 use chatterino_session::settings_pages::{
     commands as commands_model, dev, external_tools, filters, general, gpui as gpui_page, ignores,
     moderation as moderation_model, nicknames, notifications, page_context,
-    plugins as plugins_model,
+    plugins as plugins_model, youtube as youtube_model,
 };
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
@@ -77,6 +78,8 @@ pub(super) struct SettingsWindow {
     /// "Options" tab, as setting rows.
     ignores_users: Rc<Vec<Item>>,
     notify_options: Rc<Vec<Item>>,
+    /// The setting rows at the end of the YouTube page.
+    youtube_items: Rc<Vec<Item>>,
     /// The table pages' selections and edited cells.
     tables: table::Tables,
     /// Chatterino 1's commands file, when there is one to import.
@@ -105,6 +108,7 @@ pub(super) struct SettingsWindow {
     /// Per page: its text fields, scroll position and open dropdown.
     pages: HashMap<Tab, rows::PageState>,
     accounts: accounts::AccountsPage,
+    youtube: youtube::YouTubePage,
     /// Which dropdown a click outside last closed, and when.
     menu_closed: Option<(Tab, usize, std::time::Instant)>,
     /// The open font picker.
@@ -230,9 +234,10 @@ impl SettingsWindow {
                 this.closed = true;
                 window.remove_window();
             }),
-            // The account list changes from the main window too.
+            // The account list changes from the main window too, and the
+            // YouTube sign-in and channel picture arrive there.
             cx.observe(chat_entity, |this, _, cx| {
-                if this.selected == Tab::Accounts {
+                if matches!(this.selected, Tab::Accounts | Tab::YouTube) {
                     cx.notify();
                 }
             }),
@@ -284,6 +289,7 @@ impl SettingsWindow {
             dev: Rc::new(dev::layout()),
             ignores_users: Rc::new(ignores::users_layout()),
             notify_options: Rc::new(notifications::options_layout()),
+            youtube_items: Rc::new(youtube_model::items(true)),
             tables: table::Tables::default(),
             sub_tabs: HashMap::new(),
             // "TODO: asyncronously check path" in C++ too.
@@ -301,6 +307,7 @@ impl SettingsWindow {
             license: None,
             pages: HashMap::new(),
             accounts: accounts::AccountsPage::default(),
+            youtube: youtube::YouTubePage::default(),
             font: None,
             menu_closed: None,
             renderer,
@@ -382,6 +389,10 @@ impl SettingsWindow {
     }
 
     fn close(&mut self, how: Closed, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(how, Closed::Ok) && !self.save_typed_client(cx) {
+            self.prefer(Preference::YouTube, cx);
+            return;
+        }
         self.closed = true;
         if let Some(chat) = self.chat.upgrade() {
             chat.update(cx, |chat, cx| chat.settings_closed(how, cx));
@@ -425,6 +436,7 @@ impl SettingsWindow {
             Tab::Nicknames => nicknames::filter(settings, query),
             Tab::Filters => filters::filter(settings, query),
             Tab::Moderation => moderation_model::filter(query),
+            Tab::YouTube => youtube_model::matches(query),
             Tab::Plugins => plugins_model::filter(query),
             Tab::Commands => filter_search_results(
                 &commands_model::rows(chat.commands.custom_commands()),
@@ -527,6 +539,7 @@ impl SettingsWindow {
             Tab::GpuiColors => self.colors_page(page_ctx, window, cx),
             Tab::Hotkeys => self.hotkeys_page(cx),
             Tab::Moderation => self.moderation_page(window, cx),
+            Tab::YouTube => self.youtube_page(page_ctx, window, cx),
             Tab::Plugins => self.plugins_page(cx),
             Tab::About => self.about_page(page_ctx, cx),
             Tab::Ignores => self.ignores_page(page_ctx, window, cx),

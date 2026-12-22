@@ -279,6 +279,14 @@ impl ChatWindow {
         cx.notify();
     }
 
+    /// A multi-channel split sends to another of its chats now.
+    pub(super) fn context_changed(&mut self, split: SplitId, cx: &mut Context<Self>) {
+        self.session.save_layout();
+        // The message being answered is in the chat it sent to before.
+        self.set_reply(split, None, cx);
+        self.sync_views(cx);
+    }
+
     /// What the session hands back for the window to do.
     fn split_command(&mut self, split: &Split, command: SplitCommand, cx: &mut Context<Self>) {
         let id = split.id;
@@ -293,9 +301,7 @@ impl ChatWindow {
                     .map(|multi| multi.active = index)
                     .is_some();
                 if changed {
-                    self.session.save_layout();
-                    self.splits.remove(&id);
-                    self.sync_views(cx);
+                    self.context_changed(id, cx);
                 }
             }
             SplitCommand::SetModerationMode(on) => {
@@ -310,8 +316,8 @@ impl ChatWindow {
             }
             // `ChannelView::clearMessages`: what is shown so far goes away.
             SplitCommand::ClearMessages => {
-                let next = split_channel_name(split)
-                    .and_then(|name| self.session.state.channel(&name))
+                let next = self
+                    .shown_channel(id)
                     .and_then(|channel| channel.messages.iter().map(|m| m.seq + 1).max());
                 if let (Some(next), Some(view)) = (next, self.splits.get_mut(&id)) {
                     view.index.hide_before(next);

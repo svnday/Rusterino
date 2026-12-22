@@ -2,7 +2,7 @@
 //! on, the line under the field, and the chat to open.
 
 use chatterino_core::channel_pick::ChatTarget;
-use chatterino_core::platform::{Platform, split_key};
+use chatterino_core::platform::{Platform, short_name, split_key};
 use chatterino_youtube::Source;
 
 use crate::Session;
@@ -54,6 +54,10 @@ pub fn typed_chat(text: &str) -> Option<String> {
             Source::parse(text).map(|source| Platform::YouTube.key(&source.to_string()))
         }
         Some(_) => twitch_login(text),
+        // Only YouTube's names start like this.
+        None if text.trim().starts_with('@') => {
+            Source::parse(text).map(|source| Platform::YouTube.key(&source.to_string()))
+        }
         None => match split_key(text.trim().trim_start_matches('#')) {
             (Platform::Twitch, _) => twitch_login(text),
             (Platform::YouTube, name) => {
@@ -67,7 +71,44 @@ pub fn typed_chat(text: &str) -> Option<String> {
     }
 }
 
+/// What the empty field of the "Multi" page says.
+pub const MULTI_PLACEHOLDER: &str = "name or link";
+
+/// The site of what is typed where there is no switch, even while it can't
+/// be a chat.
+fn typed_site(text: &str) -> Platform {
+    linked_site(text).unwrap_or_else(|| {
+        let text = text.trim();
+        if text.starts_with('@') {
+            return Platform::YouTube;
+        }
+        split_key(text).0
+    })
+}
+
 impl Session {
+    /// [`Self::add_chat_line`] for the "Multi" page, where names and links
+    /// of every site go in one field.
+    pub fn multi_line(&mut self, text: &str) -> Option<(String, Tone)> {
+        match typed_site(text) {
+            Platform::Kick => None,
+            site => self.add_chat_line(site, short_name(text.trim())),
+        }
+    }
+
+    /// The chat to add to the "Multi" page's list for `text`; `None` when
+    /// it can't be one, or is known not to exist.
+    pub fn multi_chat(&mut self, text: &str) -> Option<String> {
+        let key = typed_chat(text)?;
+        match split_key(&key) {
+            (Platform::YouTube, name) => {
+                let target = self.add_chat_target(Platform::YouTube, name)?;
+                Some(target.key)
+            }
+            _ => Some(key),
+        }
+    }
+
     /// The line under the field while `text` is typed for `site`, looking
     /// it up where needed. Call it whenever the dialog is drawn.
     pub fn add_chat_line(&mut self, site: Platform, text: &str) -> Option<(String, Tone)> {
@@ -151,13 +192,28 @@ mod tests {
             ("youtube:@early", Some("youtube:@early")),
             ("Kick:XQC", Some("kick:xqc")),
             ("kick:", None),
-            ("@early", None),
+            ("@Early", Some("youtube:@early")),
+            ("@", None),
             ("foo.bar", None),
             ("https://example.com/x", None),
             ("two words", None),
             ("", None),
         ] {
             assert_eq!(typed_chat(text).as_deref(), key, "{text}");
+        }
+    }
+
+    #[test]
+    fn unfinished_names_have_a_site() {
+        for (text, site) in [
+            ("xqc", Platform::Twitch),
+            ("two words", Platform::Twitch),
+            ("@", Platform::YouTube),
+            ("youtube:", Platform::YouTube),
+            ("youtu.be/", Platform::YouTube),
+            ("kick:xqc", Platform::Kick),
+        ] {
+            assert_eq!(typed_site(text), site, "{text}");
         }
     }
 

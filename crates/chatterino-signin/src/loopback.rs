@@ -4,9 +4,10 @@
 //! open, so a code counts only with the right path and `state`. Everything
 //! else gets an answer and changes nothing. The one exception, for services
 //! that need it, is a refusal without any `state`
-//! ([`LoopbackOptions::refusals_without_state`]): the worst a stranger can
-//! do with it is make the user press "Sign in" again. Nothing from a
-//! request is ever shown to the user.
+//! ([`LoopbackOptions::refusals_without_state`]): a stranger can end
+//! sign-ins with it, and a program on this computer could then take the port
+//! and the code. Without the PKCE verifier the code is worth nothing. Nothing
+//! from a request is ever shown to the user.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -23,7 +24,7 @@ use crate::page::Page;
 
 /// The longest request that is read. Codes are far shorter, but the browser
 /// sends along the cookies of everything else that runs on this computer.
-const MAX_REQUEST: usize = 256 * 1024;
+const MAX_REQUEST: usize = 1024 * 1024;
 /// How long one connection may take. Browsers open some that they never
 /// use.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);

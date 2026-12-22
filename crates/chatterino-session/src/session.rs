@@ -25,6 +25,7 @@ use crate::Repaint;
 use crate::accounts::{self, Account};
 use crate::emotes::EmoteLoader;
 use crate::twitch_services::TwitchServices;
+use crate::youtube_account::YouTubeAccount;
 
 /// `WindowManager::WINDOW_LAYOUT_FILENAME`.
 pub const WINDOW_LAYOUT_FILENAME: &str = "window-layout.json";
@@ -139,6 +140,8 @@ pub struct Session {
     pub youtube: crate::youtube::YouTubeChats,
     /// The browser extension: docked splits arrive as events.
     pub browser: crate::browser::BrowserExtension,
+    /// The YouTube sign-in, through the user's own Google project.
+    pub youtube_account: YouTubeAccount,
 }
 
 impl Session {
@@ -225,6 +228,8 @@ impl Session {
         state.status = "Connecting...".to_owned();
         state.paints = emotes.badges.paints.clone();
         state.set_logger(Some(logger.clone()));
+        let youtube_account =
+            YouTubeAccount::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
         Self {
             runtime,
             repaint,
@@ -252,6 +257,7 @@ impl Session {
             saved_layout: String::new(),
             youtube,
             browser,
+            youtube_account,
         }
     }
 
@@ -617,6 +623,7 @@ impl Session {
         if let Some(wait) = self.state.flush_membership(Instant::now()) {
             self.repaint.request_repaint_after(wait);
         }
+        self.youtube_account.poll();
         pumped
     }
 
