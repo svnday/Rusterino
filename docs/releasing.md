@@ -45,23 +45,27 @@ There is nothing to do for beta: merging to `master` publishes it.
    ```
 
    Or on GitHub: **Releases > Draft a new release > Choose a tag**, type
-   `rust-v0.2.0`, target `master`, then **Publish release** (the workflow fills
-   in the files; leave the title and notes empty or write your own).
+   `rust-v0.2.0`, target `master`, paste the new changelog section as the
+   notes, then **Publish release**. The workflow adds the files, and puts the
+   download help and the list of pull requests below your notes. Until it is
+   done, the README's download links don't work, because the new release has
+   no files yet.
 
 5. Wait for the **Rust release** workflow
    ([Actions tab](https://github.com/svnday/rusterino/actions/workflows/rust-release.yml))
    to finish, about 15 minutes. It checks that the tag matches the Cargo version
-   (it fails if you skipped step 2), builds the installer and portable zip, and
+   (it fails if you skipped step 3), builds the installer and portable zip, and
    publishes the release as **Latest** with generated release notes.
 
 Within 6 hours (or on their next start) everyone on stable sees the update
-button. You can edit the release notes on GitHub afterwards.
+button. You can edit the release notes on GitHub afterwards. If you pushed the
+tag from PowerShell, paste the new changelog section there.
 
 ## If something goes wrong
 
 - **The workflow failed on "Check the tag matches the Cargo version"**: delete
   the tag (`git push origin :refs/tags/rust-v0.2.0` and `git tag -d rust-v0.2.0`),
-  do step 2, then tag again.
+  do step 3, then tag again.
 - **A release is broken**: publish a fixed one with a higher version. To pull
   a bad release back right away, delete it on the releases page; stable then
   falls back to the previous release, and people who already installed the

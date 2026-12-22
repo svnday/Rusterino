@@ -10,68 +10,50 @@ in the next stable release.
 
 ## Unreleased
 
+## 0.4.0
+
+YouTube and Kick support is new and experimental. Reading, signing in and
+sending have been tried on the real Kick. Mod actions on Kick, and everything
+that needs a YouTube sign-in, haven't been tried on the real sites yet.
+
 - **YouTube live chat** (both renderers): add a YouTube chat with the "+"
   button or the split picker by typing an @handle or pasting a channel or
-  stream link. The line under the field says whether it's live. Reading needs
-  no Google account. A tab for a channel waits for the next stream and joins
-  its chat by itself. Shown are members' badges and emotes, streamer and
-  moderator badges, Super Chats, Super Stickers, memberships and gifts, and
-  what moderators remove. Highlights, ignores, filters and logs work as they
-  do for Twitch.
+  stream link. Reading needs no Google account. The tab waits for the
+  channel's next stream and joins its chat by itself (the link of a scheduled
+  stream opens only that stream). It shows badges and emotes, Super Chats,
+  Super Stickers, memberships and gifts, and what moderators remove.
+  Highlights, ignores, filters and logs work as they do for Twitch.
 - **Kick live chat** (both renderers): add a Kick chat the same way, by
-  typing the channel's name or pasting its link. The line under the field
-  says whether it's live, and the chat can be read without a stream. Reading
-  needs no Kick account. Shown are Kick's badges and emotes, the channel's
-  7TV emotes, name colors, replies, subscriptions and gifts, rewards, Kicks,
-  hosts, pins, chat modes, and what moderators remove. The tab and header
-  show the title and viewers.
-- **Chat and moderate on YouTube** (both renderers): once you're signed in
-  under Settings > YouTube, you can send messages, and mods can use the user
-  card, the message menu, moderation mode and `/timeout`, `/ban`, `/unban` and
-  `/delete` in YouTube chats. The user card shows how many timeouts your quota
-  has left today. Names on YouTube aren't unique, so buttons act on the exact
-  person you clicked, and a typed name that fits more than one person, or
-  nobody, does nothing. Bans you make in Rusterino can be lifted there with the
-  same account, also after a restart. The user card's timeout lengths, and
-  whether it asks before a ban, are under Settings > YouTube.
-- **Chat and moderate on Kick** (both renderers): once you're signed in under
-  Settings > Kick, you can send messages and replies, with Kick's own emotes
-  in the emote picker and completion. Mods can use the user card, moderation
-  mode and `/timeout`, `/ban`, `/unban` and `/delete` in Kick chats. On Kick a
-  timeout lasts from 1 minute to 7 days, so the user card hides other lengths
-  there. A plain number in `/timeout` is seconds, as on Twitch.
-  The user card shows the Kick profile, and how long someone has followed and
-  subscribed. When Kick refuses something, the chat says why.
+  typing the channel's name or pasting its link. Reading needs no Kick
+  account, and works without a stream. It shows Kick's badges and emotes, the
+  channel's 7TV emotes, replies, subscriptions and gifts, rewards, Kicks,
+  hosts, pins, chat modes, and what moderators remove.
+- **Chat and moderate on Kick** (both renderers): sign in under Settings >
+  Kick to send messages and replies. You sign in on Kick's own page, so
+  Rusterino never sees your password. The emote picker and completion have
+  Kick's global emotes, but not a channel's own Kick emotes yet. Mods can use
+  the user card, moderation mode and `/timeout`, `/ban`, `/unban` and
+  `/delete`. Timeouts on Kick last from 1 minute to 7 days.
+- **Chat and moderate on YouTube** (both renderers): connect a free Google
+  project of your own under Settings > YouTube, with a step-by-step guide,
+  then sign in to send messages and use the same mod tools. The page shows how
+  much of the day's YouTube quota is left. YouTube can't undo a timeout, and
+  Rusterino can only lift bans you made in Rusterino.
+- **Twitch, YouTube and Kick in one split** (both renderers): the split
+  picker's "Multi" page takes YouTube and Kick chats too. Paste a link, or
+  type an @handle for YouTube or `kick:name` for Kick; a plain name is a
+  Twitch channel. Messages from the site you aren't sending to have its logo
+  in front, and replies and mod actions go to the chat the message is from.
+  The GPUI renderer now shows every chat of a "Multi" split; before, it showed
+  only the selected one.
 - **Platform logo on tabs** (both renderers): "Show platform logo on tabs"
   (Settings > General > Interface, off by default) puts the Twitch, YouTube
   or Kick logo beside a tab's name.
-- **Twitch, YouTube and Kick in one split** (both renderers): the split
-  picker's "Multi" page takes YouTube and Kick names and links too. By
-  default, messages from the site you aren't sending to have its logo in
-  front. Replies and mod actions go to the chat the message is from. The GPUI
-  renderer now shows every chat of a "Multi" split; before, it showed only the
-  selected one. Deleted messages and those of people who were timed out or
-  banned are now greyed out there too.
-- **YouTube sign-in** (both renderers): the new Settings > YouTube page
-  connects a Google project of your own, with a step-by-step guide, signs you
-  in, and shows how much of the day's YouTube quota is left. Without it,
-  YouTube chats are read-only. Your client secret and sign-in are kept in
-  Windows Credential Manager. The page also chooses whether chats show Super
-  Chats, Super Stickers and memberships. YouTube support is experimental, and
-  the page says what YouTube can't do: undo a timeout, or lift bans made
-  elsewhere.
-- **Kick sign-in** (both renderers): the new Settings > Kick page signs you in
-  on Kick's own page, so Rusterino never sees your password. Kick only lets
-  apps with a server do that, so the sign-in goes through a small one of
-  Rusterino's, which passes it on and doesn't keep it. Your sign-in is kept in
-  Windows Credential Manager. Reading Kick chats still needs no account. Kick
-  support is experimental, and the page says so.
 - **Filtered chats keep their messages** (both renderers): a chat with a
-  filter now keeps up to as many messages that match as other chats keep in
-  all, as in Chatterino. Before, it only showed those among the chat's newest
-  1,000 messages, so in a busy chat they were gone soon. This also goes for
-  tabs in the background. In the GPUI renderer, searching a filtered chat now
-  finds only what it shows.
+  filter now keeps as many matching messages as other chats keep in all, as in
+  Chatterino, also in background tabs. Before, it only showed those among the
+  chat's newest 1,000 messages, so in a busy chat they were gone soon. In the
+  GPUI renderer, searching a filtered chat now finds only what it shows.
 - **Dragging a split is safer** (both renderers): a split you're dragging
   keeps its place in its tab until you drop it. Before, closing or moving a
   tab in the middle of a drag could replace another tab's chats, and in the
@@ -79,6 +61,13 @@ in the next stable release.
   closed. Keys do nothing during a drag, except Escape, which cancels it. A
   dropped split now gets an equal share of the space, whatever size it had
   before, and what you type next goes to it.
+- **See your own timeout or ban** (both renderers): while you're timed out or
+  banned in a Twitch or Kick channel, its empty message box says so and counts
+  down the time left. You can turn this off with "Show my timeout or ban in the
+  message box" (Settings > General > Chat).
+- **Closed pop-out windows stay closed** (GPUI): a popped-out window you
+  closed could come back after every restart or update. One you closed before
+  this update may open once more; close it again and it stays closed.
 
 ## 0.3.0
 
