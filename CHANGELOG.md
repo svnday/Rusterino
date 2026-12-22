@@ -39,6 +39,9 @@ in the next stable release.
 - **Smaller gaps around emotes** (GPUI): emotes made their line, and the space
   above the message, taller than Chatterino does. Now they overlap their line
   a little, as in Chatterino, so messages sit closer together.
+- **"Limit message height" with emotes** (GPUI): a message with an emote could
+  be cut through the middle of a line even when it wasn't too long. Now its
+  lines are counted, as in Chatterino.
 
 ## 0.4.0
 
