@@ -13,12 +13,12 @@ use chatterino_core::user_data::{UserDataStore, notes_preview};
 use chatterino_core::{Channel, ChatState};
 use chatterino_helix::Helix;
 use chatterino_providers::seventv;
-use chatterino_session::Repaint;
+use chatterino_session::card_tools::CardTools;
 pub use chatterino_session::user_card::CardAction;
 use chatterino_session::user_card::{
     CardInfo, CardLoader, FetchOptions, localize_number, viewercard_url,
 };
-use chatterino_settings::TimeoutButton;
+use chatterino_session::{Repaint, Session};
 use eframe::egui::{self, Color32, RichText, vec2};
 use tokio::runtime::Handle;
 
@@ -37,9 +37,9 @@ const VIEW_ID_BASE: u64 = u64::MAX / 2;
 
 /// What the app knows that the cards need each frame.
 pub struct CardEnv<'a> {
+    pub session: &'a Session,
     pub state: &'a ChatState,
     pub my_login: Option<&'a str>,
-    pub timeout_buttons: &'a [TimeoutButton],
     /// `/behaviour/autoCloseUserPopup`
     pub auto_close: bool,
     pub blacklist: &'a [BlacklistUser],
@@ -51,10 +51,6 @@ pub struct CardEnv<'a> {
     /// Streamer mode is on and `/streamerMode/hideUsercardAvatars` is set:
     /// the streamer mode picture is shown instead (`loadCurrentAvatar`).
     pub hide_avatar: bool,
-    /// `/misc/showPronouns`
-    pub show_pronouns: bool,
-    /// `/misc/displaySevenTVAnimatedProfile`
-    pub show_seventv_avatar: bool,
     /// Technorino `/misc/stvUsercardButton`: the "7TV User" button.
     pub seventv_button: bool,
     /// `/misc/logsUrl`, for the Logs button (see [`logs_url`]).
@@ -92,12 +88,28 @@ struct Card {
     notes_dialog: Option<NotesDialog>,
     notes_cache: egui_commonmark::CommonMarkCache,
     confirm_block: bool,
+    confirm_ban: bool,
     pinned: bool,
     open: bool,
     /// The size it opened at; the window is only told this once.
     size: egui::Vec2,
     /// Its own window (`UserInfoPopup` is a top-level window in C++).
     window: crate::popup_viewport::DialogWindow,
+}
+
+impl Card {
+    /// Whether it asks something before going on.
+    fn is_asking(&self) -> bool {
+        self.confirm_block || self.confirm_ban
+    }
+
+    /// Does what a moderation button or hotkey says, or asks first.
+    fn moderate(&mut self, action: CardAction, actions: &mut Vec<CardAction>) {
+        match action {
+            CardAction::ConfirmBan => self.confirm_ban = true,
+            action => actions.push(action),
+        }
+    }
 }
 
 impl std::ops::Deref for Card {
@@ -175,19 +187,12 @@ impl UserCards {
 
     /// `ChannelView::showUserInfoPopup` and `UserInfoPopup::setData`:
     /// `name` may be `id:<user id>`.
-    pub fn open(&mut self, name: &str, channel: &str, split: SplitId, env: &CardEnv) {
+    pub fn open(&mut self, name: &str, channel: &str, split: SplitId, session: &Session) {
         let id = self.next_id;
         self.next_id += 1;
-        let info = CardInfo::new(id, name, channel, split, env.show_pronouns);
-        self.loader.fetch(
-            &info,
-            &FetchOptions {
-                state: env.state,
-                my_login: env.my_login,
-                show_pronouns: env.show_pronouns,
-                show_seventv_avatar: env.show_seventv_avatar,
-            },
-        );
+        let info = session.new_card(id, name, channel, split);
+        self.loader
+            .fetch(&info, &FetchOptions::from_session(session));
         // QPoint offset(width / 3, height / 5) from the cursor, on the
         // screen: the card can open from any window.
         self.cards.push(Card {
@@ -195,6 +200,7 @@ impl UserCards {
             notes_dialog: None,
             notes_cache: Default::default(),
             confirm_block: false,
+            confirm_ban: false,
             pinned: false,
             open: true,
             size: self.size,
@@ -274,15 +280,14 @@ impl UserCards {
                     NotesResult::Cancel => card.notes_dialog = None,
                 }
             }
-            // Escape goes to the notes editor or the block confirmation
-            // first.
-            if shown.close_requested || (shown.escape && !editing_notes && !card.confirm_block) {
+            // Escape goes to the notes editor or a confirmation first.
+            if shown.close_requested || (shown.escape && !editing_notes && !card.is_asking()) {
                 open = false;
             }
             // The "Automatically close usercard when it loses focus" setting.
             if env.auto_close
                 && !card.pinned
-                && !card.confirm_block
+                && !card.is_asking()
                 && !editing_notes
                 && shown.focus_lost
             {
@@ -344,12 +349,10 @@ fn popup_hotkeys(ui: &egui::Ui, card: &mut Card, env: &CardEnv, actions: &mut Ve
             chatterino_session::hotkeys::popup_pressed(env.hotkeys, name, m.ctrl, m.alt, m.shift)
         {
             match action {
-                "execModeratorAction" => {
-                    match card.moderator_action(arguments, env.timeout_buttons) {
-                        Ok(action) => actions.push(action),
-                        Err(err) => tracing::warn!("{err}"),
-                    }
-                }
+                "execModeratorAction" => match env.session.card_hotkey(&card.info, arguments) {
+                    Ok(action) => card.moderate(action, actions),
+                    Err(err) => tracing::warn!("{err}"),
+                },
                 "pin" => card.pinned = !card.pinned,
                 _ => {}
             }
@@ -386,10 +389,9 @@ fn card_ui(
     let channel = env.state.channel(&card.channel);
     let is_myself = card.is_myself(env.my_login);
     let is_broadcaster = card.is_broadcaster(env.my_login);
-    let has_mod_rights = is_broadcaster || channel.is_some_and(|c| c.is_mod);
-    // Not under the block confirmation or a menu (Qt's modal boxes and
-    // menus take the keys).
-    if !card.confirm_block && !ui.ctx().any_popup_open() {
+    // Not under a confirmation or a menu (Qt's modal boxes and menus take
+    // the keys).
+    if !card.is_asking() && !ui.ctx().any_popup_open() {
         popup_hotkeys(ui, card, env, actions);
     }
 
@@ -507,7 +509,7 @@ fn card_ui(
                     copy,
                     "Copy ID",
                 );
-                if env.name_history_button && !card.user_name.is_empty() {
+                if env.name_history_button && card.is_twitch_user() && !card.user_name.is_empty() {
                     name_history_button(ui, card, requests);
                 }
                 // The pin only exists when the card closes by itself.
@@ -653,39 +655,9 @@ fn card_ui(
     }
 
     // Third line: TimeoutWidget, for moderators.
-    if has_mod_rights && !is_myself {
+    if let Some(tools) = env.session.card_tools(&card.info) {
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            let titled = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(title).color(Color32::from_gray(0xbb)));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        add(ui);
-                    });
-                });
-            };
-            let button = |text: &str| egui::Button::new(text).min_size(vec2(40.0, 32.0));
-            titled(ui, "Unban", &mut |ui| {
-                if ui.add(button("✔")).on_hover_text("Unban").clicked() {
-                    actions.push(card.command("/unban"));
-                }
-            });
-            titled(ui, "Timeouts", &mut |ui| {
-                for b in env.timeout_buttons {
-                    let text = format!("{}{}", b.amount, b.unit);
-                    if ui.add(button(&text)).clicked() {
-                        actions.push(card.timeout_command(b));
-                    }
-                }
-            });
-            titled(ui, "Ban", &mut |ui| {
-                if ui.add(button("🚫")).on_hover_text("Ban").clicked() {
-                    actions.push(card.command("/ban"));
-                }
-            });
-        });
+        moderation_tools(ui, card, &tools, actions);
     }
     ui.separator();
 
@@ -694,6 +666,7 @@ fn card_ui(
     if card.logs.shown && env.logs_view {
         logs_ui(ui, card, env, requests);
         block_confirmation(ui, card, block_changes);
+        ban_confirmation(ui, card, actions);
         return;
     }
     let mut messages = Channel::new(&card.channel);
@@ -721,6 +694,94 @@ fn card_ui(
     }
 
     block_confirmation(ui, card, block_changes);
+    ban_confirmation(ui, card, actions);
+}
+
+/// `TimeoutWidget`: the buttons someone with mod rights gets, and what
+/// there is to say about them.
+fn moderation_tools(
+    ui: &mut egui::Ui,
+    card: &mut Card,
+    tools: &CardTools,
+    actions: &mut Vec<CardAction>,
+) {
+    if tools.unban.is_some() || tools.ban || !tools.timeouts.is_empty() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let titled = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(title).color(Color32::from_gray(0xbb)));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        add(ui);
+                    });
+                });
+            };
+            let button = |text: &str| egui::Button::new(text).min_size(vec2(40.0, 32.0));
+            if let Some(enabled) = tools.unban {
+                titled(ui, "Unban", &mut |ui| {
+                    let unban = ui.add_enabled(enabled, button("✔"));
+                    if unban.on_hover_text("Unban").clicked() {
+                        actions.push(card.command("/unban"));
+                    }
+                });
+            }
+            if !tools.timeouts.is_empty() {
+                titled(ui, "Timeouts", &mut |ui| {
+                    for b in &tools.timeouts {
+                        let text = format!("{}{}", b.amount, b.unit);
+                        if ui.add(button(&text)).clicked() {
+                            actions.push(card.timeout_command(b));
+                        }
+                    }
+                });
+            }
+            if tools.ban {
+                titled(ui, "Ban", &mut |ui| {
+                    if ui.add(button("🚫")).on_hover_text("Ban").clicked() {
+                        card.moderate(tools.ban_action(&card.info), actions);
+                    }
+                });
+            }
+        });
+    }
+    for line in &tools.lines {
+        let color = if line.warning {
+            ui.visuals().warn_fg_color
+        } else {
+            Color32::from_gray(0xbb)
+        };
+        ui.add(egui::Label::new(RichText::new(&line.text).color(color)).wrap());
+        if let Some((label, url)) = &line.link
+            && ui.link(*label).clicked()
+        {
+            open_url(url);
+        }
+    }
+}
+
+/// Asks before a ban (Rusterino's own).
+fn ban_confirmation(ui: &egui::Ui, card: &mut Card, actions: &mut Vec<CardAction>) {
+    if !card.confirm_ban {
+        return;
+    }
+    egui::Window::new(format!("Banning {}", card.name))
+        .id(egui::Id::unique(("usercard-ban", card.id)))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ui.ctx(), |ui| {
+            ui.label(CardTools::ban_question(&card.info));
+            ui.horizontal(|ui| {
+                if ui.button("Ban").clicked() {
+                    card.confirm_ban = false;
+                    actions.push(card.command("/ban"));
+                }
+                if ui.button("Cancel").clicked() {
+                    card.confirm_ban = false;
+                }
+            });
+        });
 }
 
 /// The block confirmation (`QMessageBox::warning`).

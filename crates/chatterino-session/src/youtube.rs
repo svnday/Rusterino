@@ -14,7 +14,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
 use crate::Repaint;
-use crate::youtube_message::Show;
+use crate::youtube_message::{Me, Show};
 
 /// How long typing has to pause before the name is looked up.
 pub(crate) const TYPING_PAUSE: Duration = Duration::from_millis(400);
@@ -32,6 +32,8 @@ struct Open {
     serial: u64,
     /// What is live there, with its chat open.
     stream: Option<Stream>,
+    /// Whose channel it is (`UC…`), also while nothing is live.
+    owner_id: Option<String>,
     /// The line last shown about it, so it isn't repeated.
     last_line: String,
 }
@@ -102,6 +104,8 @@ pub struct YouTubeChats {
     events: (Sender<ChatEvent>, Receiver<ChatEvent>),
     preview: Option<Preview>,
     previews: (Sender<Previewed>, Receiver<Previewed>),
+    /// Who is signed in.
+    pub(crate) me: Option<Me>,
 }
 
 impl YouTubeChats {
@@ -115,12 +119,18 @@ impl YouTubeChats {
             events: channel(),
             preview: None,
             previews: channel(),
+            me: None,
         }
     }
 
     /// What is live in an open chat; `None` while nothing is.
     pub fn stream(&self, key: &str) -> Option<&Stream> {
         self.open.get(key)?.stream.as_ref()
+    }
+
+    /// Whose chat an open one is (`UC…`), once YouTube said so.
+    pub fn owner_id(&self, key: &str) -> Option<&str> {
+        self.open.get(key)?.owner_id.as_deref()
     }
 
     /// The stream that is live in a chat, or else the page it is read from.
@@ -185,6 +195,7 @@ impl YouTubeChats {
                 _chat: chat,
                 serial,
                 stream: None,
+                owner_id: None,
                 last_line: String::new(),
             },
         );
@@ -324,11 +335,17 @@ impl YouTubeChats {
                     _ => "Joined the chat.",
                 };
                 let line = line.to_owned();
+                if stream.channel_id.is_some() {
+                    open.owner_id.clone_from(&stream.channel_id);
+                }
                 open.stream = Some(stream);
                 line
             }
             Event::Waiting(stream) => {
                 open.stream = None;
+                if stream.channel_id.is_some() {
+                    open.owner_id.clone_from(&stream.channel_id);
+                }
                 if !stream.channel_name.is_empty() {
                     channel.update_display_name(&stream.channel_name);
                 }
@@ -346,7 +363,8 @@ impl YouTubeChats {
                 "YouTube has no channel or stream with this name.".to_owned()
             }
             Event::Chat { actions, history } => {
-                crate::youtube_message::apply(state, key, actions, history, show);
+                let me = self.me.as_ref();
+                crate::youtube_message::apply(state, key, actions, history, (show, me));
                 return;
             }
         };

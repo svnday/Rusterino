@@ -13,7 +13,9 @@ use chatterino_core::layout::SplitId;
 use chatterino_core::user_data::notes_preview;
 use chatterino_providers::seventv;
 use chatterino_session::card_extras::{NameHistory, lurkology_day_url};
+use chatterino_session::card_tools::{CardLine, CardTools};
 use chatterino_session::commands::{self, CommandHost, logs_url};
+use chatterino_session::split_menu::open_url;
 use chatterino_session::streamer_mode;
 use chatterino_session::user_card::{
     CardAction, CardInfo, CardLoader, FetchOptions, localize_number, set_whisper_target,
@@ -35,6 +37,8 @@ use crate::message::theme_color;
 
 const AVATAR_SIZE: f32 = 100.0;
 const CARD_SIZE: (f32, f32) = (420.0, 600.0);
+/// Few timeouts left today.
+const WARNING: u32 = 0xff_b74d;
 
 /// One open card.
 pub(super) struct CardDialog {
@@ -44,6 +48,8 @@ pub(super) struct CardDialog {
     list: ListState,
     /// The block confirmation (`QMessageBox::warning`) is open.
     confirm_block: bool,
+    /// So is the one for a ban.
+    confirm_ban: bool,
     /// The pin: not closed when it loses focus.
     pinned: bool,
     /// The avatar's right-click menu is open.
@@ -87,13 +93,14 @@ impl CardDialog {
         &mut self.selection
     }
 
-    /// Escape closes the notes editor, the block confirmation or the
-    /// avatar menu first, then the card.
+    /// Escape closes the notes editor, a confirmation or the avatar menu
+    /// first, then the card.
     pub(super) fn escape(&mut self) -> bool {
         if self.notes.take().is_some() {
             return false;
         }
         if std::mem::take(&mut self.confirm_block)
+            || std::mem::take(&mut self.confirm_ban)
             || std::mem::take(&mut self.avatar_menu)
             || std::mem::take(&mut self.info.name_history_open)
             || std::mem::take(&mut self.logs_periods_menu)
@@ -106,7 +113,7 @@ impl CardDialog {
     /// "Automatically close usercard when it loses focus", unless pinned
     /// or asking something.
     pub(super) fn closes_on_focus_loss(&self) -> bool {
-        !self.pinned && !self.confirm_block && self.notes.is_none()
+        !self.pinned && !self.confirm_block && !self.confirm_ban && self.notes.is_none()
     }
 }
 
@@ -134,8 +141,7 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) {
         let id = self.dialogs.next_id();
-        let show_pronouns = self.session.settings.get(&keys::SHOW_PRONOUNS);
-        let info = CardInfo::new(id, user, channel, split, show_pronouns);
+        let info = self.session.new_card(id, user, channel, split);
         let loader = self.card_loader.get_or_insert_with(|| {
             CardLoader::new(
                 self.session.runtime.clone(),
@@ -152,6 +158,7 @@ impl ChatWindow {
             shown: Vec::new(),
             list,
             confirm_block: false,
+            confirm_ban: false,
             pinned: false,
             avatar_menu: false,
             notes: None,
@@ -305,7 +312,6 @@ impl ChatWindow {
         let auto_close = settings.get(&keys::AUTO_CLOSE_USER_POPUP);
         let seventv_button = settings.get(&keys::STV_USERCARD_BUTTON);
         let template = settings.get(&keys::LOGS_URL);
-        let timeout_buttons = settings.get(&keys::TIMEOUT_BUTTONS);
         let blacklist = self.session.state.highlight_settings().blacklist.clone();
         let logged_in = my_login.is_some();
         let tip_bg = theme_color(self.theme.window.background);
@@ -323,7 +329,6 @@ impl ChatWindow {
             loader.update_logs(&mut card.info);
         }
         let source = self.session.state.channel(&card.info.channel);
-        let has_mod_rights = card.info.is_broadcaster(my_login) || source.is_some_and(|c| c.is_mod);
         let mut messages = card.info.messages(source, hide_similar);
         // `scrollbackUsercardLimit`: the newest ones stay.
         messages.drain(..messages.len().saturating_sub(usercard_limit));
@@ -489,7 +494,7 @@ impl ChatWindow {
             .child(div().text_color(dim).child(SharedString::from(id_label)))
             .child(copy("copy-id", id_copy, "Copy ID"));
         // Moltorino's "aka" button: the user's past logins.
-        if name_history_button && !info.user_name.is_empty() {
+        if name_history_button && info.is_twitch_user() && !info.user_name.is_empty() {
             let have_id = !info.user_id.is_empty();
             let mut aka = button(
                 "aka".into(),
@@ -700,7 +705,7 @@ impl ChatWindow {
         }
 
         // Third line: the timeout buttons, for moderators.
-        if has_mod_rights && !is_myself {
+        if let Some(tools) = self.session.card_tools(info) {
             let titled = |title: &'static str, buttons: Div| {
                 div()
                     .flex()
@@ -709,26 +714,31 @@ impl ChatWindow {
                     .child(div().text_color(dim).child(title))
                     .child(buttons)
             };
-            let square = |name: SharedString, label: SharedString| {
-                button(name, label, true)
+            let square = |name: SharedString, label: SharedString, enabled: bool| {
+                button(name, label, enabled)
                     .min_w(px(40.0))
                     .h(px(32.0))
                     .flex()
                     .items_center()
                     .justify_center()
             };
-            let unban = square("unban".into(), "✔".into())
-                .tooltip(self.tip("Unban"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.with_card(id, cx, |card| Some(card.info.command("/unban")));
-                }));
+            let unban = tools.unban.map(|enabled| {
+                square("unban".into(), "✔".into(), enabled).when(enabled, |unban| {
+                    unban
+                        .tooltip(self.tip("Unban"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.with_card(id, cx, |card| Some(card.info.command("/unban")));
+                        }))
+                })
+            });
             let mut timeouts = div().flex();
-            for (i, b) in timeout_buttons.iter().enumerate() {
-                let b = b.clone();
+            let has_timeouts = !tools.timeouts.is_empty();
+            for (i, b) in tools.timeouts.into_iter().enumerate() {
                 timeouts = timeouts.child(
                     square(
                         SharedString::from(format!("timeout-{i}")),
                         format!("{}{}", b.amount, b.unit).into(),
+                        true,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let b = b.clone();
@@ -736,19 +746,35 @@ impl ChatWindow {
                     })),
                 );
             }
-            let ban = square("ban".into(), "🚫".into())
+            let confirm = tools.confirm_ban;
+            let ban = square("ban".into(), "🚫".into(), true)
                 .tooltip(self.tip("Ban"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.with_card(id, cx, |card| Some(card.info.command("/ban")));
+                    this.with_card(id, cx, |card| {
+                        card.confirm_ban = confirm;
+                        (!confirm).then(|| card.info.command("/ban"))
+                    });
                 }));
-            body = body.child(div().h(px(1.0)).bg(border)).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(16.0))
-                    .child(titled("Unban", div().flex().child(unban)))
-                    .child(titled("Timeouts", timeouts))
-                    .child(titled("Ban", div().flex().child(ban))),
+            body = body.child(div().h(px(1.0)).bg(border));
+            if unban.is_some() || has_timeouts || tools.ban {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(16.0))
+                        .children(unban.map(|unban| titled("Unban", div().flex().child(unban))))
+                        .when(has_timeouts, |row| row.child(titled("Timeouts", timeouts)))
+                        .when(tools.ban, |row| {
+                            row.child(titled("Ban", div().flex().child(ban)))
+                        }),
+                );
+            }
+            body = body.children(
+                tools
+                    .lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, line)| self.card_line(i, line)),
             );
         }
 
@@ -810,7 +836,32 @@ impl ChatWindow {
             .into_any_element()
     }
 
-    /// What sits on top of a card: the notes editor, the block
+    /// A line under the moderation buttons.
+    fn card_line(&self, index: usize, line: CardLine) -> Div {
+        let colors = &self.theme.messages.text_colors;
+        let link = line.link.map(|(label, url)| {
+            div()
+                .id(("card-line-link", index))
+                .cursor_pointer()
+                .text_color(theme_color(colors.link))
+                .hover(|style| style.underline())
+                .child(label)
+                .on_click(move |_, _, _| open_url(&url))
+        });
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(6.0))
+            .text_color(if line.warning {
+                gpui::rgb(WARNING)
+            } else {
+                theme_color(colors.system)
+            })
+            .child(SharedString::from(line.text))
+            .children(link)
+    }
+
+    /// What sits on top of a card: the notes editor, the block or ban
     /// confirmation or the avatar's menu.
     fn card_overlay(
         &self,
@@ -898,6 +949,31 @@ impl ChatWindow {
                                 move |this, _, _, cx| {
                                     this.with_card(id, cx, |card| {
                                         card.confirm_block = false;
+                                        None
+                                    });
+                                },
+                            ))),
+                    ),
+            );
+        }
+        if card.confirm_ban {
+            return Some(
+                panel(format!("Banning {}", card.info.name))
+                    .child(SharedString::from(CardTools::ban_question(&card.info)))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.0))
+                            .child(action("Ban").on_click(cx.listener(move |this, _, _, cx| {
+                                this.with_card(id, cx, |card| {
+                                    card.confirm_ban = false;
+                                    Some(card.info.command("/ban"))
+                                });
+                            })))
+                            .child(action("Cancel").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.with_card(id, cx, |card| {
+                                        card.confirm_ban = false;
                                         None
                                     });
                                 },

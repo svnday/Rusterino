@@ -1,6 +1,7 @@
 //! UI-free parts of a message's right-click menu
 //! (`ChannelView::addContextMenuItems`) that both renderers share.
 
+use chatterino_core::platform::Platform;
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_settings::{Settings, keys};
 
@@ -67,6 +68,12 @@ pub fn search(settings: &Settings, selection: &str) -> Option<(String, String)> 
         label.push_str(" in private mode");
     }
     Some((format!("{url}{}", percent_encode(selection.trim())), label))
+}
+
+/// Whether the site of the chat `channel` has pinned messages that
+/// Rusterino can set: the ones of [`PIN_ITEMS`] and [`UNPIN_ITEM`].
+pub fn has_pins(channel: &str) -> bool {
+    Platform::of(channel) == Platform::Twitch
 }
 
 /// "Moderate": delete the message, pin it for a while, unpin it; run

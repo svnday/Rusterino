@@ -29,19 +29,19 @@ use chatterino_core::completion::{
 };
 use chatterino_core::input_history::{HistorySearch, InputHistory, SearchStatus};
 use chatterino_core::{Channel, Message};
+use chatterino_session::{Placeholder, message_limit};
 use chatterino_settings::enums::MessageOverflow;
 use eframe::egui::{self, Key, Modifiers, vec2};
 
 use crate::emote_popup::EmotePopup;
 use crate::images::ImageStore;
 
-/// `TWITCH_MESSAGE_LIMIT`, in characters.
-pub const TWITCH_MESSAGE_LIMIT: usize = 500;
-
 /// How the box looks, from the settings (`showMessageLength`,
 /// `showSendButton`, `messageOverflow`) and the theme.
 #[derive(Clone, Copy)]
 pub struct InputStyle {
+    /// The most characters a message can have (`TWITCH_MESSAGE_LIMIT`).
+    pub limit: usize,
     pub show_length: bool,
     pub show_send_button: bool,
     pub overflow: MessageOverflow,
@@ -61,6 +61,7 @@ pub struct InputStyle {
 impl Default for InputStyle {
     fn default() -> Self {
         Self {
+            limit: message_limit(""),
             show_length: false,
             show_send_button: false,
             overflow: MessageOverflow::Highlight,
@@ -80,6 +81,7 @@ fn color_spans(
     text: &str,
     reply_prefix: Option<&str>,
     overflow: MessageOverflow,
+    limit: usize,
 ) -> Vec<(std::ops::Range<usize>, SpanKind)> {
     let mut spans = Vec::new();
     let chars = text.chars().count();
@@ -90,11 +92,8 @@ fn color_spans(
         prefix_end = chars.min(prefix.chars().count() + 1);
         spans.push((0..prefix_end, SpanKind::ReplyPrefix));
     }
-    if overflow == MessageOverflow::Highlight && chars > TWITCH_MESSAGE_LIMIT {
-        spans.push((
-            TWITCH_MESSAGE_LIMIT.max(prefix_end)..chars,
-            SpanKind::Overflow,
-        ));
+    if overflow == MessageOverflow::Highlight && chars > limit {
+        spans.push((limit.max(prefix_end)..chars, SpanKind::Overflow));
     }
     spans
 }
@@ -179,6 +178,76 @@ pub enum InputAction {
     Send { keep_input: bool },
     /// `selectReplyTarget`: reply to the next older (or newer) message.
     SelectReplyTarget { older: bool },
+    /// The link in the empty box's text was clicked.
+    OpenHintLink,
+}
+
+/// A text for the empty box without a link.
+pub fn plain_hint(text: impl Into<String>) -> Placeholder {
+    Placeholder {
+        text: text.into(),
+        link: None,
+    }
+}
+
+/// `hint` with its link drawn as one.
+fn hint_job(ui: &egui::Ui, hint: &Placeholder) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let normal = egui::TextFormat::simple(font.clone(), ui.visuals().weak_text_color());
+    let color = ui.visuals().hyperlink_color;
+    let link = egui::TextFormat {
+        underline: egui::Stroke::new(1.0, color),
+        ..egui::TextFormat::simple(font, color)
+    };
+    let (before, words, after) = hint.parts();
+    let mut job = egui::text::LayoutJob::default();
+    for (text, format) in [(before, normal.clone()), (words, link), (after, normal)] {
+        if !text.is_empty() {
+            job.append(text, 0.0, format);
+        }
+    }
+    job
+}
+
+/// Where the characters `range` of `galley` are, one rect for each row.
+fn char_rects(galley: &egui::Galley, range: &std::ops::Range<usize>) -> Vec<egui::Rect> {
+    let mut at = 0;
+    let mut rects = Vec::new();
+    for row in &galley.rows {
+        let glyphs = row.glyphs.iter().enumerate();
+        let rect = glyphs
+            .filter(|(i, _)| range.contains(&(at + i)))
+            .map(|(_, glyph)| glyph.logical_rect().translate(row.pos.to_vec2()))
+            .reduce(egui::Rect::union);
+        rects.extend(rect);
+        at += row.glyphs.len();
+    }
+    rects
+}
+
+/// The clickable link of `hint`, drawn in `area` by the text box `id`.
+fn hint_link_clicked(ui: &egui::Ui, id: egui::Id, hint: &Placeholder, area: egui::Rect) -> bool {
+    let (before, words, _) = hint.parts();
+    if words.is_empty() {
+        return false;
+    }
+    let mut job = hint_job(ui, hint);
+    // It wrapped in the box at this width.
+    job.wrap.max_width = area.width() + 0.5;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let start = before.chars().count();
+    let rects = char_rects(&galley, &(start..start + words.chars().count()));
+    let mut clicked = false;
+    for (row, rect) in rects.into_iter().enumerate() {
+        let rect = rect.translate(area.min.to_vec2());
+        let response = ui
+            .interact(rect, id.with(("hint-link", row)), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), words));
+        clicked |= response.clicked();
+    }
+    clicked
 }
 
 /// The message a reply goes to (`replyTarget_`).
@@ -444,7 +513,7 @@ impl SplitInput {
         &mut self,
         ui: &mut egui::Ui,
         id: egui::Id,
-        hint: &str,
+        hint: &Placeholder,
         mut completion: Option<CompletionInput<'_>>,
     ) -> Option<InputAction> {
         let ctx = ui.ctx().clone();
@@ -471,6 +540,7 @@ impl SplitInput {
         }
 
         let mut open_picker = false;
+        let mut link_clicked = false;
         let style = self.style;
         let reply_prefix = self
             .reply
@@ -494,7 +564,8 @@ impl SplitInput {
                     let text = text.as_str();
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let normal = ui.visuals().text_color();
-                    let spans = color_spans(text, reply_prefix.as_deref(), style.overflow);
+                    let spans =
+                        color_spans(text, reply_prefix.as_deref(), style.overflow, style.limit);
                     let mut job = egui::text::LayoutJob::default();
                     job.wrap.max_width = wrap;
                     let format = |(color, found): (egui::Color32, bool)| {
@@ -539,9 +610,14 @@ impl SplitInput {
                     + if send_wait.is_some() { 48.0 } else { 0.0 };
                 let width = ui.available_width() - reserved;
                 let scrolls = self.text_height >= MAX_TEXT_HEIGHT;
+                let empty = self.text.is_empty();
+                let hint_text = match hint.link {
+                    Some(_) => egui::WidgetText::from(hint_job(ui, hint)),
+                    None => hint.text.as_str().into(),
+                };
                 let edit = egui::TextEdit::multiline(&mut self.text)
                     .id(id)
-                    .hint_text(hint)
+                    .hint_text(hint_text)
                     .desired_rows(1)
                     // A roomier box than egui's default.
                     .margin(egui::Margin {
@@ -569,7 +645,11 @@ impl SplitInput {
                         .show(ui, |ui| ui.add(edit))
                         .inner
                 } else {
-                    ui.add(edit)
+                    let shown = edit.show(ui);
+                    if empty {
+                        link_clicked = hint_link_clicked(ui, id, hint, shown.text_clip_rect);
+                    }
+                    shown.response.response
                 };
                 let text_height = response.rect.height().min(MAX_TEXT_HEIGHT);
                 if text_height != self.text_height {
@@ -581,7 +661,7 @@ impl SplitInput {
                 let length = self.text.trim().chars().count();
                 if style.show_length && length > 0 {
                     let mut label = egui::RichText::new(length.to_string()).small();
-                    label = if length > TWITCH_MESSAGE_LIMIT {
+                    label = if length > style.limit {
                         label.color(egui::Color32::RED)
                     } else {
                         label.weak()
@@ -631,11 +711,20 @@ impl SplitInput {
         if send_clicked {
             action = Some(InputAction::Send { keep_input: false });
         }
+        if link_clicked {
+            action = Some(InputAction::OpenHintLink);
+        }
 
         // Typing or moving the cursor ends a Tab completion and updates the
         // popup (`onTextChanged`, `onCursorPositionChanged`).
         let cursor_now = cursor(&ctx, id).unwrap_or_else(|| self.text.chars().count());
         let now = (self.text.clone(), cursor_now);
+        // Changing the context of a merged split can lower the limit, but
+        // only typing cuts what is already there.
+        let edited = self
+            .last
+            .as_ref()
+            .is_none_or(|(text, _)| *text != self.text);
         if self.last.as_ref() != Some(&now) {
             self.tab = None;
             self.last = Some(now);
@@ -666,11 +755,12 @@ impl SplitInput {
         }
         // `shouldPreventInput` (`editTextChanged`): text past the limit is
         // cut off and the cursor moves to the end.
-        if style.overflow == MessageOverflow::Prevent
-            && self.text.chars().count() > TWITCH_MESSAGE_LIMIT
+        if edited
+            && style.overflow == MessageOverflow::Prevent
+            && self.text.chars().count() > style.limit
         {
-            self.text = self.text.chars().take(TWITCH_MESSAGE_LIMIT).collect();
-            self.set_text_cursor(&ctx, id, TWITCH_MESSAGE_LIMIT);
+            self.text = self.text.chars().take(style.limit).collect();
+            self.set_text_cursor(&ctx, id, style.limit);
         }
         action
     }
@@ -1164,18 +1254,66 @@ mod style_tests {
 
     #[test]
     fn greys_the_reply_prefix_and_marks_overflow() {
+        let limit = message_limit("forsen");
+        let color_spans = |text: &str, prefix, overflow| color_spans(text, prefix, overflow, limit);
         let spans = color_spans("@bob hi", Some("@bob"), MessageOverflow::Highlight);
         assert_eq!(spans, [(0..5, SpanKind::ReplyPrefix)]);
         // Only a prefix followed by a space (or alone) counts.
         assert!(color_spans("@bobby hi", Some("@bob"), MessageOverflow::Highlight).is_empty());
-        let long = "a".repeat(TWITCH_MESSAGE_LIMIT + 3);
+        let long = "a".repeat(limit + 3);
         assert_eq!(
             color_spans(&long, None, MessageOverflow::Highlight),
-            [(
-                TWITCH_MESSAGE_LIMIT..TWITCH_MESSAGE_LIMIT + 3,
-                SpanKind::Overflow
-            )]
+            [(limit..limit + 3, SpanKind::Overflow)]
         );
         assert!(color_spans(&long, None, MessageOverflow::Allow).is_empty());
+    }
+
+    #[test]
+    fn the_link_in_an_empty_box_can_be_clicked() {
+        let hint = Placeholder {
+            text: "Read-only. Set up YouTube in Settings > YouTube to chat".to_owned(),
+            link: Some("Settings > YouTube"),
+        };
+        // Wide, and so narrow that the text wraps.
+        for width in [600.0, 130.0] {
+            let ctx = egui::Context::default();
+            let mut input = SplitInput::default();
+            let id = egui::Id::unique("box");
+            let mut frame = |events: Vec<egui::Event>| {
+                let mut action = None;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 300.0));
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    action = input.show(ui, id, &hint, None);
+                });
+                out.textures_delta.clear();
+                action
+            };
+            let mut click = |at: egui::Pos2| {
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                frame(vec![egui::Event::PointerMoved(at)]);
+                frame(vec![button(true)]);
+                frame(vec![button(false)])
+            };
+            click(egui::Pos2::ZERO);
+            let rect = |n: usize| ctx.read_response(id.with(("hint-link", n))).map(|r| r.rect);
+            let link = rect(0).unwrap();
+            assert_eq!(rect(1).is_some(), width < 200.0);
+            assert_eq!(click(link.center()), Some(InputAction::OpenHintLink));
+            assert!(!ctx.memory(|m| m.has_focus(id)));
+            // Next to it, the box takes the click.
+            let row = ctx.read_response(id).unwrap().rect.left_top() + vec2(10.0, 12.0);
+            assert_eq!(click(row), None);
+            assert!(ctx.memory(|m| m.has_focus(id)));
+        }
     }
 }

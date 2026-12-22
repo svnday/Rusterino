@@ -24,7 +24,7 @@ use tokio::runtime::Handle;
 use crate::card_extras::{
     Load, LogSearch, NameHistory, NameHistoryCache, UserLogs, logs_error, name_history_entries,
 };
-use crate::{Repaint, Session};
+use crate::{Repaint, Session, people};
 use chatterino_providers::zonian::{self, LogPage, Period};
 
 pub const TEXT_UNAVAILABLE: &str = "(not available)";
@@ -55,6 +55,8 @@ pub enum CardAction {
     SystemMessage { channel: String, text: String },
     /// OK in the notes editor (`UserDataController::setUserNotes`).
     SetNotes { user_id: String, notes: String },
+    /// Ask whether to ban the user, and then [`CardInfo::command`] "/ban".
+    ConfirmBan,
 }
 
 /// A finished request, for the card it was made for.
@@ -170,7 +172,7 @@ impl CardInfo {
             user_name,
             user_id,
             channel: channel.to_owned(),
-            title: format!("{name}'s Usercard - {}", platform::tag(channel)),
+            title: title(name, channel),
             name: name.to_owned(),
             localized_name: None,
             id_label: (String::new(), String::new()),
@@ -198,6 +200,35 @@ impl CardInfo {
         }
     }
 
+    /// For someone on another site than Twitch, whom only the chat knows:
+    /// who that is, as a name alone doesn't say it for sure. The ID stays
+    /// empty when more than one person in `chat` has the name, or nobody.
+    pub fn identify(&mut self, chat: &Channel) {
+        if self.is_twitch_user() {
+            return;
+        }
+        if self.user_id.is_empty() {
+            // The whole name, which can have spaces.
+            let words = [self.user_name.clone()];
+            match people::find(chat, &words, &[]) {
+                Ok((person, _)) => self.user_id = person.id,
+                Err(_) => return,
+            }
+        }
+        let id = &self.user_id;
+        let theirs = |m: &&Arc<Message>| m.user_id() == Some(id);
+        if let Some(message) = chat.messages.iter().rev().find(theirs) {
+            self.name = message.display_name().to_owned();
+            self.user_name = message.sender_login().unwrap_or(&self.name).to_owned();
+        } else if self.user_name.is_empty() {
+            self.name = id.clone();
+        }
+        self.title = title(&self.name, &self.channel);
+        // Kick's are `kick:<number>` in the app.
+        let shown = id.split_once(':').map_or(&**id, |(_, id)| id).to_owned();
+        self.id_label = (format!("ID: {shown}"), shown);
+    }
+
     /// The avatar shown: the 7TV one unless switched back.
     pub fn shown_avatar(&self) -> Option<&str> {
         match &self.seventv_avatar {
@@ -206,8 +237,9 @@ impl CardInfo {
         }
     }
 
+    /// Whether this is the user's own card, given their login on Twitch.
     pub fn is_myself(&self, my_login: Option<&str>) -> bool {
-        my_login.is_some_and(|l| l.eq_ignore_ascii_case(&self.user_name))
+        self.is_twitch_user() && my_login.is_some_and(|l| l.eq_ignore_ascii_case(&self.user_name))
     }
 
     /// The card's channel is the logged in user's.
@@ -234,11 +266,21 @@ impl CardInfo {
         (exact, by_regex)
     }
 
+    /// The user as the card's commands name them. On other sites than
+    /// Twitch that has to be the ID: someone else can have the same name.
+    fn target(&self) -> String {
+        if self.is_twitch_user() {
+            self.user_name.clone()
+        } else {
+            format!("id:{}", self.user_id)
+        }
+    }
+
     /// The card's command for a moderation button, e.g. `/ban name`.
     pub fn command(&self, command: &str) -> CardAction {
         CardAction::Command {
             channel: self.channel.clone(),
-            text: format!("{command} {}", self.user_name),
+            text: format!("{command} {}", self.target()),
         }
     }
 
@@ -287,7 +329,7 @@ impl CardInfo {
     pub fn timeout_command(&self, button: &TimeoutButton) -> CardAction {
         CardAction::Command {
             channel: self.channel.clone(),
-            text: format!("/timeout {} {}", self.user_name, timeout_seconds(button)),
+            text: format!("/timeout {} {}", self.target(), timeout_seconds(button)),
         }
     }
 
@@ -297,17 +339,17 @@ impl CardInfo {
         let Some(source) = source else {
             return Vec::new();
         };
-        self.cold.update(source, &self.user_name);
+        let user = Whose {
+            name: &self.user_name,
+            id: Some(&*self.user_id)
+                .filter(|id| !id.is_empty() && source.platform() != Platform::Twitch),
+        };
+        self.cold.update(source, user);
         self.cold
             .found
             .iter()
             .map(|(_, m)| m)
-            .chain(
-                source
-                    .messages
-                    .iter()
-                    .filter(|m| is_users_message(&self.user_name, m)),
-            )
+            .chain(source.messages.iter().filter(|m| user.is_about(m)))
             .filter(|m| !(hide_similar && m.similar))
             .cloned()
             .collect()
@@ -350,6 +392,11 @@ impl CardInfo {
         actions: &mut Vec<CardAction>,
     ) {
         match loaded {
+            // The chat said all there is.
+            Loaded::User(None) if !self.is_twitch_user() && !self.user_id.is_empty() => {
+                self.followers = format!("Followers: {TEXT_UNAVAILABLE}");
+                self.created = format!("Created: {TEXT_UNAVAILABLE}");
+            }
             Loaded::User(None) => {
                 // onUserFetchFailed: this can occur when the account
                 // doesn't exist.
@@ -470,7 +517,7 @@ struct ColdMatches {
 }
 
 impl ColdMatches {
-    fn update(&mut self, source: &Channel, user: &str) {
+    fn update(&mut self, source: &Channel, user: Whose<'_>) {
         let log = source.message_log();
         let key = (log.channel, source.cold().changes());
         match self.searched {
@@ -495,7 +542,7 @@ impl ColdMatches {
             source
                 .cold()
                 .for_each(self.end.max(log.cold_first)..log.cold_end, &mut |n, m| {
-                    if is_users_message(user, m) {
+                    if user.is_about(m) {
                         found.push((n, m.clone()));
                     }
                 });
@@ -704,6 +751,9 @@ impl CardLoader {
     /// `showNameHistoryMenu`: opens the "aka" popup, from the cache or
     /// logs.zonian.dev. Clicking it again closes it.
     pub fn toggle_name_history(&self, card: &mut CardInfo) {
+        if !card.is_twitch_user() {
+            return;
+        }
         card.name_history_open = !card.name_history_open;
         if !card.name_history_open || card.user_id.is_empty() {
             return;
@@ -890,6 +940,19 @@ impl CardLoader {
 }
 
 impl Session {
+    /// A card for `user`, a name or `id:<user id>`, as seen in `channel`.
+    pub fn new_card(&self, id: u64, user: &str, channel: &str, split: SplitId) -> CardInfo {
+        let show_pronouns = self.settings.get(&chatterino_settings::keys::SHOW_PRONOUNS);
+        let mut card = CardInfo::new(id, user, channel, split, show_pronouns);
+        if let Some(chat) = self.state.channel(channel) {
+            card.identify(chat);
+        }
+        if Platform::of(channel) == Platform::YouTube {
+            self.youtube_actions.refresh_bans();
+        }
+        card
+    }
+
     /// Does what a card asked for that needs no UI; hands back the rest
     /// (commands, whispers, opening channels) for the renderer.
     pub fn card_action(&mut self, action: CardAction) -> Option<CardAction> {
@@ -965,6 +1028,27 @@ pub fn timeout_seconds(button: &TimeoutButton) -> i64 {
         _ => 0,
     };
     i64::from(button.amount) * unit
+}
+
+fn title(name: &str, channel: &str) -> String {
+    format!("{name}'s Usercard - {}", platform::tag(channel))
+}
+
+/// Whose messages a card shows.
+#[derive(Clone, Copy)]
+struct Whose<'a> {
+    name: &'a str,
+    /// What to go by instead of the name, where it's known.
+    id: Option<&'a str>,
+}
+
+impl Whose<'_> {
+    fn is_about(self, msg: &Message) -> bool {
+        match self.id {
+            Some(_) => msg.user_id() == self.id || msg.rare.timeout_user.as_deref() == self.id,
+            None => is_users_message(self.name, msg),
+        }
+    }
 }
 
 /// `checkMessageUserName`: the user's own messages, and system lines that

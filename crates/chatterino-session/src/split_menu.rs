@@ -163,6 +163,9 @@ impl Session {
 
     /// `TwitchChannel::hasModRights`: moderator or broadcaster.
     pub fn has_mod_rights(&self, channel: &Channel) -> bool {
+        if channel.platform() == Platform::YouTube {
+            return self.has_youtube_mod_rights(channel);
+        }
         channel.has_mod_rights()
             || self
                 .account

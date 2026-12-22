@@ -253,7 +253,7 @@ fn word_json(word: &Word, text: &str) -> Value {
             (
                 "MentionElement",
                 m.trailing_space,
-                Some(("UserInfo", m.login.clone())),
+                Some(("UserInfo", m.card_user().to_owned())),
             )
         }
         Word::Button(b) => {

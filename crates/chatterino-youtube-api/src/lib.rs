@@ -21,7 +21,10 @@ mod quota;
 #[cfg(test)]
 mod tests;
 
-pub use api::{BanId, Channel, LiveMessage, LiveVideo, MAX_TIMEOUT, SharedQuota, YouTube};
+pub use api::{
+    BanId, Channel, LiveMessage, LiveVideo, MAX_MESSAGE, MAX_TIMEOUT, SharedQuota, YouTube,
+    is_channel_id,
+};
 pub use client_id::{ClientError, OAuthClient};
 pub use endpoints::Endpoints;
 pub use error::{Error, ErrorKind, plain};

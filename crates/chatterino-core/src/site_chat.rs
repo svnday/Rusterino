@@ -292,7 +292,11 @@ impl Channel {
                 login: &site.login,
                 name: &site.name,
             };
-            let words = line_words(&notice.text, &[(user, Some(msg.name_color))]);
+            let words = line_words(
+                &notice.text,
+                &[(user, Some(msg.name_color))],
+                self.platform(),
+            );
             only_a_line = m.text.trim().is_empty();
             if only_a_line {
                 msg.kind = MessageKind::System;
@@ -347,7 +351,7 @@ impl Channel {
             .iter()
             .map(|u| (*u, self.notice_user_color(u.login, None)))
             .collect();
-        msg.words = line_words(&msg.text, &users);
+        msg.words = line_words(&msg.text, &users, self.platform());
         msg.channel = crate::intern::str(&self.name);
         msg
     }
@@ -372,6 +376,12 @@ impl ChatState {
     /// are ours, and which ones name us. `None` after signing out.
     pub fn set_site_login(&mut self, platform: Platform, login: Option<&str>) {
         self.site_logins.retain(|l| l.platform != platform);
+        // What is known about our standing was about someone else.
+        for channel in &mut self.channels {
+            if channel.platform() == platform {
+                channel.forget_standing();
+            }
+        }
         if let Some(login) = login {
             self.site_logins.push(SiteLogin {
                 platform,
@@ -384,7 +394,8 @@ impl ChatState {
 
     pub(crate) fn rebuild_site_highlights(&mut self) {
         for site in &mut self.site_logins {
-            let mut names = vec![site.login.as_str()];
+            // YouTube's names start with an "@", and not everyone types it.
+            let mut names = vec![site.login.trim_start_matches('@')];
             names.extend(self.login.as_deref());
             site.highlights = HighlightController::for_names(&self.highlight_settings, &names);
         }
@@ -430,6 +441,7 @@ impl ChatState {
         if msg.highlighted && msg.show_in_mentions {
             chat.mentions.push(msg.clone());
         }
+        channel.names.see(&msg);
         channel.push(msg);
         channel.chatters.add_recent_chatter(&message.name);
         true
@@ -476,6 +488,7 @@ impl ChatState {
         {
             chat.mentions.push(msg.clone());
         }
+        channel.names.see(&msg);
         channel.replace_at(at, msg);
         true
     }
@@ -555,6 +568,7 @@ impl ChatState {
             if msg.highlighted && msg.show_in_mentions {
                 mentions.push(msg.clone());
             }
+            channel.names.see(&msg);
             channel.messages.insert(at, msg.into());
             start += usize::from(first);
             after = at + 1;
@@ -687,6 +701,9 @@ impl ChatState {
         let user_key = channel.platform().user_key(user.id);
         let mut msg = moderation_message(&text, Local::now());
         msg.timeout = true;
+        // As for Twitch, the line that says who did it stays, and takes the
+        // place of one that doesn't.
+        msg.pubsub = !by.name.is_empty();
         msg.set_timeout_user(Some(&user_key));
         let msg = channel.line_with_users(msg, &[by, user]);
         channel.add_or_replace_timeout(msg, chat.highlighter.moderation.stack_style);
@@ -748,7 +765,7 @@ fn position(channel: &Channel, id: &str) -> Option<usize> {
 /// `text` as words, with the names of `users` in it colored and
 /// clickable. Unlike in `usernotice::words_with_users`, a name can have
 /// spaces and punctuation after it.
-fn line_words(text: &str, users: &[(SiteUser<'_>, Option<Rgb>)]) -> Vec<Word> {
+fn line_words(text: &str, users: &[(SiteUser<'_>, Option<Rgb>)], platform: Platform) -> Vec<Word> {
     let mut out = Vec::new();
     let mut rest = text.trim();
     while !rest.is_empty() {
@@ -763,6 +780,7 @@ fn line_words(text: &str, users: &[(SiteUser<'_>, Option<Rgb>)]) -> Vec<Word> {
             out.push(Word::Mention(Box::new(Mention {
                 text: user.name.to_owned(),
                 login: user.login.to_owned(),
+                user: user_key(platform, user.id).map(|id| format!("id:{id}")),
                 color,
                 text_fallback: false,
                 trailing_space: after.starts_with(' ') || after.is_empty(),
@@ -1010,9 +1028,10 @@ mod tests {
         assert!(kick(&state).is_broadcaster && !kick(&state).is_mod);
 
         state.set_site_login(Platform::Kick, None);
+        assert!(!kick(&state).has_mod_rights(), "that was someone else");
         m.id = "4".into();
         state.add_site_message(KEY, &m);
-        assert_eq!(kick(&state).own_messages, 2);
+        assert_eq!(kick(&state).own_messages, 0);
     }
 
     #[test]
@@ -1380,6 +1399,14 @@ mod tests {
         assert_eq!(&*line.text, "Alice timed out Bob for 10m.");
         assert_eq!(shown(&line.words).0, &*line.text);
         assert_eq!(shown(&line.words).1, ["alice", "bob"]);
+        // Their cards open by ID: others can have the name.
+        let cards: Vec<_> = (line.words.iter())
+            .filter_map(|word| match word {
+                Word::Mention(m) => Some(m.card_user()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards, ["id:kick:5", "id:kick:3"]);
         assert!(line.timeout && line.moderation_action);
         assert!(matches!(c.chat_block, Some(ChatBlock::TimedOut { .. })));
         let block = c.chat_block_text(std::time::Instant::now()).unwrap();

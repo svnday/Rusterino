@@ -19,6 +19,7 @@ use chatterino_core::layout::{Direction, Rect, ResizeHandle, Split, SplitId, Spl
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
+use chatterino_core::platform::Platform;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::{Settings, keys};
@@ -36,7 +37,9 @@ use crate::quick_switcher::{self, QuickSwitcher};
 use crate::reply_thread_popup::{PopupContext, PopupEvent, ReplyThreadPopups};
 use crate::search_popup::{SearchPopups, Source, SourceMessages};
 use crate::settings_dialog::{Preference, SettingsDialog};
-use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput};
+use crate::split_input::{
+    CompletionInput, InputAction, InputStyle, ReplyTarget, SplitInput, plain_hint,
+};
 use crate::user_card::{CardAction, CardEnv, UserCards};
 use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
@@ -44,7 +47,7 @@ use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
 use chatterino_session::merged::{self, MergedChats};
 use chatterino_session::youtube::Tone;
-use chatterino_session::{Legacy, Session, TokenNotice, add_chat};
+use chatterino_session::{Legacy, Session, TokenNotice, add_chat, message_limit};
 use commands::Commands;
 
 const TABS_KEY: &str = "tabs";
@@ -1743,13 +1746,12 @@ impl ChatterinoApp {
 
     /// Draws the open user cards and does what they ask.
     fn user_cards_ui(&mut self, ctx: &egui::Context) {
-        let timeout_buttons = self.session.settings.get(&keys::TIMEOUT_BUTTONS);
         let blacklist = self.session.state.highlight_settings().blacklist.clone();
         let logs_url = self.session.settings.get(&keys::LOGS_URL);
         let env = CardEnv {
+            session: &self.session,
             state: &self.session.state,
             my_login: self.session.account.as_ref().map(|a| a.login.as_str()),
-            timeout_buttons: &timeout_buttons,
             auto_close: self.session.settings.get(&keys::AUTO_CLOSE_USER_POPUP),
             blacklist: &blacklist,
             blocked_user_ids: &self.session.state.ignores().blocked_user_ids,
@@ -1759,11 +1761,6 @@ impl ChatterinoApp {
                 &self.session.settings,
                 &keys::STREAMER_MODE_HIDE_USERCARD_AVATARS,
             ),
-            show_pronouns: self.session.settings.get(&keys::SHOW_PRONOUNS),
-            show_seventv_avatar: self
-                .session
-                .settings
-                .get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.session.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
             hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
@@ -1805,7 +1802,9 @@ impl ChatterinoApp {
         match action {
             CardAction::Command { channel, text } => {
                 // Sent from the split the card was opened in, as if typed.
-                let Some(split) = self.split_showing(&channel) else {
+                // Merged splits don't count as showing a chat.
+                let split = self.split_showing(&channel);
+                let Some(split) = split.or_else(|| self.main_selected_split()) else {
                     return;
                 };
                 self.run_command(split, &channel, &text);
@@ -2021,37 +2020,7 @@ impl ChatterinoApp {
 
     /// Opens a user card (`UserInfoPopup::setData`).
     pub(crate) fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
-        let blacklist = self.session.state.highlight_settings().blacklist.clone();
-        let logs_url = self.session.settings.get(&keys::LOGS_URL);
-        let env = CardEnv {
-            state: &self.session.state,
-            my_login: self.session.account.as_ref().map(|a| a.login.as_str()),
-            timeout_buttons: &[],
-            auto_close: false,
-            blacklist: &blacklist,
-            blocked_user_ids: &self.session.state.ignores().blocked_user_ids,
-            user_data: &self.session.user_data,
-            hide_notes: false,
-            hide_avatar: false,
-            show_pronouns: self.session.settings.get(&keys::SHOW_PRONOUNS),
-            show_seventv_avatar: self
-                .session
-                .settings
-                .get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
-            seventv_button: self.session.settings.get(&keys::STV_USERCARD_BUTTON),
-            logs_url: &logs_url,
-            hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
-            scrollback_limit: self
-                .session
-                .settings
-                .get(&keys::SCROLLBACK_USERCARD_LIMIT)
-                .max(1) as usize,
-            hotkeys: &[],
-            show_banner: false,
-            name_history_button: false,
-            logs_view: false,
-        };
-        self.user_cards.open(user, channel, split, &env);
+        self.user_cards.open(user, channel, split, &self.session);
     }
 
     /// A click in a split's messages, or in a popup (user card, search…)
@@ -2075,9 +2044,10 @@ impl ChatterinoApp {
     fn split_chat_action(&mut self, split: SplitId, action: ChatAction) {
         match action {
             ChatAction::OpenUserCard { user, mut channel } => {
-                // A whisper in a multi-channel split: the split's context.
+                // A line without a chat of its own in a multi-channel split.
                 if channel.starts_with("/multi:") {
-                    channel = self.split_channel(split).unwrap_or_default();
+                    let split = self.find_split(split);
+                    channel = split.and_then(merged::chat_of_names).unwrap_or_default();
                 }
                 self.open_user_card(split, &user, &channel);
             }
@@ -2094,7 +2064,7 @@ impl ChatterinoApp {
                 name,
                 channel,
                 words,
-                login,
+                sender,
                 message_id,
                 text,
                 element_text,
@@ -2112,7 +2082,7 @@ impl ChatterinoApp {
                 };
                 let mut env = self.command_env(&channel);
                 env.message = Some(MessageVars {
-                    login_name: login,
+                    login_name: sender.variable(&command.func, self.commands.custom_commands()),
                     id: message_id,
                     text,
                 });
@@ -2136,8 +2106,9 @@ impl ChatterinoApp {
                 if !input.is_empty() && !input.ends_with(' ') {
                     input.push(' ');
                 }
+                // YouTube's names can start with one.
                 input.push('@');
-                input.push_str(&user);
+                input.push_str(user.trim_start_matches('@'));
                 if first_word {
                     input.push(',');
                 }
@@ -2194,14 +2165,14 @@ impl ChatterinoApp {
             ChatAction::ModerationAction {
                 action,
                 channel,
-                login,
+                sender,
                 message_id,
                 text,
             } => {
                 use chatterino_core::commands::{Command, MessageVars, exec_custom_command};
                 let mut env = self.command_env(&channel);
                 env.message = Some(MessageVars {
-                    login_name: login,
+                    login_name: sender.variable(&action, self.commands.custom_commands()),
                     id: message_id,
                     text,
                 });
@@ -2615,6 +2586,7 @@ impl ChatterinoApp {
             title
         };
         let modes = channel
+            .filter(|c| c.is_twitch())
             .map(|c| {
                 chatterino_session::room_modes::room_modes_text(
                     &c.room_state,
@@ -2733,7 +2705,7 @@ impl ChatterinoApp {
             egui::include_image!("../../../resources/buttons/chatters-darkMode.svg")
         };
         if matches!(split.kind.as_str(), "twitch" | "multi")
-            && channel.is_some_and(|c| self.has_mod_rights(c))
+            && channel.is_some_and(|c| c.is_twitch() && self.has_mod_rights(c))
             && header_ui
                 .add(egui::Button::image(chatters_icon).frame(false))
                 .on_hover_text("Chatter list")
@@ -2745,7 +2717,7 @@ impl ChatterinoApp {
         // while moderation mode is on.
         let moderation_mode = split.moderation_mode && self.chat_view.has_moderation_actions();
         let mut moderation_click = None;
-        if matches!(split.kind.as_str(), "twitch" | "multi")
+        if matches!(split.kind.as_str(), "twitch" | "multi" | "youtube")
             && (moderation_mode || channel.is_some_and(|c| self.has_mod_rights(c)))
         {
             let icon = match (moderation_mode, self.theme.is_light) {
@@ -2921,9 +2893,9 @@ impl ChatterinoApp {
                 .settings
                 .get(&keys::SHOW_TEXT_INPUT_PLACEHOLDER)
         {
-            String::new()
+            plain_hint("")
         } else {
-            self.session.input_placeholder(&name, split.kind == "multi")
+            self.session.input_placeholder(&name, &split)
         };
         let mut input_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -2940,7 +2912,10 @@ impl ChatterinoApp {
             .settings
             .get(&keys::PULSE_TEXT_INPUT_ON_SELF_MESSAGE);
         let input = self.inputs.entry(id).or_default();
-        input.style = input_style(&self.session.settings, &self.theme);
+        input.style = InputStyle {
+            limit: message_limit(&name),
+            ..input_style(&self.session.settings, &self.theme)
+        };
         // The hidden box is the split's focus proxy, so typing in a
         // focused split still goes there.
         if input_hidden && focused_split && input_ui.ctx().memory(|m| m.focused().is_none()) {
@@ -2961,7 +2936,7 @@ impl ChatterinoApp {
             && let Some(channel) = input_channel
             && let Some(blocked) = channel.chat_block_text(now)
         {
-            hint = blocked;
+            hint = plain_hint(blocked);
             if matches!(
                 channel.chat_block,
                 Some(chatterino_core::ChatBlock::TimedOut { .. })
@@ -3031,6 +3006,7 @@ impl ChatterinoApp {
             Some(InputAction::SelectReplyTarget { older }) => {
                 self.navigate_reply_target(id, older);
             }
+            Some(InputAction::OpenHintLink) => self.open_settings(Preference::YouTube),
             None => {}
         }
 
@@ -3141,12 +3117,7 @@ impl ChatterinoApp {
 
     /// `TwitchChannel::hasModRights`: moderator or broadcaster.
     fn has_mod_rights(&self, channel: &Channel) -> bool {
-        channel.is_mod
-            || self
-                .session
-                .account
-                .as_ref()
-                .is_some_and(|a| a.login.eq_ignore_ascii_case(&channel.name))
+        self.session.has_mod_rights(channel)
     }
 
     /// `SettingsDialog::showDialog`.
@@ -3480,7 +3451,7 @@ impl ChatterinoApp {
                 .custom_commands()
                 .iter()
                 .filter(|c| c.show_in_msg_context_menu)
-                .map(|c| c.name.clone())
+                .cloned()
                 .collect(),
         );
         let s = &self.session.settings;
@@ -3489,14 +3460,16 @@ impl ChatterinoApp {
             (s.get(&keys::SEARCH_ENABLED) && !engine_url.is_empty())
                 .then(|| (engine_url, s.get(&keys::SEARCH_ENGINE_NAME))),
         );
-        // Views offer "Moderate" where we have mod rights.
+        // Views offer "Moderate" where we have mod rights. On Kick there is
+        // nothing to do it with.
         crate::chat_view::set_mod_channels(
             self.session
                 .state
                 .channels
                 .iter()
-                .filter(|c| c.is_twitch() && self.has_mod_rights(c))
-                .map(|c| c.name.to_ascii_lowercase())
+                .filter(|c| c.is_twitch() || c.platform() == Platform::YouTube)
+                .filter(|c| self.has_mod_rights(c))
+                .map(|c| c.name.clone())
                 .collect(),
         );
         // GIFTimer: animations stop with `animateEmotes` off, and with
@@ -3883,8 +3856,8 @@ fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick, session: &mut S
 
 /// The input box settings (`showMessageLength`, `showSendButton`,
 /// `messageOverflow`) and the reply prefix color.
-fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputStyle {
-    crate::split_input::InputStyle {
+fn input_style(settings: &Settings, theme: &Theme) -> InputStyle {
+    InputStyle {
         show_length: settings.get(&keys::SHOW_MESSAGE_LENGTH),
         show_send_button: settings.get(&keys::SHOW_SEND_BUTTON),
         overflow: settings.get(&keys::MESSAGE_OVERFLOW),
@@ -3893,6 +3866,7 @@ fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputS
         search_fail: rgba(theme.splits.input.search_fail_text),
         show_send_wait: settings.get(&keys::SHOW_SEND_WAIT_TIMER),
         pulse: rgba(theme.splits.input.background_pulse),
+        ..InputStyle::default()
     }
 }
 

@@ -26,6 +26,7 @@ use crate::accounts::{self, Account};
 use crate::emotes::EmoteLoader;
 use crate::twitch_services::TwitchServices;
 use crate::youtube_account::YouTubeAccount;
+use crate::youtube_actions::YouTubeActions;
 
 /// `WindowManager::WINDOW_LAYOUT_FILENAME`.
 pub const WINDOW_LAYOUT_FILENAME: &str = "window-layout.json";
@@ -144,6 +145,37 @@ pub struct Session {
     pub browser: crate::browser::BrowserExtension,
     /// The YouTube sign-in, through the user's own Google project.
     pub youtube_account: YouTubeAccount,
+    /// Sending and moderating in YouTube chats.
+    pub(crate) youtube_actions: YouTubeActions,
+}
+
+/// What an empty input box says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placeholder {
+    pub text: String,
+    /// The words of it that open the settings' YouTube page.
+    pub link: Option<&'static str>,
+}
+
+impl Placeholder {
+    /// What comes before the link, the link, and what comes after it.
+    pub fn parts(&self) -> (&str, &str, &str) {
+        let at = self
+            .link
+            .and_then(|link| Some((self.text.find(link)?, link)));
+        at.map_or((&self.text, "", ""), |(at, link)| {
+            (&self.text[..at], link, &self.text[at + link.len()..])
+        })
+    }
+}
+
+/// The most characters a message in the chat `key` can have.
+pub fn message_limit(key: &str) -> usize {
+    match Platform::of(key) {
+        Platform::YouTube => chatterino_youtube_api::MAX_MESSAGE,
+        // `TWITCH_MESSAGE_LIMIT`.
+        Platform::Twitch | Platform::Kick => 500,
+    }
 }
 
 impl Session {
@@ -233,6 +265,8 @@ impl Session {
         state.set_logger(Some(logger.clone()));
         let youtube_account =
             YouTubeAccount::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
+        let youtube_actions =
+            YouTubeActions::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
         Self {
             runtime,
             repaint,
@@ -262,6 +296,7 @@ impl Session {
             kick,
             browser,
             youtube_account,
+            youtube_actions,
         }
     }
 
@@ -337,19 +372,25 @@ impl Session {
     }
 
     /// `Split::updateInputPlaceholder`: what the empty input box of the
-    /// chat `key` says, with Technorino's channel name. `merged`: it is
-    /// the context of a merged split.
-    pub fn input_placeholder(&self, key: &str, merged: bool) -> String {
+    /// chat `key` says, with Technorino's channel name. In a merged `split`
+    /// that is its context, and the site is named if there are several.
+    pub fn input_placeholder(&self, key: &str, split: &Split) -> Placeholder {
         let (platform, name) = split_key(key);
-        if platform != Platform::Twitch {
+        let merged = split.kind == "multi";
+        let site = if crate::merged::mixes_sites(split) {
+            format!(" on {}", platform.name())
+        } else {
+            String::new()
+        };
+        let text = match (platform, &self.account) {
+            (Platform::YouTube, _) => return self.youtube_placeholder(key, merged, &site),
             // As `send_reply` says.
-            return format!("{} chat is read-only", platform.name());
-        }
-        match &self.account {
-            _ if merged => format!("Send message in {name}..."),
-            Some(account) => format!("Send message as {} in {name}...", account.login),
-            None => "Log in to send messages...".to_owned(),
-        }
+            (Platform::Kick, _) => format!("{} chat is read-only", platform.name()),
+            _ if merged => format!("Send message in {name}{site}..."),
+            (_, Some(account)) => format!("Send message as {} in {name}...", account.login),
+            (_, None) => "Log in to send messages...".to_owned(),
+        };
+        Placeholder { text, link: None }
     }
 
     /// `sendMessage`, or `sendReply` when `reply_to` is a message id: the
@@ -364,6 +405,10 @@ impl Session {
             if channel.name == WHISPERS_CHANNEL && !message.trim().is_empty() {
                 channel.push(Message::system("Use /w <username> <message> to whisper"));
             }
+            return;
+        }
+        if channel.platform() == Platform::YouTube {
+            self.send_to_youtube(channel_name, message, reply_to);
             return;
         }
         if !channel.is_twitch() {
@@ -600,6 +645,7 @@ impl Session {
 
     /// Call when the app closes: the logs get their closing lines.
     pub fn shutdown(&mut self) {
+        self.youtube_actions.shutdown();
         self.logger.shutdown();
     }
 
@@ -622,7 +668,10 @@ impl Session {
                 .on_event(&event, &mut self.state, &self.settings);
             self.state.apply(&event);
         }
+        self.youtube_account.poll();
+        self.sync_youtube_login();
         pumped.events += self.youtube.poll(&mut self.state, &self.settings);
+        pumped.events += self.apply_youtube_outcomes();
         pumped.events += self
             .kick
             .poll(&mut self.state, &self.settings, &mut self.emotes);
@@ -631,7 +680,6 @@ impl Session {
         if let Some(wait) = self.state.flush_membership(Instant::now()) {
             self.repaint.request_repaint_after(wait);
         }
-        self.youtube_account.poll();
         pumped
     }
 

@@ -17,6 +17,9 @@ use crate::oauth::{self, AccessToken, Tokens};
 use crate::quota::{Call, Quota};
 use crate::{Endpoints, OAuthClient};
 
+/// The longest message YouTube takes, in characters.
+pub const MAX_MESSAGE: usize = 200;
+
 /// The longest timeout YouTube takes.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(86_400);
 
@@ -480,8 +483,8 @@ fn ban_snippet(live_chat_id: &str, channel_id: &str) -> Result<serde_json::Value
     }))
 }
 
-/// `UC` and 22 more characters.
-fn is_channel_id(id: &str) -> bool {
+/// Whether `id` looks like a channel's: `UC` and 22 more characters.
+pub fn is_channel_id(id: &str) -> bool {
     id.len() == 24 && id.starts_with("UC") && id.bytes().all(is_id_byte)
 }
 

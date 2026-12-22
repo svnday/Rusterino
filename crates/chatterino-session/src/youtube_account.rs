@@ -790,6 +790,12 @@ fn read_file(path: &Path) -> Option<File> {
         .ok()
 }
 
+/// Whether [`fake_google`] is used. What came from it must not mix with
+/// real data.
+pub(crate) fn is_fake() -> bool {
+    fake_google().is_some()
+}
+
 /// `RUSTERINO_FAKE_GOOGLE=http://127.0.0.1:1234`: a stand-in on this
 /// computer, for trying the sign-in without Google. Not in release builds.
 fn fake_google() -> Option<Endpoints> {

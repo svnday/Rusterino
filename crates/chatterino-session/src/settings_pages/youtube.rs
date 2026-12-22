@@ -8,11 +8,12 @@
 
 use std::path::Path;
 
-use chatterino_settings::{Settings, keys};
+use chatterino_settings::{Settings, TimeoutButton, keys};
 use chatterino_youtube_api::{Channel, OAuthClient};
 use chrono::{DateTime, Local, Utc};
 
-use super::view::{Item, Layout, Widget};
+use super::view::{Item, Layout, Selected, Widget};
+use crate::user_card::timeout_seconds;
 use crate::youtube_account::{State, YouTubeAccount};
 
 /// The most that is read of a file: Google's are under 1 KB.
@@ -483,6 +484,52 @@ fn thousands(n: u32) -> String {
     out
 }
 
+/// Lengths to pick for a [`timeout_button`]; others can be typed.
+const TIMEOUTS: [&str; 10] = [
+    "10s", "30s", "1m", "5m", "10m", "30m", "1h", "6h", "12h", "24h",
+];
+
+/// The length of the user card's timeout button `n`.
+fn timeout_button(n: usize) -> Widget {
+    Widget::dropdown(
+        format!("Timeout button {}", n + 1),
+        &TIMEOUTS,
+        true,
+        move |s| {
+            let buttons = s.get(&keys::YOUTUBE_TIMEOUT_BUTTONS);
+            Selected::Text(buttons.get(n).map(button_text).unwrap_or_default())
+        },
+        move |s, args| {
+            let mut buttons = s.get(&keys::YOUTUBE_TIMEOUT_BUTTONS);
+            if let (Some(old), Some(new)) = (buttons.get_mut(n), parse_button(args.value)) {
+                *old = new;
+                s.set(&keys::YOUTUBE_TIMEOUT_BUTTONS, buttons);
+            }
+        },
+    )
+    .tooltip(
+        "A number with s, m, h or d for seconds, minutes, hours or days. YouTube's longest timeout \
+         is 24 hours.",
+    )
+}
+
+/// What the button says.
+pub fn button_text(button: &TimeoutButton) -> String {
+    format!("{}{}", button.amount, button.unit)
+}
+
+fn parse_button(text: &str) -> Option<TimeoutButton> {
+    let text = text.trim().to_lowercase();
+    let (amount, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
+    let button = TimeoutButton {
+        amount: amount.parse().ok()?,
+        unit: unit.trim().to_owned(),
+    };
+    let is_unit = matches!(&*button.unit, "s" | "m" | "h" | "d");
+    (is_unit && crate::youtube_actions::timeout_length(timeout_seconds(&button)).is_ok())
+        .then_some(button)
+}
+
 /// The page's plain settings, below the parts. The ones about the user's
 /// project come last, so the others keep their places without it.
 pub fn items(has_project: bool) -> Vec<Item> {
@@ -505,6 +552,17 @@ pub fn items(has_project: bool) -> Vec<Item> {
         &keys::YOUTUBE_HIGHLIGHT_SUPER_CHATS,
     ));
     if has_project {
+        layout.title("Moderation");
+        layout.add(
+            Widget::checkbox(
+                "Ask before banning from a user card",
+                &keys::YOUTUBE_CONFIRM_BAN,
+            )
+            .tooltip("Bans on YouTube have no end."),
+        );
+        for n in 0..keys::YOUTUBE_TIMEOUT_BUTTONS.default().len() {
+            layout.add(timeout_button(n));
+        }
         layout.title("Quota limit");
         layout.add(
             Widget::int_input(
@@ -529,9 +587,11 @@ pub fn items(has_project: bool) -> Vec<Item> {
 pub fn matches(query: &str) -> bool {
     const WORDS: &str = "youtube experimental google project client id secret sign in account channel setup \
         guide quota units timeouts bans left today read-only show super chats stickers gifts \
-        memberships highlight";
+        memberships highlight moderation ask before banning user card timeout button";
     let query = query.trim().to_lowercase();
-    WORDS.contains(&query) || INTRO.to_lowercase().contains(&query)
+    WORDS.contains(&query)
+        || INTRO.to_lowercase().contains(&query)
+        || super::view::filter(&items(true), &query).any
 }
 
 #[cfg(test)]
@@ -548,6 +608,46 @@ mod tests {
         ] {
             assert_eq!(thousands(n), text);
         }
+    }
+
+    #[test]
+    fn timeout_buttons_can_be_typed() {
+        for (typed, text) in [
+            ("10s", "10s"),
+            (" 90 M ", "90m"),
+            ("24h", "24h"),
+            ("1d", "1d"),
+        ] {
+            assert_eq!(parse_button(typed).map(|b| button_text(&b)).unwrap(), text);
+        }
+        for typed in [
+            "",
+            "10",
+            "s",
+            "0s",
+            "25h",
+            "2d",
+            "1w",
+            "5 minutes",
+            "99999999999s",
+        ] {
+            assert!(parse_button(typed).is_none(), "{typed}");
+        }
+        let mut settings = Settings::default();
+        let Item::Widget(widget) = &items(true)[7] else {
+            panic!("not a widget");
+        };
+        let super::super::view::Kind::Dropdown { get, set, .. } = &widget.kind else {
+            panic!("not a dropdown");
+        };
+        for (value, shown) in [("45m", "45m"), ("soon", "45m")] {
+            let args = super::super::view::DropdownArgs { value, index: None };
+            set(&mut settings, args);
+            assert!(matches!(get(&settings), Selected::Text(text) if text == shown));
+        }
+        let buttons = settings.get(&keys::YOUTUBE_TIMEOUT_BUTTONS);
+        assert_eq!(button_text(&buttons[0]), "45m");
+        assert_eq!(buttons.len(), 6);
     }
 
     #[test]

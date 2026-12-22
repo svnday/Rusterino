@@ -13,7 +13,7 @@ use eframe::egui;
 use crate::chat_view::{ChatAction, ChatView, ReplyViewOptions};
 use crate::emotes::Badges;
 use crate::images::ImageStore;
-use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput};
+use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput, plain_hint};
 
 /// View ids for thread popups, apart from splits, user cards and searches.
 const VIEW_ID_BASE: u64 = u64::MAX / 8;
@@ -126,7 +126,10 @@ impl ReplyThreadPopups {
     /// The input settings, for every popup's box.
     pub fn set_input_style(&mut self, style: crate::split_input::InputStyle) {
         for popup in &mut self.popups {
-            popup.input.style = style;
+            popup.input.style = crate::split_input::InputStyle {
+                limit: chatterino_session::message_limit(&popup.channel),
+                ..style
+            };
         }
     }
 
@@ -276,10 +279,10 @@ impl ReplyThreadPopups {
                         return;
                     }
                     // updateInputUI's placeholder.
-                    let hint = match login {
+                    let hint = plain_hint(match login {
                         Some(login) => format!("Reply as {login}..."),
                         None => "Log in to send messages...".to_owned(),
-                    };
+                    });
                     let id = ui.make_persistent_id(("reply-thread-input", popup.id));
                     let completion = CompletionInput {
                         channel,

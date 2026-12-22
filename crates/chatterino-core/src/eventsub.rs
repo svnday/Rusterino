@@ -117,6 +117,7 @@ impl<'a> Line<'a> {
         self.words.push(Word::Mention(Box::new(Mention {
             text: name.to_owned(),
             login: login.to_owned(),
+            user: None,
             color: self.colors.get(login).copied(),
             text_fallback: false,
             trailing_space: true,
@@ -169,6 +170,7 @@ pub fn clear_chat_message(actor: &str, count: u32, time: DateTime<Local>) -> Mes
         msg.words[0] = Word::Mention(Box::new(Mention {
             text: actor.to_owned(),
             login: actor.to_owned(),
+            user: None,
             color: None,
             text_fallback: false,
             trailing_space: true,
@@ -600,6 +602,7 @@ fn held_message_tail(
     msg.words.push(Word::Mention(Box::new(Mention {
         text: format!("{name}:"),
         login: login.to_owned(),
+        user: None,
         color: colors.get(login).copied(),
         text_fallback: true,
         trailing_space: true,

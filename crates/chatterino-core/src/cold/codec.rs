@@ -219,6 +219,7 @@ impl Writer<'_> {
                 let Mention {
                     text,
                     login,
+                    user,
                     color,
                     text_fallback,
                     trailing_space,
@@ -227,8 +228,14 @@ impl Writer<'_> {
                 self.s(text);
                 self.s(login);
                 self.opt_rgb(*color);
-                self.out
-                    .push(u8::from(*text_fallback) | u8::from(*trailing_space) << 1);
+                self.out.push(
+                    u8::from(*text_fallback)
+                        | u8::from(*trailing_space) << 1
+                        | u8::from(user.is_some()) << 2,
+                );
+                if let Some(user) = user {
+                    self.s(user);
+                }
             }
             Word::Button(button) => {
                 let Button {
@@ -798,9 +805,14 @@ impl<'a> Reader<'a> {
                 let login = self.s()?.to_owned();
                 let color = self.opt_rgb()?;
                 let bits = self.byte()?;
+                let user = match bits & 4 {
+                    0 => None,
+                    _ => Some(self.s()?.to_owned()),
+                };
                 Word::Mention(Box::new(Mention {
                     text,
                     login,
+                    user,
                     color,
                     text_fallback: bits & 1 != 0,
                     trailing_space: bits & 2 != 0,
@@ -1101,6 +1113,7 @@ mod tests {
             Word::Mention(Box::new(Mention {
                 text: "@Bob".into(),
                 login: "bob".into(),
+                user: Some("id:1".into()),
                 color: Some([7, 8, 9]),
                 text_fallback: true,
                 trailing_space: false,

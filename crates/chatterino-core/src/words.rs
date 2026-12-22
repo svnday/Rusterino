@@ -143,11 +143,30 @@ impl Word {
 pub struct Mention {
     pub text: String,
     pub login: String,
+    /// Whose card a click opens where the login doesn't say it for sure
+    /// (`id:<user id>`, as [`crate::Message::card_user`]).
+    pub user: Option<String>,
     pub color: Option<crate::Rgb>,
     /// Without a user color: the message text color instead of the
     /// system color.
     pub text_fallback: bool,
     pub trailing_space: bool,
+}
+
+impl Mention {
+    /// Whose user card a click opens.
+    pub fn card_user(&self) -> &str {
+        self.user.as_deref().unwrap_or(&self.login)
+    }
+
+    /// What mentioning them writes. Logins are Twitch's: other sites have
+    /// only the one name.
+    pub fn name_to_mention(&self) -> &str {
+        match self.user {
+            Some(_) => &self.text,
+            None => &self.login,
+        }
+    }
 }
 
 /// A bold, colored text button.
@@ -327,6 +346,7 @@ fn mention_words(base: &str, word: &str, ctx: &MentionCtx<'_>, out: &mut Vec<Wor
         text: format!("{prefix}{name}"),
         color: ctx.colors.get(&login).copied(),
         login,
+        user: None,
         text_fallback: true,
         trailing_space: remainder.is_empty(),
     })));

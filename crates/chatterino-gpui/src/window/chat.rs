@@ -12,6 +12,7 @@ use gpui::{
 
 use chatterino_core::commands::Command;
 use chatterino_session::message_menu::ImageMenu;
+use chatterino_session::people::Sender;
 use chatterino_session::{commands, link_info, message_menu};
 
 use super::manage::PromptKind;
@@ -66,7 +67,7 @@ struct RunCommand {
     channel: String,
     command: Command,
     words: Vec<String>,
-    login: String,
+    sender: Sender,
     id: String,
     text: String,
     /// `element.copytext`.
@@ -114,7 +115,7 @@ pub(super) fn add_mention(input: &str, user: &str) -> String {
         text.push(' ');
     }
     text.push('@');
-    text.push_str(user);
+    text.push_str(user.trim_start_matches('@'));
     if first_word {
         text.push(',');
     }
@@ -285,18 +286,23 @@ impl ChatWindow {
             // `ChannelView::handleLinkClick`, `Link::UserAction`: fill in
             // the message's variables, then run it like typed text.
             ChatAction::Moderate {
+                mut channel,
                 action,
-                login,
+                sender,
                 message_id,
                 text,
             } => {
                 use chatterino_core::commands::{Command, MessageVars, exec_custom_command};
-                let Some(channel) = self.message_channel(split, &message_id) else {
-                    return;
-                };
+                // A line of the app's own.
+                if channel.is_empty() {
+                    let Some(inferred) = self.message_channel(split, &message_id) else {
+                        return;
+                    };
+                    channel = inferred;
+                }
                 let mut env = commands::command_env(&self.session, &channel);
                 env.message = Some(MessageVars {
-                    login_name: login,
+                    login_name: sender.variable(&action, self.commands.custom_commands()),
                     id: message_id,
                     text,
                 });
@@ -337,7 +343,8 @@ impl ChatWindow {
             ChatAction::UserCard { login, mut channel } => {
                 // A whisper, or a line of the app's own.
                 if channel.is_empty() || channel.starts_with('/') {
-                    channel = self.split_channel_name(split).unwrap_or_default();
+                    let split = self.split_by_id(split);
+                    channel = split.and_then(merged::chat_of_names).unwrap_or_default();
                 }
                 self.open_user_card(split, &login, &channel, cx);
             }
@@ -478,13 +485,15 @@ impl ChatWindow {
                     .iter()
                     .map(|(label, command)| ((*label).into(), run(command), true))
                     .collect();
-                let pin = message_menu::PIN_ITEMS
-                    .iter()
-                    .map(|(label, command)| ((*label).into(), run(command), true))
-                    .collect();
-                moderate.push(("Pin ›".into(), Item::Submenu(pin), true));
-                let (label, command) = message_menu::UNPIN_ITEM;
-                moderate.push((label.into(), run(command), true));
+                if message_menu::has_pins(source) {
+                    let pin = message_menu::PIN_ITEMS
+                        .iter()
+                        .map(|(label, command)| ((*label).into(), run(command), true))
+                        .collect();
+                    moderate.push(("Pin ›".into(), Item::Submenu(pin), true));
+                    let (label, command) = message_menu::UNPIN_ITEM;
+                    moderate.push((label.into(), run(command), true));
+                }
                 items.push(("Moderate ›".into(), Item::Submenu(moderate), true));
             }
             let go_to = channel_name == chatterino_core::MENTIONS_CHANNEL
@@ -577,18 +586,12 @@ impl ChatWindow {
         items
     }
 
-    /// `TwitchChannel::hasModRights` for `channel`, or ours.
+    /// Whether we have mod rights in `channel`: not in a special one.
     fn has_mod_rights_in(&self, channel: &str) -> bool {
-        let Some(c) = self.session.state.channel(channel) else {
-            return false;
-        };
-        c.is_twitch()
-            && (c.has_mod_rights()
-                || self
-                    .session
-                    .account
-                    .as_ref()
-                    .is_some_and(|a| a.login.eq_ignore_ascii_case(&c.name)))
+        self.session
+            .state
+            .channel(channel)
+            .is_some_and(|c| !c.is_special() && self.session.has_mod_rights(c))
     }
 
     /// Runs a menu's command like typed text in `split`.
@@ -596,7 +599,8 @@ impl ChatWindow {
         use chatterino_core::commands::{MessageVars, exec_custom_command};
         let mut env = commands::command_env(&self.session, &run.channel);
         env.message = Some(MessageVars {
-            login_name: run.login.clone(),
+            login_name: (run.sender.clone())
+                .variable(&run.command.func, self.commands.custom_commands()),
             id: run.id.clone(),
             text: run.text.clone(),
         });
@@ -782,9 +786,9 @@ impl RunCommand {
     fn new(channel: &str, command: Command, msg: &Message, words: Vec<String>) -> Self {
         Self {
             channel: channel.to_owned(),
+            sender: Sender::of(msg),
             command,
             words,
-            login: msg.sender_login().unwrap_or("").to_owned(),
             id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
             text: msg.text.to_string(),
             element_text: String::new(),
@@ -861,6 +865,7 @@ mod tests {
         assert_eq!(add_mention("", "forsen"), "@forsen, ");
         assert_eq!(add_mention("hi", "forsen"), "hi @forsen ");
         assert_eq!(add_mention("hi ", "forsen"), "hi @forsen ");
+        assert_eq!(add_mention("hi", "@forsen"), "hi @forsen ");
     }
 
     #[test]
