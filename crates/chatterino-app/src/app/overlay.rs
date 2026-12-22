@@ -261,6 +261,7 @@ impl ChatterinoApp {
             .channel(&overlay.channel)
             .or(channel)
             .is_some_and(|c| c.live.status.live);
+        overlay.view.multi_live = overlay.view.multi.is_some() && live;
 
         let mut open = true;
         let mut new_scale = None;

@@ -141,6 +141,13 @@ impl ChatWindow {
             .is_some_and(|c| c.live.status.live)
     }
 
+    /// Whether the channel `split` is about is live; the context channel
+    /// of a multi-channel split.
+    pub(super) fn split_live(&self, split: SplitId) -> bool {
+        self.split_channel(split)
+            .is_some_and(|c| c.live.status.live)
+    }
+
     /// Whether `split` is in moderation mode (`Split::moderationMode`).
     pub(super) fn split_moderation(&self, split: SplitId) -> bool {
         self.session
@@ -328,7 +335,8 @@ impl ChatWindow {
                 self.set_input_reply(split, &message_id, window, cx);
             }
             ChatAction::UserCard { login, mut channel } => {
-                if channel.is_empty() {
+                // A whisper, or a line of the app's own.
+                if channel.is_empty() || channel.starts_with('/') {
                     channel = self.split_channel_name(split).unwrap_or_default();
                 }
                 self.open_user_card(split, &login, &channel, cx);

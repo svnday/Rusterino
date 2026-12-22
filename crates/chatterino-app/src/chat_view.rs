@@ -833,6 +833,9 @@ pub struct ChatView {
     /// Set while drawing a multi-channel split: how its
     /// messages are marked (`ChannelView::getMultiChannelInfo`).
     pub multi: Option<Marks>,
+    /// Whether that split's context channel is live, which its merged
+    /// channel doesn't know.
+    pub multi_live: bool,
     /// The message the input is replying to (`replyNavigationTarget_`);
     /// drawn with an outline. Set before each `show`.
     pub reply_target: Option<String>,
@@ -896,6 +899,7 @@ impl Default for ChatView {
             thread_view: false,
             card_view: false,
             multi: None,
+            multi_live: false,
             reply_target: None,
             moderation_mode: false,
             my_login: None,
@@ -1315,7 +1319,9 @@ impl ChatView {
                 // The marks change what's drawn.
                 let marks = self.multi.map_or(0, Marks::key);
                 let moderation = self.moderation_mode && !self.moderation_actions.is_empty();
-                let show_timestamps = self.timestamps.shown_in(channel.live.status.live);
+                let show_timestamps = self
+                    .timestamps
+                    .shown_in(channel.live.status.live || self.multi_live);
                 let key = (
                     (width * 4.0) as u32
                         ^ (((ppp * 100.0) as u32) << 20)
@@ -1832,7 +1838,7 @@ impl ChatView {
                         .then(|| hovered.and_then(|(seq, _)| index.message_by_key(channel, seq)))
                         .flatten()
                         .map(|m| m.channel.trim_start_matches('#').to_owned())
-                        .filter(|c| !c.is_empty())
+                        .filter(|c| !c.is_empty() && !c.starts_with('/'))
                         .unwrap_or_else(|| channel.name.clone())
                 };
                 // `linksDoubleClickOnly`: clicks don't open links, double
@@ -2865,7 +2871,7 @@ fn username_right_click(
             .is_some_and(|login| login.eq_ignore_ascii_case(&user))
     });
     let behavior = match own {
-        Some(_) if can_reply => {
+        Some(own) if can_reply && threads::site_has_replies(own) => {
             if options.right_click_modifier == KeyboardModifier::None {
                 return None;
             }
@@ -3847,6 +3853,7 @@ impl LayoutCtx<'_> {
             }
             // The reply button, not on whispers, announcements or subs.
             if self.reply_button
+                && threads::site_has_replies(msg)
                 && msg.rare.whisper_to.is_none()
                 && !msg.traits.announcement
                 && !msg.traits.subscription

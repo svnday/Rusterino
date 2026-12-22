@@ -864,7 +864,7 @@ impl ChatWindow {
         let marks = self.splits.get(&split).and_then(|view| view.marks);
         let selection = self.selected_items(split, index);
         let moderation = self.split_moderation(split);
-        let live = self.channel_live(channel);
+        let live = self.split_live(split);
         let style = match &self.moderation_style {
             Some(style) if moderation => style,
             _ => &self.style,

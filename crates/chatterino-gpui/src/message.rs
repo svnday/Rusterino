@@ -16,7 +16,7 @@ use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
 use chatterino_core::multi_channel::Marks;
 use chatterino_core::platform::{self, Platform};
 use chatterino_core::theme::Theme;
-use chatterino_core::threads::Reply;
+use chatterino_core::threads::{Reply, site_has_replies};
 use chatterino_core::words::WordAction;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
@@ -1255,7 +1255,7 @@ impl Row<'_, '_> {
         let mention = ChatAction::Mention(user.to_owned());
         let options = self.style.name_right_click;
         // Only the message's own sender follows the settings.
-        if !self.assets.can_reply || msg.sender.login.is_none() {
+        if !self.assets.can_reply || !site_has_replies(msg) || msg.sender.login.is_none() {
             return Some(RightClick::Always(mention));
         }
         let action = |behavior| match behavior {
@@ -2034,6 +2034,7 @@ fn build<'a, 'b>(
             // The reply button, not on whispers, announcements or subs.
             if style.reply_button
                 && out.assets.can_reply
+                && site_has_replies(msg)
                 && msg.rare.whisper_to.is_none()
                 && !msg.traits.announcement
                 && !msg.traits.subscription

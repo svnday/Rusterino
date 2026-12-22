@@ -20,27 +20,23 @@ impl ChatWindow {
         message_id: &str,
         cx: &mut Context<Self>,
     ) {
-        // A multi-channel split scrolls itself: it has the message too.
-        if self
+        // A multi-channel split shows the message itself.
+        let merged = self
             .split_by_id(from)
             .and_then(|split| self.merged.of(split))
-            .is_some_and(|merged| merged.find_message(message_id).is_some())
-        {
-            self.scroll_to_message(from, message_id);
-            cx.notify();
-            return;
-        }
-        if self
-            .session
-            .state
-            .channel(channel)
-            .and_then(|c| c.find_message(message_id))
-            .is_none()
+            .is_some_and(|merged| merged.find_message(message_id).is_some());
+        if !merged
+            && self
+                .session
+                .state
+                .channel(channel)
+                .and_then(|c| c.find_message(message_id))
+                .is_none()
         {
             return;
         }
         let shows = |s: &chatterino_core::layout::Split| s.shows_chat(channel);
-        let own = self.find_split(from).is_some_and(shows).then_some(from);
+        let own = (merged || self.find_split(from).is_some_and(shows)).then_some(from);
         let found = self.session.layout.windows.iter().find_map(|window| {
             window.tabs.iter().enumerate().find_map(|(index, tab)| {
                 tab.splits

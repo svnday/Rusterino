@@ -465,7 +465,7 @@ impl ChatWindow {
         let on_action = Self::on_action(split, cx);
         // The same items the split draws, moderation buttons included.
         let moderation = self.split_moderation(split);
-        let live = self.channel_live(&channel_name);
+        let live = self.split_live(split);
         let style = match &self.moderation_style {
             Some(style) if moderation => style,
             _ => &self.style,

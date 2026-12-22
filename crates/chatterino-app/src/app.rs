@@ -1190,27 +1190,23 @@ impl ChatterinoApp {
     /// first split in any window that does (`WindowManager::scrollToMessage`
     /// skips mentions and AutoMod splits), selecting its tab and window.
     fn go_to_message(&mut self, from: SplitId, channel: &str, message_id: &str) {
-        // A multi-channel split scrolls itself (its merged channel has
-        // the message).
-        if self
+        // A multi-channel split shows the message itself.
+        let merged = self
             .find_split(from)
             .and_then(|split| self.multi.of(split))
-            .is_some_and(|merged| merged.find_message(message_id).is_some())
-        {
-            self.chat_view.scroll_to_message(from, message_id);
-            return;
-        }
-        if self
-            .session
-            .state
-            .channel(channel)
-            .and_then(|c| c.find_message(message_id))
-            .is_none()
+            .is_some_and(|merged| merged.find_message(message_id).is_some());
+        if !merged
+            && self
+                .session
+                .state
+                .channel(channel)
+                .and_then(|c| c.find_message(message_id))
+                .is_none()
         {
             return;
         }
         let shows = |s: &Split| s.shows_chat(channel);
-        let own = self.find_split(from).is_some_and(shows).then_some(from);
+        let own = (merged || self.find_split(from).is_some_and(shows)).then_some(from);
         let found = self
             .session
             .layout
@@ -2074,7 +2070,11 @@ impl ChatterinoApp {
 
     fn split_chat_action(&mut self, split: SplitId, action: ChatAction) {
         match action {
-            ChatAction::OpenUserCard { user, channel } => {
+            ChatAction::OpenUserCard { user, mut channel } => {
+                // A whisper in a multi-channel split: the split's context.
+                if channel.starts_with("/multi:") {
+                    channel = self.split_channel(split).unwrap_or_default();
+                }
                 self.open_user_card(split, &user, &channel);
             }
             ChatAction::Reply { message_id } => self.set_input_reply(split, &message_id),
@@ -3106,6 +3106,7 @@ impl ChatterinoApp {
                 (!split.filters.is_empty() || hide_similar || connection.active())
                     .then_some((&include, generation));
             self.chat_view.multi = merged::marks(&split);
+            self.chat_view.multi_live = self.chat_view.multi.is_some() && live;
             // ChannelView::getFlags: ModeratorTools in moderation mode.
             self.chat_view.moderation_mode = split.moderation_mode;
             self.chat_view
@@ -3125,6 +3126,7 @@ impl ChatterinoApp {
                 filter,
             );
             self.chat_view.multi = None;
+            self.chat_view.multi_live = false;
             self.chat_view.moderation_mode = false;
             if let Some(chat) = chat_actions.into_iter().next() {
                 action = Some(SplitAction::Chat(id, chat));
