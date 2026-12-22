@@ -17,6 +17,11 @@ in the next stable release.
 - **`/copy` and `/usercard` from moderation buttons and the message menu**
   (GPUI): they did nothing until the next message you sent. Now they work right
   away.
+- **Huge animated images** (GPUI): an image whose frames would take more than
+  20 MB of memory isn't loaded any more, as in Chatterino. A small GIF file
+  could take gigabytes. Emotes use their smaller size instead.
+- **Tabs that didn't light up**: a message that arrived together with a chat's
+  history, or was replaced right away, didn't mark its tab.
 
 ## 0.4.0
 
