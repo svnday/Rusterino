@@ -25,6 +25,7 @@ chatterino-settings = { path = "crates/chatterino-settings" }
 chatterino-signin = { path = "crates/chatterino-signin" }
 chatterino-twitch = { path = "crates/chatterino-twitch" }
 chatterino-youtube = { path = "crates/chatterino-youtube" }
+chatterino-youtube-api = { path = "crates/chatterino-youtube-api" }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

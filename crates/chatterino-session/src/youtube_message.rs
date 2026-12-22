@@ -6,13 +6,8 @@ use chatterino_core::site_chat::{SiteEmote, SiteMessage, SiteNotice};
 use chatterino_core::{ChatState, ExternalBadge, Rgb};
 use chatterino_providers::badges::{BadgeSource, SiteBadge};
 use chatterino_providers::{ImageSet, site_badges};
-use chatterino_settings::{Setting, Settings};
+use chatterino_settings::{Settings, keys};
 use chatterino_youtube::{Action, Author, Kind, Message, Run};
-
-const SHOW_SUPER_CHATS: Setting<bool> = Setting::new("/youtube/showSuperChats", || true);
-const SHOW_STICKERS: Setting<bool> = Setting::new("/youtube/showStickers", || true);
-const SHOW_MEMBERSHIPS: Setting<bool> = Setting::new("/youtube/showMemberships", || true);
-const HIGHLIGHT_SUPER_CHATS: Setting<bool> = Setting::new("/youtube/highlightSuperChats", || true);
 
 /// The colors YouTube gives the names of those with a role; everyone else
 /// gets one of ours.
@@ -37,10 +32,10 @@ pub struct Show {
 impl Show {
     pub fn from_settings(settings: &Settings) -> Self {
         Self {
-            super_chats: settings.get(&SHOW_SUPER_CHATS),
-            stickers: settings.get(&SHOW_STICKERS),
-            memberships: settings.get(&SHOW_MEMBERSHIPS),
-            highlight_super_chats: settings.get(&HIGHLIGHT_SUPER_CHATS),
+            super_chats: settings.get(&keys::YOUTUBE_SHOW_SUPER_CHATS),
+            stickers: settings.get(&keys::YOUTUBE_SHOW_STICKERS),
+            memberships: settings.get(&keys::YOUTUBE_SHOW_MEMBERSHIPS),
+            highlight_super_chats: settings.get(&keys::YOUTUBE_HIGHLIGHT_SUPER_CHATS),
         }
     }
 

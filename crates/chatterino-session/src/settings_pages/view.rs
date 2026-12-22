@@ -407,7 +407,7 @@ pub fn rich_segments(rich: &str) -> Vec<(String, Option<String>)> {
             break;
         };
         let url = after[..url_end].to_owned();
-        let after = &after[url_end + 1..];
+        let after = &after[url_end + quote.len_utf8()..];
         let Some(gt) = after.find('>') else { break };
         let after = &after[gt + 1..];
         let Some(close) = after.find("</a>") else {
