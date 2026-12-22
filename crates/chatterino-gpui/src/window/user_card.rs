@@ -14,7 +14,7 @@ use chatterino_core::user_data::notes_preview;
 use chatterino_providers::seventv;
 use chatterino_session::card_extras::{NameHistory, lurkology_day_url};
 use chatterino_session::card_tools::{CardLine, CardTools};
-use chatterino_session::commands::{self, CommandHost, logs_url};
+use chatterino_session::commands::{CommandHost, logs_url};
 use chatterino_session::split_menu::open_url;
 use chatterino_session::streamer_mode;
 use chatterino_session::user_card::{
@@ -205,13 +205,7 @@ impl ChatWindow {
                 let Some(split) = self.card_split(&channel) else {
                     return;
                 };
-                self.command_channel.clone_from(&channel);
-                commands::run_input(self, &channel, split, &text, None);
-                if let Some(text) = self.copied.take() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-                self.open_requested_dialogs(cx);
-                self.sync_views(cx);
+                self.run_input(&channel, split, &text, None, cx);
             }
             CardAction::Whisper { split, user } => {
                 if let Some(entry) = self.inputs.get(&split) {
@@ -225,10 +219,6 @@ impl ChatWindow {
                 }
             }
             CardAction::OpenChannelInPopup(name) => {
-                // Where it says so, if popups aren't there yet.
-                if let Some(channel) = self.focus_split.and_then(|s| self.split_channel_name(s)) {
-                    self.command_channel = channel;
-                }
                 CommandHost::open_in_popup(self, &name);
             }
             CardAction::OpenChannelInTab(name) => {

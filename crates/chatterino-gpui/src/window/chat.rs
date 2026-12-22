@@ -269,8 +269,11 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) {
         match action {
-            // The unshortened address, when that is on and known.
-            ChatAction::OpenLink(url) => open_url(&link_info::open_url(&url)),
+            // The unshortened address, when that is on and known, in a
+            // private window with `openLinksIncognito`.
+            ChatAction::OpenLink(url) => {
+                chatterino_session::incognito::open_link(&link_info::open_url(&url));
+            }
             ChatAction::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             ChatAction::AutoMod { allow, id } => {
                 let Some(channel) = self.message_channel(split, &id) else {
@@ -314,8 +317,7 @@ impl ChatWindow {
                 });
                 let command = Command::new("(modaction)", &action);
                 let value = exec_custom_command(&[], &command, &env, &HashMap::new());
-                commands::run_input(self, &channel, split, &value, None);
-                cx.notify();
+                self.run_input(&channel, split, &value, None, cx);
             }
             ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::GoToMessage { message_id } => {
@@ -609,8 +611,7 @@ impl ChatWindow {
             ("element.copytext".to_owned(), run.element_text.clone()),
         ]);
         let value = exec_custom_command(&run.words, &run.command, &env, &context);
-        commands::run_input(self, &run.channel, split, &value, None);
-        cx.notify();
+        self.run_input(&run.channel, split, &value, None, cx);
     }
 
     /// The emote picker's right-click menu (`EmotePopup`'s "Favourite").

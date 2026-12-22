@@ -56,6 +56,8 @@ impl FollowedDialog {
 #[derive(Clone)]
 enum RowAction {
     OpenLink(String),
+    OpenIncognito(String),
+    OpenStream(String),
     CopyLink(String),
     OpenSplit(String),
     OpenTab(String),
@@ -153,6 +155,13 @@ impl ChatWindow {
         }
         match action {
             RowAction::OpenLink(url) => cx.open_url(&url),
+            RowAction::OpenIncognito(url) => {
+                chatterino_session::incognito::open_private(&url);
+            }
+            // `openStreamUrl`.
+            RowAction::OpenStream(url) => {
+                chatterino_session::incognito::open_stream(&url);
+            }
             RowAction::CopyLink(url) => cx.write_to_clipboard(ClipboardItem::new_string(url)),
             // `openChannelInNewSplit`: a new split in the selected tab.
             RowAction::OpenSplit(channel) => {
@@ -162,13 +171,7 @@ impl ChatWindow {
             RowAction::OpenTab(channel) => {
                 self.card_action(CardAction::OpenChannelInTab(channel), cx);
             }
-            RowAction::Streamlink(channel) => {
-                // Where it says so, if Streamlink isn't there yet.
-                if let Some(name) = self.focus_split.and_then(|s| self.split_channel_name(s)) {
-                    self.command_channel = name;
-                }
-                CommandHost::open_streamlink(self, &channel);
-            }
+            RowAction::Streamlink(channel) => CommandHost::open_streamlink(self, &channel),
         }
         cx.notify();
     }
@@ -363,8 +366,14 @@ impl ChatWindow {
     ) -> AnyElement {
         let url = format!("https://twitch.tv/{channel}");
         let player = format!("https://player.twitch.tv/?channel={channel}&parent=twitch.tv");
-        let mut items = vec![
-            Some(("Open link", RowAction::OpenLink(url.clone()))),
+        let mut items = vec![Some(("Open link", RowAction::OpenLink(url.clone())))];
+        if chatterino_session::incognito::supported() {
+            items.push(Some((
+                "Open link incognito",
+                RowAction::OpenIncognito(url.clone()),
+            )));
+        }
+        items.extend([
             Some(("Copy link", RowAction::CopyLink(url))),
             None,
             Some((
@@ -373,12 +382,12 @@ impl ChatWindow {
             )),
             Some(("Open in new tab", RowAction::OpenTab(channel.to_owned()))),
             None,
-            Some(("Open player in browser", RowAction::OpenLink(player))),
+            Some(("Open player in browser", RowAction::OpenStream(player))),
             Some((
                 "Open in streamlink",
                 RowAction::Streamlink(channel.to_owned()),
             )),
-        ];
+        ]);
         // Only with a `customURIScheme`.
         if let Some(url) = chatterino_session::toasts::reaction_url(
             chatterino_settings::enums::ToastReaction::OpenInCustomPlayer,

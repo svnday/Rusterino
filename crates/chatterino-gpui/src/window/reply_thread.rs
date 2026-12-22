@@ -142,14 +142,7 @@ impl ChatWindow {
             thread.history.clear_draft();
             thread.tab = None;
         }
-        self.command_channel.clone_from(&channel);
-        commands::run_input(self, &channel, split, text, Some(&root_id));
-        if let Some(text) = self.copied.take() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        }
-        self.open_requested_dialogs(cx);
-        self.sync_views(cx);
-        cx.notify();
+        self.run_input(&channel, split, text, Some(&root_id), cx);
     }
 
     /// Tab completion and the sent lines (Up / Down) in the box, as in a

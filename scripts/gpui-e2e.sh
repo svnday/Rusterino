@@ -31,7 +31,8 @@ pids+=($!)
 sleep 2
 FAKE_LOG=$HOME/fake.log
 "$BIN/examples/fake_twitch" >"$FAKE_LOG" 2>&1 &
-pids+=($!)
+fake=$!
+pids+=("$fake")
 sleep 1
 CHATTERINO_IRC_URL=ws://127.0.0.1:6680 CHATTERINO_MIRROR=http://127.0.0.1:6681 \
   CHATTERINO_RENDERER=gpui TWITCH_LOGIN=tester TWITCH_TOKEN=x \
@@ -229,7 +230,8 @@ JSON
 LOG=$HOME/app.log
 CHATTERINO_IRC_URL=ws://127.0.0.1:6680 CHATTERINO_MIRROR=http://127.0.0.1:6681 \
   CHATTERINO_RENDERER=gpui "$BIN/rusterino" >"$LOG" 2>&1 &
-pids+=($!)
+app=$!
+pids+=("$app")
 
 # The saved tabs with their splits; a star marks the selected tab.
 saved_layout() {
@@ -307,6 +309,92 @@ expect_layout "split drag: the split moves where it's dropped" "B[b1] *C[c1 b2]"
 # The same keys as during the drag, now that it's over.
 close_tab_keys
 expect_layout "split drag: hotkeys work again after it" "*B[b1]"
+
+# Commands run by a moderation button and by the message menu's "Execute
+# command", in a chat where only we talk. What a command asks the window for
+# (the clipboard, a user card) must come right away, not with the next line sent.
+[ "$failures" -eq 0 ] || dump_debug "split drag" # While the app that failed is here.
+kill "$app" "$fake" 2>/dev/null
+wait "$app" "$fake" 2>/dev/null
+export HOME=$HOME/commands
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
+settings=$XDG_DATA_HOME/rusterino/Settings
+mkdir -p "$settings"
+cat >"$settings/window-layout.json" <<'JSON'
+{"windows": [{"type": "main", "x": 40, "y": 40, "width": 700, "height": 520, "tabs": [
+  {"title": "D", "selected": true, "splits2":
+    {"type": "split", "moderationMode": true, "data": {"type": "twitch", "name": "demo"}}}]}]}
+JSON
+cat >"$settings/settings.json" <<'JSON'
+{"moderation": {"actions": [
+  {"pattern": "/copy from the button", "icon": ""},
+  {"pattern": "/usercard buttonuser", "icon": ""}]}}
+JSON
+cat >"$settings/commands.json" <<'JSON'
+{"commands": [
+  {"name": "/menucopy", "func": "/copy from the menu", "showInMsgContextMenu": true},
+  {"name": "/menucard", "func": "/usercard menuuser", "showInMsgContextMenu": true}]}
+JSON
+FAKE_LOG=$HOME/fake.log
+FAKE_MS=3600000 "$BIN/examples/fake_twitch" >"$FAKE_LOG" 2>&1 &
+pids+=($!)
+sleep 1
+LOG=$HOME/app.log
+CHATTERINO_IRC_URL=ws://127.0.0.1:6680 CHATTERINO_MIRROR=http://127.0.0.1:6681 \
+  CHATTERINO_RENDERER=gpui TWITCH_LOGIN=tester TWITCH_TOKEN=x \
+  TWITCH_USER_ID=1 TWITCH_CLIENT_ID=fake \
+  "$BIN/rusterino" >"$LOG" 2>&1 &
+pids+=($!)
+main=$(wait_window "Rusterino") || die "the app has no window for the commands"
+xdotool windowfocus --sync "$main" 2>/dev/null
+read -r mx my mw mh <<<"$(geometry "$main")"
+
+# A line of our own is the last message, right above the input: sent after the
+# two channel point rewards, the last lines the fake server adds by itself.
+for _ in $(seq 120); do
+  grep -q "PubSub: reward-redeemed 1" "$FAKE_LOG" && break
+  sleep 0.5
+done
+grep -q "PubSub: reward-redeemed 1" "$FAKE_LOG" || die "the fake Twitch never sent its rewards"
+sleep 1
+click $((mx + mw / 2)) $((my + mh - 18))
+xdotool type --delay 40 "a line of ours"
+xdotool key Return
+for _ in $(seq 20); do
+  grep -q "a line of ours" "$FAKE_LOG" && break
+  sleep 0.25
+done
+sleep 1
+row_y=$((my + mh - 50))
+
+expect_window() {
+  if wait_window "$2" >/dev/null; then echo "ok   $1"; return 0; fi
+  echo "FAIL $1: no window [$2]"
+  failures=$((failures + 1))
+  shot "$1"
+}
+# Runs the custom command $1 (0 or 1) from the message's right-click menu.
+# "Execute command" is its last entry, at the bottom of the window; the
+# commands then show in its place, 24 px each.
+menu_command() {
+  xdotool mousemove $((mx + 30)) "$row_y"; sleep 0.15
+  xdotool keydown ctrl; sleep 0.2
+  xdotool click 3; sleep 0.2
+  xdotool keyup ctrl; sleep 0.6
+  click $((mx + 90)) $((my + mh - 17))
+  click $((mx + 90)) $((my + mh - 41 + 24 * $1))
+}
+
+clear_clipboard
+click $((mx + 65)) "$row_y"
+expect_clip "commands: a moderation button's /copy copies" "from the button"
+click $((mx + 85)) "$row_y"
+expect_window "commands: a moderation button's /usercard opens the card" "buttonuser"
+clear_clipboard
+menu_command 0
+expect_clip "commands: /copy from the message menu copies" "from the menu"
+menu_command 1
+expect_window "commands: /usercard from the message menu opens the card" "menuuser"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"
