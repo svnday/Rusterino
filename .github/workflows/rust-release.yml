@@ -85,6 +85,16 @@ jobs:
           }
       - run: cargo build --release -p chatterino-app
         if: steps.changed.outputs.build == 'true'
+      - name: Check the main thread's stack is 8 MB (chatterino-app/build.rs)
+        if: steps.changed.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $exe = [IO.File]::ReadAllBytes("$PWD/target/release/rusterino.exe")
+          $header = [BitConverter]::ToInt32($exe, 0x3C)
+          # SizeOfStackReserve in the optional header.
+          $stack = [BitConverter]::ToUInt64($exe, $header + 24 + 72)
+          Write-Output "Stack: $stack bytes, exe: $($exe.Length) bytes"
+          if ($stack -ne 8388608) { exit 1 }
       - name: Stage files
         if: steps.changed.outputs.build == 'true'
         shell: pwsh
