@@ -215,6 +215,9 @@ settings! {
     /// Rusterino: the logo of the site a tab's chats are on, before its
     /// name.
     SHOW_TAB_PLATFORM_LOGO: bool = "/appearance/showTabPlatformLogo", false;
+    /// Rusterino: a tab's name sits in the middle of the whole tab, not of
+    /// the room its close button leaves.
+    CENTER_TAB_NAMES: bool = "/appearance/centerTabNames", false;
     /// C++ `tabStyle`.
     /// What a tab group's tab shows next to its name.
     TAB_GROUP_LABEL: TabGroupLabel = "/appearance/tabGroupLabel", TabGroupLabel::Live;

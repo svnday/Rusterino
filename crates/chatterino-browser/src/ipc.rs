@@ -117,7 +117,8 @@ fn connect() -> io::Result<Stream> {
 
 /// The app's end (`NativeMessagingServer::ReceiverThread::run`): accepts
 /// hosts and calls `on_message` with each message they send. Runs until
-/// the endpoint can't be served, e.g. another copy of the app has it.
+/// the endpoint can't be served; while another copy of the app has it, waits
+/// for that one to close (Windows).
 pub async fn serve(name: String, on_message: impl Fn(Vec<u8>) + Send + Sync + 'static) {
     let on_message = std::sync::Arc::new(on_message);
     if let Err(err) = serve_inner(&name, on_message).await {
@@ -133,10 +134,22 @@ async fn serve_inner(
     use tokio::net::windows::named_pipe::ServerOptions;
     // The first instance claims the name, so a second running app (or
     // anyone else) can't take messages meant for this one.
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .access_outbound(false)
-        .create(name)?;
+    let mut server = loop {
+        let first = ServerOptions::new()
+            .first_pipe_instance(true)
+            .access_outbound(false)
+            .create(name);
+        match first {
+            // Taken by another copy of the app. That may be the one this app
+            // was just restarted from (an update): the name is free once the
+            // browser's host notices that it's gone.
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                tracing::debug!("browser extension: {name} is taken; trying again");
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+            other => break other?,
+        }
+    };
     loop {
         server.connect().await?;
         let client = server;

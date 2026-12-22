@@ -94,6 +94,7 @@ impl ChatWindow {
             badges: &self.session.emotes.badges,
             channel: &channel,
             marks: None,
+            shown_items: None,
         };
         let reply_context =
             hide_reply_context.then(|| std::mem::replace(&mut self.style.reply_context, false));
@@ -183,6 +184,7 @@ impl ChatWindow {
             badges: &self.session.emotes.badges,
             channel: &channel,
             marks: None,
+            shown_items: None,
         };
         let reply_context =
             hide_reply_context.then(|| std::mem::replace(&mut self.style.reply_context, false));

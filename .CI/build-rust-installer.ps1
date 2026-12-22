@@ -54,7 +54,7 @@ ISCC `
     "$PSScriptRoot\chatterino-rust-installer.iss";
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# update.json: what the app's updater (crates/chatterino-app/src/updates.rs)
+# update.json: what the app's updater (crates/chatterino-session/src/updates.rs)
 # reads from the release, `releases/latest/download/update.json` for stable
 # and `releases/download/nightly/update.json` for beta.
 $repo = if ($Env:GITHUB_REPOSITORY) { $Env:GITHUB_REPOSITORY } else { "svnday/rusterino" };

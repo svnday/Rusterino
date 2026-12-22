@@ -491,6 +491,7 @@ impl ChatWindow {
                 badges: &self.session.emotes.badges,
                 channel: &channel_name,
                 marks: view.marks,
+                shown_items: None,
             };
             let texts = row_texts(&message, style, &mut assets);
             let end = range.end.min(texts.len());

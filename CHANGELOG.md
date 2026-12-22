@@ -10,6 +10,12 @@ in the next stable release.
 
 ## Unreleased
 
+- **Center tab names** (both renderers): Settings > General > Interface has a
+  new switch that puts each name in the exact middle of its tab. Without it,
+  names sit a little to the left to leave room for the close button.
+- **Long tab names** (GPUI): a name too long for its tab lost its start as well
+  as its end. Now only the end is cut. With the compact tab style, the close
+  button no longer touches the name.
 - **Tabs follow the zoom setting** (GPUI): Settings > General > Zoom and
   Ctrl +/- only changed the size of the chat. Now the tabs grow and shrink with
   it too (their text, close button, live dot and platform logos, and the chats
@@ -21,6 +27,16 @@ in the next stable release.
 - **`/copy` and `/usercard` from moderation buttons and the message menu**
   (GPUI): they did nothing until the next message you sent. Now they work right
   away.
+- **Portable copies update themselves reliably** (both renderers). The app now
+  swaps in the new version while it is still open and restarts right away.
+  Before, it closed for several seconds first, and opening it again in that
+  time silently cancelled the update. Copies whose exe was renamed, or that are
+  only the exe without the zip's other files, can update too, but need one last
+  download by hand to get this version.
+- **Updates that fail say why**, installed or portable, and can be tried again
+  from the update popup.
+- **Updates with a space in the Windows user name**: a Rusterino installed only
+  for that user couldn't update itself. It needs one last download by hand.
 - **Huge animated images** (GPUI): an image whose frames would take more than
   20 MB of memory isn't loaded any more, as in Chatterino. A small GIF file
   could take gigabytes. Emotes use their smaller size instead.
@@ -32,6 +48,9 @@ in the next stable release.
 - **Smaller gaps around emotes** (GPUI): emotes made their line, and the space
   above the message, taller than Chatterino does. Now they overlap their line
   a little, as in Chatterino, so messages sit closer together.
+- **"Limit message height" with emotes** (GPUI): a message with an emote could
+  be cut through the middle of a line even when it wasn't too long. Now its
+  lines are counted, as in Chatterino.
 
 ## 0.4.0
 
