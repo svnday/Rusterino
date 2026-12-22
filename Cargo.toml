@@ -21,8 +21,10 @@ chatterino-liveupdates = { path = "crates/chatterino-liveupdates" }
 chatterino-session = { path = "crates/chatterino-session" }
 chatterino-providers = { path = "crates/chatterino-providers" }
 chatterino-settings = { path = "crates/chatterino-settings" }
+chatterino-signin = { path = "crates/chatterino-signin" }
 chatterino-twitch = { path = "crates/chatterino-twitch" }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = { version = "0.38", features = ["persistence"] }
 # SVG icons in the settings dialog.
@@ -41,6 +43,8 @@ gpui_platform_windows = "0.3"
 fastrand = "2"
 # System fonts by family, weight and style, for the chat font settings.
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
+# The operating system's random numbers, for sign-in secrets.
+getrandom = "0.4"
 # Emote and badge images: PNG and JPEG, plus animated GIF and WebP.
 # Pure-Rust AVIF decoder (no dav1d/libavif to build on Windows); animated
 # 7TV emotes ship as AVIF.
@@ -63,6 +67,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
+url = "2"
 webbrowser = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

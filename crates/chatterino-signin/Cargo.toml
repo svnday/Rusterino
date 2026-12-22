@@ -1,0 +1,28 @@
+[package]
+name = "chatterino-signin"
+description = "Browser sign-in for desktop apps (OAuth with PKCE and a loopback redirect) and where its secrets are kept"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+keyring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+# What `keyring` is made of, for the options it doesn't pass on.
+[target."cfg(windows)".dependencies]
+keyring-core = "1"
+
+[lints]
+workspace = true
