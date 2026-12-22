@@ -433,7 +433,7 @@ impl ChatWindow {
             .zip(&names)
             .map(|((_, info), name)| {
                 let x = show_x && !info.is_group;
-                let mut extra = if x { 32.0 } else { 16.0 } / divider;
+                let mut extra: f32 = if x { 32.0 } else { 16.0 } / divider;
                 if center {
                     extra = extra.max(NameMargins::new(compact, x).centered_extra());
                 }

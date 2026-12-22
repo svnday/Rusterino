@@ -468,7 +468,7 @@ impl ChatterinoApp {
             .zip(&items)
             .map(|(g, (_, info))| {
                 let x = style.show_x && !info.is_group;
-                let mut extra = if x { 32.0 } else { 16.0 } / divider;
+                let mut extra: f32 = if x { 32.0 } else { 16.0 } / divider;
                 if style.center_names {
                     let margins = NameMargins::new(style.compact, x);
                     extra = extra.max(margins.centered_extra());
