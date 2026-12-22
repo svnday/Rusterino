@@ -1,0 +1,25 @@
+name: tmp portable update repro
+on:
+  push:
+    branches: [claude/project-thread-odpfmk]
+    paths: [".github/workflows/tmp-portable-update.yml", ".CI/tmp-*"]
+permissions:
+  contents: read
+jobs:
+  repro:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Script only (0.4.0's script, 0.3.0 folder)
+        shell: pwsh
+        run: .CI/tmp-script-only.ps1
+      - name: Real app
+        if: always()
+        shell: pwsh
+        run: .CI/tmp-real-app.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
