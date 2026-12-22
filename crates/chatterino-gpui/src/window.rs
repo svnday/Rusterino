@@ -870,6 +870,9 @@ impl ChatWindow {
         }
         .for_channel(live);
         let style = &*style;
+        let shown_items = message
+            .as_ref()
+            .and_then(|(seq, _, message)| self.shown_items(split, *seq, message, style));
         let mut assets = Assets {
             on_action,
             on_layout: Some(on_layout),
@@ -879,6 +882,7 @@ impl ChatWindow {
             badges: &self.session.emotes.badges,
             channel,
             marks,
+            shown_items,
         };
         match message {
             Some((seq, ordinal, message)) => {

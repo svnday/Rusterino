@@ -44,7 +44,7 @@ use chatterino_session::settings_pages::{
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, Focusable, KeyDownEvent, Subscription,
+    App, AppContext as _, Bounds, Context, Entity, Focusable, KeyDownEvent, Pixels, Subscription,
     WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 
@@ -186,7 +186,11 @@ impl ChatWindow {
     }
 
     /// The settings button in the tab bar.
-    pub(super) fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn settings_button(
+        &self,
+        padding: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tabs = &self.theme.tabs;
         let hover = crate::message::theme_color(tabs.regular.backgrounds.hover);
         div()
@@ -195,7 +199,7 @@ impl ChatWindow {
             .h_full()
             .flex()
             .items_center()
-            .px(px(8.0))
+            .px(padding)
             .text_color(crate::message::theme_color(tabs.regular.text))
             .hover(move |style| style.bg(hover))
             .cursor_pointer()

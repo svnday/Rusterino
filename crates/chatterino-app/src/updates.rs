@@ -50,16 +50,11 @@ pub fn button_ui(ui: &mut egui::Ui, rect: egui::Rect, open: &mut bool) {
                 ui.label(status_text(&snap));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if snap.status == Status::UpdateAvailable {
-                        let text = if install_kind() == InstallKind::Manual {
-                            "Yes"
-                        } else {
-                            "Install"
-                        };
-                        if ui.button(text).clicked() {
-                            install();
-                            close = true;
-                        }
+                    if let Some(text) = snap.install_label()
+                        && ui.button(text).clicked()
+                    {
+                        install();
+                        close = true;
                     }
                     if ui.button("Dismiss").clicked() {
                         dismiss();

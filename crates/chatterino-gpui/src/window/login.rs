@@ -7,7 +7,7 @@ use chatterino_session::accounts;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels,
     SharedString, Subscription, Window, div, prelude::*, px, rgb, rgba,
 };
 
@@ -204,7 +204,11 @@ impl ChatWindow {
 
     /// The account button in the tab bar: the account's name, or
     /// "Log in" when reading anonymously.
-    pub(super) fn account_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn account_button(
+        &self,
+        padding: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tabs = &self.theme.tabs;
         let label = self
             .session
@@ -218,7 +222,7 @@ impl ChatWindow {
             .h_full()
             .flex()
             .items_center()
-            .px(px(8.0))
+            .px(padding)
             .text_color(theme_color(tabs.regular.text))
             .hover(move |style| style.bg(hover))
             .cursor_pointer()

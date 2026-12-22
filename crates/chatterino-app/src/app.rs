@@ -3578,7 +3578,8 @@ impl ChatterinoApp {
         // changes, and every hour (6 hours after 2026-12-26).
         crate::updates::tick(self.session.settings.get(&keys::BETA_UPDATES));
         if crate::updates::take_quit() {
-            // The updater waits for the app to exit before installing.
+            // The installer waits for the app to exit; a portable copy
+            // starts again after it (`updates::relaunch`).
             self.ctx
                 .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
         }

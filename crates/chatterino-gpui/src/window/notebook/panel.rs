@@ -15,10 +15,11 @@ use gpui::{
 };
 
 use super::super::ChatWindow;
-use super::{Dragged, NotebookView, TAB_FONT_SIZE, TabDrag, TabInfo, place, text_width};
+use super::{Dragged, NotebookView, TAB_FONT_SIZE, TabDrag, TabInfo, place, text_width, zoomed};
 use crate::message::theme_color;
 
-/// A chat's row: its height, and the space around and between rows.
+/// A chat's row at zoom 1: its height, and the space around and between
+/// rows.
 const CHIP_HEIGHT: f32 = 26.0;
 const PAD: f32 = 6.0;
 const GAP: f32 = 3.0;
@@ -37,6 +38,7 @@ pub(super) struct PanelView {
     rect: Rect,
     chips: Vec<Chip>,
     actions: Vec<(SharedString, Rect, Action)>,
+    zoom: f32,
 }
 
 struct Chip {
@@ -57,16 +59,24 @@ enum Action {
 
 /// Stacks `count` rows; returns each row's offset from the panel's
 /// corner and the panel's height.
-fn stack(count: usize) -> (Vec<(f32, f32)>, f32) {
+fn stack(count: usize, zoom: f32) -> (Vec<(f32, f32)>, f32) {
     let out: Vec<(f32, f32)> = (0..count)
-        .map(|i| (PAD, PAD + i as f32 * (CHIP_HEIGHT + GAP)))
+        .map(|i| (PAD * zoom, (PAD + i as f32 * (CHIP_HEIGHT + GAP)) * zoom))
         .collect();
     let rows_height = if count == 0 {
         0.0
     } else {
         count as f32 * (CHIP_HEIGHT + GAP) - GAP
     };
-    (out, PAD + rows_height + GAP + ACTIONS_HEIGHT + PAD)
+    (out, (PAD + rows_height + GAP + ACTIONS_HEIGHT + PAD) * zoom)
+}
+
+/// The panel's zoom: the tabs', but no more than makes a panel of `size`
+/// (at zoom 1) fill the `room` it has. It can't scroll, and its last
+/// chats and its actions must stay in the window.
+fn panel_zoom(zoom: f32, size: (f32, f32), room: (f32, f32)) -> f32 {
+    let fits = (room.0 / size.0).min(room.1 / size.1);
+    zoom.min(fits.max(1.0))
 }
 
 impl ChatWindow {
@@ -126,23 +136,36 @@ impl ChatWindow {
             .filter(|&i| tabs[i].group.as_deref() == Some(name.as_str()))
             .collect();
         let (win_w, win_h) = (view.size.0, view.size.1 + view.top);
-        let actions_width = text_width("Collapse group", window)
-            + text_width("Side by side", window)
-            + text_width("Show tabs in the tab bar", window)
+        let actions_width = text_width("Collapse group", 1.0, window)
+            + text_width("Side by side", 1.0, window)
+            + text_width("Show tabs in the tab bar", 1.0, window)
             + 48.0
             + 2.0 * GAP
             + 2.0 * PAD;
         let widest = members
             .iter()
-            .map(|&i| text_width(&tabs[i].title, window) + tabs[i].logos_width() + 40.0 + 2.0 * PAD)
+            .map(|&i| tabs[i].label_width(1.0, window) + 40.0 + 2.0 * PAD)
             .fold(0.0, f32::max);
+        let content_width = actions_width.max(widest.min(320.0));
+        // Beside the group's item, up to 4 px from the window's edges.
+        let room = match view.location {
+            TabLocation::Top => (win_w - 8.0, win_h - 4.0 - (anchor.y + anchor.h + 2.0)),
+            TabLocation::Bottom => (win_w - 8.0, anchor.y - 2.0 - view.top),
+            TabLocation::Left => (
+                win_w - 4.0 - (anchor.x + anchor.w + 2.0),
+                win_h - 4.0 - view.top,
+            ),
+            TabLocation::Right => (anchor.x - 2.0 - 4.0, win_h - 4.0 - view.top),
+        };
+        let size = (content_width, stack(members.len(), 1.0).1);
+        let zoom = panel_zoom(view.zoom, size, room);
+        let (pad, gap, actions_height) = (PAD * zoom, GAP * zoom, ACTIONS_HEIGHT * zoom);
         let width = anchor
             .w
-            .max(actions_width)
-            .max(widest.min(320.0))
+            .max(content_width * zoom)
             .min((win_w - 8.0).max(120.0));
-        let inner = width - 2.0 * PAD;
-        let (offsets, height) = stack(members.len());
+        let inner = width - 2.0 * pad;
+        let (offsets, height) = stack(members.len(), zoom);
         let (x, y) = match view.location {
             TabLocation::Top => (anchor.x, anchor.y + anchor.h + 2.0),
             TabLocation::Bottom => (anchor.x, anchor.y - height - 2.0),
@@ -157,54 +180,55 @@ impl ChatWindow {
             .map(|(&index, &(dx, dy))| Chip {
                 index,
                 info: tabs[index].clone(),
-                ghost_width: (text_width(&tabs[index].title, window) + 26.0).clamp(48.0, 180.0),
+                ghost_width: (text_width(&tabs[index].title, zoom, window) + 26.0 * zoom)
+                    .clamp(48.0 * zoom, 180.0 * zoom),
                 rect: Rect {
                     x: x + dx,
                     y: y + dy,
                     w: inner,
-                    h: CHIP_HEIGHT,
+                    h: CHIP_HEIGHT * zoom,
                 },
             })
             .collect();
         let mut actions = Vec::new();
-        let mut ax = x + PAD;
-        let ay = y + height - PAD - ACTIONS_HEIGHT;
+        let mut ax = x + pad;
+        let ay = y + height - pad - actions_height;
         if members.iter().any(|&i| tabs[i].pinned) {
             let label = "Collapse group";
-            let w = text_width(label, window) + 16.0;
+            let w = text_width(label, zoom, window) + 16.0 * zoom;
             actions.push((
                 SharedString::from(label),
                 Rect {
                     x: ax,
                     y: ay,
                     w,
-                    h: ACTIONS_HEIGHT,
+                    h: actions_height,
                 },
                 Action::Collapse,
             ));
-            ax += w + GAP;
+            ax += w + gap;
         }
         let label = "Side by side";
-        let w = text_width(label, window) + 16.0;
+        let w = text_width(label, zoom, window) + 16.0 * zoom;
         actions.push((
             SharedString::from(label),
             Rect {
                 x: ax,
                 y: ay,
                 w,
-                h: ACTIONS_HEIGHT,
+                h: actions_height,
             },
             Action::Together,
         ));
-        ax += w + GAP;
+        ax += w + gap;
         let label = "Show tabs in the tab bar";
         actions.push((
             SharedString::from(label),
             Rect {
                 x: ax,
                 y: ay,
-                w: text_width(label, window) + 16.0,
-                h: ACTIONS_HEIGHT,
+                w: text_width(label, zoom, window) + 16.0 * zoom,
+                h: actions_height,
             },
             Action::ShowInBar,
         ));
@@ -218,6 +242,7 @@ impl ChatWindow {
             },
             chips,
             actions,
+            zoom,
         })
     }
 
@@ -229,6 +254,7 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let window_uid = self.window().uid.0;
+        let zoom = panel.zoom;
         self.notebook.panel_rect = Some((window_uid, panel.rect));
         let theme = &self.theme.tabs;
         let backdrop = div()
@@ -253,7 +279,7 @@ impl ChatWindow {
         });
         for chip in panel.chips {
             let faded = dragging == Some(chip.info.uid);
-            boxed = boxed.child(self.chip_element(chip, origin, faded, accent, cx));
+            boxed = boxed.child(self.chip_element(chip, origin, zoom, faded, accent, cx));
         }
         for (label, rect, action) in panel.actions {
             let name = panel.name.clone();
@@ -269,7 +295,7 @@ impl ChatWindow {
                 .items_center()
                 .justify_center()
                 .rounded(px(3.0))
-                .text_size(px(TAB_FONT_SIZE))
+                .text_size(px(TAB_FONT_SIZE * zoom))
                 .text_color(theme_color(theme.regular.text))
                 .opacity(0.8)
                 .hover(move |s| s.bg(hover).opacity(1.0))
@@ -297,10 +323,12 @@ impl ChatWindow {
         &self,
         chip: Chip,
         origin: (f32, f32),
+        zoom: f32,
         faded: bool,
         accent: gpui::Rgba,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let z = zoomed(zoom);
         let theme = &self.theme.tabs;
         let info = &chip.info;
         let colors = if info.pinned {
@@ -344,7 +372,7 @@ impl ChatWindow {
                     .top_0()
                     .left_0()
                     .w_full()
-                    .h(px(2.0))
+                    .h(z(2.0))
                     .bg(line),
             )
             .child(
@@ -353,13 +381,13 @@ impl ChatWindow {
                     .inset_0()
                     .flex()
                     .items_center()
-                    .pl(px(10.0))
-                    .pr(px(18.0))
-                    .text_size(px(TAB_FONT_SIZE))
+                    .pl(z(10.0))
+                    .pr(z(18.0))
+                    .text_size(z(TAB_FONT_SIZE))
                     .text_color(theme_color(colors.text))
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .children(info.label()),
+                    .children(info.label(zoom)),
             );
         // Picked with Ctrl+click.
         if self.in_multi(uid) {
@@ -382,9 +410,9 @@ impl ChatWindow {
             el = el.child(
                 div()
                     .absolute()
-                    .top(px((CHIP_HEIGHT - 6.0) / 2.0))
-                    .right(px(8.0))
-                    .size(px(6.0))
+                    .top(z((CHIP_HEIGHT - 6.0) / 2.0))
+                    .right(z(8.0))
+                    .size(z(6.0))
                     .rounded_full()
                     .bg(theme_color(color)),
             );
@@ -412,6 +440,7 @@ impl ChatWindow {
                     start: at,
                     pointer: at,
                     title: title.clone(),
+                    zoom,
                     from_panel: true,
                 });
                 cx.notify();
@@ -504,10 +533,25 @@ mod tests {
 
     #[test]
     fn chats_stack_as_rows() {
-        let (at, height) = stack(3);
+        let (at, height) = stack(3, 1.0);
         assert_eq!(at[0], (PAD, PAD));
         assert_eq!(at[1], (PAD, PAD + CHIP_HEIGHT + GAP));
         assert_eq!(at[2], (PAD, PAD + 2.0 * (CHIP_HEIGHT + GAP)));
         assert!(height > 3.0 * CHIP_HEIGHT + ACTIONS_HEIGHT);
+        // Twice the zoom, twice the size.
+        let (big, big_height) = stack(3, 2.0);
+        assert_eq!(big[1], (2.0 * at[1].0, 2.0 * at[1].1));
+        assert_eq!(big_height, 2.0 * height);
+    }
+
+    #[test]
+    fn the_panel_zooms_only_as_far_as_it_fits() {
+        let size = (350.0, 300.0);
+        assert_eq!(panel_zoom(1.5, size, (1000.0, 1000.0)), 1.5);
+        assert_eq!(panel_zoom(2.0, size, (525.0, 1000.0)), 1.5);
+        assert_eq!(panel_zoom(2.0, size, (1000.0, 360.0)), 1.2);
+        // Too little room never shrinks it below zoom 1; zooming out does.
+        assert_eq!(panel_zoom(2.0, size, (200.0, -5.0)), 1.0);
+        assert_eq!(panel_zoom(0.5, size, (200.0, 100.0)), 0.5);
     }
 }

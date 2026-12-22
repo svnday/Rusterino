@@ -66,14 +66,14 @@ impl ChatWindow {
 
     /// The streamer mode icon and the update button, for the end of the
     /// tab bar.
-    pub(super) fn tab_bar_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn tab_bar_buttons(&self, zoom: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let light = self.theme.is_light;
         let hover = theme_color(self.theme.tabs.regular.backgrounds.hover);
         let button = |id: &'static str, image: Arc<Image>, tooltip: &'static str| {
             div()
                 .id(id)
                 .flex_none()
-                .size(px(22.0))
+                .size(px(22.0 * zoom))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -81,7 +81,7 @@ impl ChatWindow {
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .tooltip(move |_, cx| text_tooltip(tooltip.into(), cx))
-                .child(img(image).size(px(18.0)))
+                .child(img(image).size(px(18.0 * zoom)))
         };
         let mut out = Vec::new();
         let snap = updates::snapshot();
@@ -147,12 +147,7 @@ impl ChatWindow {
                 .child(label)
         };
         let mut buttons = div().flex().justify_end().gap(px(6.0));
-        if snap.status == updates::Status::UpdateAvailable {
-            let label = if updates::install_kind() == updates::InstallKind::Manual {
-                "Yes"
-            } else {
-                "Install"
-            };
+        if let Some(label) = snap.install_label() {
             buttons = buttons.child(button("update-install", label).on_click(cx.listener(
                 |this, _, _, cx| {
                     updates::install();

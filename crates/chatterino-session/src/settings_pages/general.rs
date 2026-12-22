@@ -247,6 +247,11 @@ pub fn layout() -> Vec<Item> {
             "When horizontal tabs are wrapped, extend the line for the whole width of the window.",
         ),
     );
+    l.add(
+        Widget::checkbox("Center tab names", &keys::CENTER_TAB_NAMES)
+            .keywords(&["align", "middle", "title"])
+            .tooltip("Puts each name in the exact middle of its tab. When off, names sit a little to the left to leave room for the close button."),
+    );
     // `FontSettingWidget`: "Font:", the current family and size, and an
     // edit button that opens the font dialog.
     l.add(
