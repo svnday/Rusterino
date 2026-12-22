@@ -31,9 +31,13 @@ enum Backend {
     Memory(Arc<Mutex<HashMap<String, String>>>),
 }
 
-/// The entries of one service. Calls go to the operating system and can
-/// block for a moment, so keep them off the drawing path. Clones share the
-/// same entries.
+/// The entries of one service. Clones share the same entries, and so does
+/// every other copy of the app that the user runs: give an entry the name
+/// of the account it is for, and keep in the copy's own settings which
+/// account that is.
+///
+/// Calls go to the operating system and can block for a moment. Make them
+/// all from one thread: Windows may not see on one what another just wrote.
 #[derive(Clone)]
 pub struct SecretStore(Backend);
 
@@ -77,7 +81,7 @@ impl SecretStore {
             return Err(StoreError::TooLong);
         }
         match &self.0 {
-            Backend::Keychain { service } => keyring::Entry::new(service, entry)
+            Backend::Keychain { service } => open(service, entry)
                 .and_then(|e| e.set_password(&json))
                 .map_err(describe),
             Backend::Memory(map) => {
@@ -93,7 +97,7 @@ impl SecretStore {
     pub fn forget(&self, entry: &str) -> Result<(), StoreError> {
         match &self.0 {
             Backend::Keychain { service } => {
-                match keyring::Entry::new(service, entry).and_then(|e| e.delete_credential()) {
+                match open(service, entry).and_then(|e| e.delete_credential()) {
                     Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                     Err(err) => Err(describe(err)),
                 }
@@ -110,7 +114,7 @@ impl SecretStore {
     fn read(&self, entry: &str) -> Result<Option<String>, StoreError> {
         match &self.0 {
             Backend::Keychain { service } => {
-                match keyring::Entry::new(service, entry).and_then(|e| e.get_password()) {
+                match open(service, entry).and_then(|e| e.get_password()) {
                     Ok(json) => Ok(Some(json)),
                     Err(keyring::Error::NoEntry) => Ok(None),
                     Err(err) => Err(describe(err)),
@@ -123,6 +127,21 @@ impl SecretStore {
                 .cloned()),
         }
     }
+}
+
+/// The keychain entry, kept on this computer. The library's own default on
+/// Windows follows a roaming profile to every computer of a company.
+fn open(service: &str, entry: &str) -> keyring::Result<keyring::Entry> {
+    let opened = keyring::Entry::new(service, entry)?;
+    #[cfg(windows)]
+    let opened = {
+        drop(opened);
+        let here = HashMap::from([("persistence", "local")]);
+        keyring::Entry {
+            inner: keyring_core::Entry::new_with_modifiers(service, entry, &here)?,
+        }
+    };
+    Ok(opened)
 }
 
 /// Only the system's own reasons are passed on: some of the other errors
@@ -193,5 +212,25 @@ mod tests {
         );
         // The old value is still there.
         assert_eq!(store.load::<String>("token"), Ok(Some(fits)));
+    }
+
+    /// The real thing; the other systems' keychains need a desktop session.
+    #[cfg(windows)]
+    #[test]
+    fn uses_windows_credential_manager() {
+        let service = format!("rusterino-test-{}", std::process::id());
+        let store = SecretStore::keychain(&service);
+        assert_eq!(store.load::<Token>("token a"), Ok(None));
+        store.save("token a", &token("one")).unwrap();
+        let fits = "a".repeat(MAX_ENTRY_CHARS - 2);
+        store.save("token b", &fits).unwrap();
+        assert_eq!(store.load("token a"), Ok(Some(token("one"))));
+        assert_eq!(store.load("token b"), Ok(Some(fits)));
+        let attributes = open(&service, "token a").unwrap().inner.get_attributes();
+        assert_eq!(attributes.unwrap()["persistence"], "Local");
+        for entry in ["token a", "token b", "token a"] {
+            store.forget(entry).unwrap();
+        }
+        assert_eq!(store.load::<Token>("token a"), Ok(None));
     }
 }

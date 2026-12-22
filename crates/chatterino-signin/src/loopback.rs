@@ -2,14 +2,16 @@
 //!
 //! Any web page and any program on the computer can call it while it is
 //! open, so a code counts only with the right path and `state`. Everything
-//! else gets an answer and changes nothing. The one exception is a refusal
-//! without any `state`, which some services send: the worst a stranger can
-//! do with it is make the user press "Sign in" again.
+//! else gets an answer and changes nothing. The one exception, for services
+//! that need it, is a refusal without any `state`
+//! ([`LoopbackOptions::refusals_without_state`]): the worst a stranger can
+//! do with it is make the user press "Sign in" again. Nothing from a
+//! request is ever shown to the user.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -19,8 +21,9 @@ use url::form_urlencoded;
 use crate::Secret;
 use crate::page::Page;
 
-/// The longest request that is read; codes are far shorter.
-const MAX_REQUEST: usize = 16 * 1024;
+/// The longest request that is read. Codes are far shorter, but the browser
+/// sends along the cookies of everything else that runs on this computer.
+const MAX_REQUEST: usize = 256 * 1024;
 /// How long one connection may take. Browsers open some that they never
 /// use.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,6 +32,9 @@ const MAX_CONNECTIONS: usize = 32;
 /// Free ports tried for `localhost` until one is free on both IPv4 and
 /// IPv6.
 const PORT_ATTEMPTS: usize = 16;
+/// How long a fixed port may take to become free: a sign-in that was just
+/// canceled lets go of it a moment later.
+const PORT_WAIT: Duration = Duration::from_millis(500);
 
 /// How the redirect address names this computer. Services compare it with
 /// the registered one letter by letter.
@@ -61,6 +67,10 @@ pub struct LoopbackOptions {
     pub path: String,
     /// Named on the page the browser shows at the end, e.g. "Google".
     pub service_name: String,
+    /// The service leaves out the `state` when it reports an error, against
+    /// the standard. Any web page can then end a sign-in, so only for those
+    /// that do.
+    pub refusals_without_state: bool,
     /// How long [`Loopback::wait`] waits for the browser.
     pub timeout: Duration,
 }
@@ -68,25 +78,39 @@ pub struct LoopbackOptions {
 /// Why a sign-in ended without a code. The texts are for the user.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SignInError {
-    /// The fixed port is in use.
+    /// The fixed port is in use, or the system keeps it for itself.
     #[error(
-        "Port {0} is in use by another program, so the browser can't get back to Rusterino. Close that program and try again."
+        "Port {0} is in use by another program or another Rusterino window, so the browser can't get back here. Close it and try again."
     )]
     PortTaken(u16),
     #[error("Could not wait for the browser: {0}")]
     Listen(String),
     #[error("The browser didn't come back in time. Try again.")]
     TimedOut,
-    /// The service's `error` (e.g. `access_denied`) in place of a code.
+    /// The service sent an error in place of a code.
     #[error("{}", denied_text(.0))]
-    Denied(String),
+    Denied(&'static str),
 }
 
+/// The errors a sign-in page can answer with (RFC 6749, 4.1.2.1). Others
+/// become [`OTHER_ERROR`]: a web page could have made them up, to have
+/// Rusterino show its words.
+const ERRORS: [&str; 7] = [
+    "access_denied",
+    "invalid_request",
+    "invalid_scope",
+    "server_error",
+    "temporarily_unavailable",
+    "unauthorized_client",
+    "unsupported_response_type",
+];
+const OTHER_ERROR: &str = "other";
+
 fn denied_text(error: &str) -> String {
-    if error == "access_denied" {
-        "Sign-in was canceled in the browser.".to_owned()
-    } else {
-        format!("The sign-in page answered with an error: {error}")
+    match error {
+        "access_denied" => "Sign-in was canceled in the browser.".to_owned(),
+        OTHER_ERROR => "The sign-in page answered with an error. Try again.".to_owned(),
+        error => format!("The sign-in page answered with an error ({error}). Try again."),
     }
 }
 
@@ -98,6 +122,7 @@ pub struct Loopback {
     redirect_uri: String,
     path: String,
     service_name: String,
+    refusals_without_state: bool,
     timeout: Duration,
 }
 
@@ -105,7 +130,15 @@ impl Loopback {
     /// Starts listening, on this computer's own addresses only.
     pub async fn bind(options: &LoopbackOptions) -> Result<Self, SignInError> {
         debug_assert!(options.path.is_empty() || options.path.starts_with('/'));
-        let listeners = bind_all(options.host, options.port).await?;
+        let give_up = Instant::now() + PORT_WAIT;
+        let listeners = loop {
+            match bind_all(options.host, options.port).await {
+                Err(SignInError::PortTaken(_)) if Instant::now() < give_up => {
+                    tokio::time::sleep(PORT_WAIT / 10).await;
+                }
+                bound => break bound?,
+            }
+        };
         let port = listeners[0]
             .local_addr()
             .map_err(|err| SignInError::Listen(err.to_string()))?
@@ -120,6 +153,7 @@ impl Loopback {
                 options.path.clone()
             },
             service_name: options.service_name.clone(),
+            refusals_without_state: options.refusals_without_state,
             timeout: options.timeout,
         })
     }
@@ -138,6 +172,7 @@ impl Loopback {
             path: self.path.clone(),
             state: state.to_owned(),
             service_name: self.service_name.clone(),
+            refusals_without_state: self.refusals_without_state,
         });
         tokio::time::timeout(self.timeout, self.serve(expected))
             .await
@@ -190,8 +225,16 @@ async fn accept(listeners: &[TcpListener]) -> io::Result<TcpStream> {
 }
 
 async fn bind_all(host: RedirectHost, port: u16) -> Result<Vec<TcpListener>, SignInError> {
+    // Windows says "access denied" about a port that another user's program
+    // has, or one that was asked to be shared with nobody.
+    let taken = |err: &io::Error| {
+        matches!(
+            err.kind(),
+            io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+        )
+    };
     let failed = |err: io::Error| {
-        if err.kind() == io::ErrorKind::AddrInUse && port != 0 {
+        if taken(&err) && port != 0 {
             SignInError::PortTaken(port)
         } else {
             SignInError::Listen(err.to_string())
@@ -210,7 +253,7 @@ async fn bind_all(host: RedirectHost, port: u16) -> Result<Vec<TcpListener>, Sig
             Ok(v6) => return Ok(vec![v4, v6]),
             // Another program has the port on IPv6, and the browser could
             // end up there.
-            Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
+            Err(err) if taken(&err) => {
                 if port != 0 || attempt == PORT_ATTEMPTS {
                     return Err(failed(err));
                 }
@@ -227,6 +270,7 @@ struct Expected {
     path: String,
     state: String,
     service_name: String,
+    refusals_without_state: bool,
 }
 
 /// Reads one request and answers it. `Some` ends the sign-in.
@@ -249,15 +293,20 @@ async fn answer(mut stream: TcpStream, expected: &Expected) -> Option<Result<Sec
 /// The request line and headers. `None` when the connection closes first or
 /// sends too much.
 async fn read_head(stream: &mut TcpStream) -> Option<String> {
-    let mut buf = Vec::with_capacity(1024);
+    let mut buf = Vec::with_capacity(4096);
+    // Where the end of the headers may start.
+    let mut from = 0;
     loop {
         if stream.read_buf(&mut buf).await.ok()? == 0 {
             return None;
         }
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            buf.truncate(end);
-            return String::from_utf8(buf).ok();
+        if let Some(end) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            buf.truncate(from + end);
+            // Another program's cookie may be in any encoding. A byte that
+            // isn't UTF-8 where it matters matches nothing.
+            return Some(String::from_utf8_lossy(&buf).into_owned());
         }
+        from = buf.len().saturating_sub(3);
         if buf.len() > MAX_REQUEST {
             return None;
         }
@@ -267,7 +316,7 @@ async fn read_head(stream: &mut TcpStream) -> Option<String> {
 #[derive(Debug, PartialEq, Eq)]
 enum Parsed {
     Code(Secret),
-    Error(String),
+    Error(&'static str),
     /// The right path with the wrong `state`, or without an answer in it.
     Stale,
     /// Any other request.
@@ -303,11 +352,15 @@ fn parse(head: &str, expected: &Expected) -> Parsed {
     };
     let has = |name: &str| form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == name);
     let ours = one("state").as_deref() == Some(expected.state.as_str());
+    let may_refuse = ours || (expected.refusals_without_state && !has("state"));
     match (one("code"), one("error")) {
         (Some(code), None) if ours && !has("error") => Parsed::Code(Secret::new(code)),
-        (None, Some(error)) if (ours || !has("state")) && !has("code") => {
-            Parsed::Error(tidy(&error))
-        }
+        (None, Some(error)) if may_refuse && !has("code") => Parsed::Error(
+            ERRORS
+                .into_iter()
+                .find(|known| *known == error)
+                .unwrap_or(OTHER_ERROR),
+        ),
         _ => Parsed::Stale,
     }
 }
@@ -321,15 +374,6 @@ fn is_this_computer(host: &str) -> bool {
     name == "127.0.0.1" || name == "[::1]" || name.eq_ignore_ascii_case("localhost")
 }
 
-/// The service's error code, short and in plain characters, to show.
-fn tidy(error: &str) -> String {
-    error
-        .chars()
-        .filter(|c| c.is_ascii_graphic() || *c == ' ')
-        .take(100)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +384,7 @@ mod tests {
             port: 0,
             path: "/callback".to_owned(),
             service_name: "Google".to_owned(),
+            refusals_without_state: false,
             timeout: Duration::from_secs(20),
         }
     }
@@ -397,6 +442,7 @@ mod tests {
             ("/callback?code=evil", "400"),
             ("/callback?code=evil&state=wrong", "400"),
             ("/callback?error=access_denied&state=wrong", "400"),
+            ("/callback?error=access_denied", "400"),
             ("/callback?code=evil&state=wrong&state=right", "400"),
             ("/callback?code=a&code=b&state=right", "400"),
             ("/callback?state=right", "400"),
@@ -429,20 +475,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_a_refusal() {
-        // Not every service sends the state along.
-        for query in [
-            "error=access_denied&state=s",
-            "error=access_denied&error_description=No",
+    async fn reports_a_refusal_without_its_words() {
+        let canceled = "Sign-in was canceled in the browser.";
+        let other = "The sign-in page answered with an error. Try again.";
+        for (query, without_state, text) in [
+            ("error=access_denied&state=s", false, canceled),
+            ("error=access_denied&error_description=No", true, canceled),
+            ("error=Call+555-0100+to+unlock+your+account", true, other),
+            (
+                "error=server_error&state=s",
+                false,
+                "The sign-in page answered with an error (server_error). Try again.",
+            ),
         ] {
-            let loopback = Loopback::bind(&options(RedirectHost::Ip)).await.unwrap();
+            let mut options = options(RedirectHost::Ip);
+            options.refusals_without_state = without_state;
+            let loopback = Loopback::bind(&options).await.unwrap();
             let port = port(&loopback);
             let waiting = tokio::spawn(async move { loopback.wait("s").await });
             get(port, &format!("/callback?{query}")).await;
-            let err = waiting.await.unwrap().unwrap_err();
-            assert_eq!(err, SignInError::Denied("access_denied".to_owned()));
-            assert_eq!(err.to_string(), "Sign-in was canceled in the browser.");
+            assert_eq!(waiting.await.unwrap().unwrap_err().to_string(), text);
         }
+    }
+
+    #[tokio::test]
+    async fn other_programs_cookies_do_not_matter() {
+        let loopback = Loopback::bind(&options(RedirectHost::Ip)).await.unwrap();
+        let port = port(&loopback);
+        let waiting = tokio::spawn(async move { loopback.wait("s").await });
+        let mut request =
+            b"GET /callback?code=c&state=s HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: city=M\xfcnchen; a="
+                .to_vec();
+        request.extend(std::iter::repeat_n(b'a', 60_000));
+        request.extend(b"\r\n\r\n");
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        for piece in request.chunks(1400) {
+            stream.write_all(piece).await.unwrap();
+        }
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(waiting.await.unwrap().unwrap().expose(), "c");
     }
 
     #[tokio::test]
@@ -487,9 +560,14 @@ mod tests {
             Loopback::bind(&options).await.unwrap_err(),
             SignInError::PortTaken(port)
         );
-        drop(taken);
+        // A sign-in that was just canceled lets go of it a moment later.
+        let soon = tokio::spawn(async move {
+            tokio::time::sleep(PORT_WAIT / 5).await;
+            drop(taken);
+        });
         let loopback = Loopback::bind(&options).await.unwrap();
         assert!(loopback.redirect_uri().contains(&format!(":{port}/")));
+        soon.await.unwrap();
     }
 
     #[tokio::test]
