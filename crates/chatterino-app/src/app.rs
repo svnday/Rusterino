@@ -1430,6 +1430,7 @@ impl ChatterinoApp {
                 let pick = &mut dialog.pick;
                 let before = pick.kind;
                 let mut field = None;
+                let mut linked = None;
                 for (kind, label, tip) in channel_pick::KINDS {
                     let radio = ui.radio_value(&mut pick.kind, kind, label);
                     if !tip.is_empty() {
@@ -1446,15 +1447,18 @@ impl ChatterinoApp {
                             .hint_text(add_chat::placeholder(site))
                             .desired_width(240.0),
                     );
-                    if edit.changed()
-                        && let Some(site) = add_chat::linked_site(&pick.text)
-                    {
-                        pick.set_site(site);
+                    if edit.changed() {
+                        linked = add_chat::linked_site(&pick.text);
                     }
                     if let Some(line) = self.session.add_chat_line(site, &pick.text) {
                         add_chat_line(ui, line);
                     }
                     field = Some(edit);
+                }
+                // Not before all pages were drawn: the link's own field would
+                // take what was just typed or pasted once more.
+                if let Some(site) = linked {
+                    pick.set_site(site);
                 }
                 if pick.kind == "multi" {
                     multi_channel_page(ui, pick, &mut self.session);

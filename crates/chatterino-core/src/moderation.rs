@@ -95,10 +95,7 @@ pub fn clear_chat_message(count: u32, time: DateTime<Local>) -> Message {
 
 /// `MessageBuilder::makeDeletionMessageFromIRC`.
 pub fn deletion_message(original: &Message, length_limit: usize) -> Message {
-    let mut text = original.text.clone();
-    if length_limit > 0 && text.chars().count() > length_limit {
-        text = (text.chars().take(length_limit).collect::<String>() + "…").into();
-    }
+    let text = shortened(&original.text, length_limit);
     let name = if original.sender.display_name.is_empty() {
         original.sender.login.as_deref().unwrap_or_default()
     } else {
@@ -124,6 +121,16 @@ pub fn deletion_message(original: &Message, length_limit: usize) -> Message {
             .as_deref(),
     );
     msg
+}
+
+/// A message's text as a line about it quotes it
+/// (`deletedMessageLengthLimit`; 0 is no limit).
+pub(crate) fn shortened(text: &str, length_limit: usize) -> String {
+    if length_limit > 0 && text.chars().count() > length_limit {
+        text.chars().take(length_limit).collect::<String>() + "…"
+    } else {
+        text.to_owned()
+    }
 }
 
 /// The seconds left in a `msg_timedout` notice: "You are timed out for

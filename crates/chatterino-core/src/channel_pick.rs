@@ -7,9 +7,10 @@ use crate::multi_channel::IndicatorMode;
 use crate::platform::{Platform, short_name, split_key};
 
 /// The pages, in the dialog's order: what `Split::kind` becomes.
-pub const KINDS: [(&str, &str, &str); 8] = [
+pub const KINDS: [(&str, &str, &str); 9] = [
     ("twitch", "Twitch", ""),
     ("youtube", "YouTube", ""),
+    ("kick", "Kick", ""),
     (
         "whispers",
         "Whispers",
@@ -96,11 +97,6 @@ impl ChannelPick {
             .filter(|_| kind == "multi")
             .unwrap_or_default();
         let text = match current {
-            // The whole key on a page that isn't its own, where a bare
-            // name would mean someone else.
-            Some(split) if split.kind != kind && split.platform().is_some() => {
-                split.channel.clone()
-            }
             Some(split) if Platform::from_id(kind).is_some() => {
                 short_name(&split.channel).to_owned()
             }
@@ -227,9 +223,16 @@ mod tests {
     }
 
     #[test]
-    fn a_site_without_a_page_keeps_its_whole_key() {
-        let split = Split::chat(1, "kick:xqc");
-        assert_eq!(ChannelPick::new(Some(&split)).text, "kick:xqc");
+    fn every_site_has_a_page() {
+        for platform in Platform::ALL {
+            let split = Split::chat(1, &platform.key("xqc"));
+            let pick = ChannelPick::new(Some(&split));
+            assert_eq!(
+                (pick.site(), pick.text.as_str()),
+                (Some(platform), "xqc"),
+                "{platform:?}"
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use chatterino_core::platform::Platform;
 use chatterino_core::{ChatState, EmoteSets};
 use chatterino_providers::badges::{self, BadgeSource, ExternalBadge, FfzBadgeList};
 use chatterino_providers::extra_badges::{self, FfzApEntry, UserBadges};
@@ -194,7 +195,8 @@ pub struct EmoteLoader {
     auth: Option<HelixAuth>,
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
-    /// The room ID each channel's emotes were loaded for.
+    /// The room ID each channel's emotes were loaded for; for a Kick chat,
+    /// its streamer's user ID.
     rooms: HashMap<String, String>,
     pub badges: Badges,
     /// Goes up when badges change, so layouts get redone.
@@ -374,7 +376,9 @@ impl EmoteLoader {
     /// list and channels have no sub badges.
     pub fn set_auth(&mut self, auth: Option<HelixAuth>) {
         self.auth = auth;
-        self.rooms.clear();
+        // Kick chats have nothing that needs the account.
+        self.rooms
+            .retain(|channel, _| Platform::of(channel) != Platform::Twitch);
         self.load_global_badges();
     }
 
@@ -423,6 +427,16 @@ impl EmoteLoader {
     /// the channel's mod and VIP badges.
     fn spawn_channel(&self, provider: Provider, channel: &str, room_id: &str) {
         let (c, id, client) = (channel.to_owned(), room_id.to_owned(), self.client.clone());
+        if Platform::of(channel) == Platform::Kick {
+            // The others have no emotes for Kick channels.
+            if provider == Provider::SevenTv {
+                self.spawn(async move {
+                    let emotes = seventv::fetch_kick_channel(&client, &id).await;
+                    channel_emotes(c, Provider::SevenTv, emotes)
+                });
+            }
+            return;
+        }
         match provider {
             Provider::Bttv => self.spawn(async move {
                 let emotes = bttv::fetch_channel(&client, &id, &c).await;
@@ -569,6 +583,17 @@ impl EmoteLoader {
                     .map(|badges| Loaded::ChannelBadges { channel: c, badges })
             });
         }
+    }
+
+    /// Loads the emotes of the Kick chat `key`, whose streamer has this
+    /// user ID, each time the chat is opened
+    /// (`KickChannel::reloadSeventvEmotes`).
+    pub fn load_kick_channel(&mut self, key: &str, user_id: chatterino_kick::UserId) {
+        let user_id = user_id.to_string();
+        if self.providers.seventv_channel {
+            self.spawn_channel(Provider::SevenTv, key, &user_id);
+        }
+        self.rooms.insert(key.to_owned(), user_id);
     }
 
     /// Applies whatever finished loading. Call once per frame.

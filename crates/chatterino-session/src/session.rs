@@ -139,6 +139,8 @@ pub struct Session {
     saved_layout: String,
     /// Reads the open YouTube chats.
     pub youtube: crate::youtube::YouTubeChats,
+    /// Reads the open Kick chats.
+    pub kick: crate::kick::KickChats,
     /// The browser extension: docked splits arrive as events.
     pub browser: crate::browser::BrowserExtension,
     /// The YouTube sign-in, through the user's own Google project.
@@ -222,6 +224,7 @@ impl Session {
 
         let youtube =
             crate::youtube::YouTubeChats::new(runtime.clone(), http.clone(), repaint.clone());
+        let kick = crate::kick::KickChats::new(runtime.clone(), http.clone(), repaint.clone());
         let mut services = TwitchServices::new(
             runtime.clone(),
             http,
@@ -290,6 +293,7 @@ impl Session {
             layout_path,
             saved_layout: String::new(),
             youtube,
+            kick,
             browser,
             youtube_account,
             youtube_actions,
@@ -364,6 +368,7 @@ impl Session {
             }
         }
         self.youtube.sync(&mut self.state);
+        self.kick.sync(&mut self.state);
     }
 
     /// `Split::updateInputPlaceholder`: what the empty input box of the
@@ -667,6 +672,9 @@ impl Session {
         self.sync_youtube_login();
         pumped.events += self.youtube.poll(&mut self.state, &self.settings);
         pumped.events += self.apply_youtube_outcomes();
+        pumped.events += self
+            .kick
+            .poll(&mut self.state, &self.settings, &mut self.emotes);
         self.services
             .poll(&mut self.state, &moderation_options(&self.settings));
         if let Some(wait) = self.state.flush_membership(Instant::now()) {
