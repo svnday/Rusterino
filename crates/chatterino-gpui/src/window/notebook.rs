@@ -41,17 +41,13 @@ use super::looks::TabShape;
 /// The widest the connection status in the tab bar gets.
 const STATUS_MAX_WIDTH: f32 = 140.0;
 use super::manage::PromptKind;
+use super::zoom::zoomed;
 use crate::message::theme_color;
 
 /// The tabs' text size.
 pub(super) const TAB_FONT_SIZE: f32 = 12.0;
 /// Wheel movement, in pixels, that switches one tab.
 const WHEEL_STEP: f32 = 20.0;
-
-/// A length at zoom 1 to pixels at `zoom`.
-fn zoomed(zoom: f32) -> impl Fn(f32) -> Pixels + Copy {
-    move |length| px(length * zoom)
-}
 
 /// The tab bars' state between frames.
 #[derive(Default)]
@@ -376,7 +372,7 @@ impl ChatWindow {
             Some(rect) => point(px((rect.x + rect.w - width).max(0.0)), px(rect.y + rect.h)),
             // Under the bar the other buttons are in.
             None if super::title_bar::custom_frame() => {
-                point(px(0.0), px(super::title_bar::title_height()))
+                point(px(0.0), px(super::title_bar::title_height(self.style.zoom)))
             }
             None => point(px(0.0), px(tab_height(self.style.zoom))),
         }
@@ -461,7 +457,7 @@ impl ChatWindow {
         let top = if docked {
             0.0
         } else {
-            super::title_bar::title_height()
+            super::title_bar::title_height(zoom)
         };
         let height = (height - top).max(0.0);
         let mut layout = nl::layout(&nl::LayoutInput {

@@ -16,9 +16,18 @@ use gpui::{
     prelude::*, px,
 };
 
+use super::ChatWindow;
 use super::manage::PromptKind;
-use super::{ChatWindow, HEADER_HEIGHT};
+use super::zoom::zoomed;
 use crate::message::theme_color;
+
+/// A split header's height at zoom 1.
+const HEADER_HEIGHT: f32 = 26.0;
+
+/// `SplitHeader::scaleChangedEvent`: its height at `zoom`.
+pub(super) fn header_height(zoom: f32) -> f32 {
+    (HEADER_HEIGHT * zoom).floor()
+}
 
 impl ChatWindow {
     /// `SplitHeader::updateChannelText`: the title and its tooltip.
@@ -66,6 +75,7 @@ impl ChatWindow {
             (colors.background, colors.border, colors.text)
         };
         let split_id = split.id;
+        let z = zoomed(self.style.zoom);
         let hover = theme_color(colors.border);
         let button = |name: &'static str, label: &'static str| {
             div()
@@ -73,7 +83,7 @@ impl ChatWindow {
                 // Over the title: its clicks stay with the button.
                 .occlude()
                 .flex_none()
-                .px(px(7.0))
+                .px(z(7.0))
                 .rounded(px(3.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
@@ -82,12 +92,12 @@ impl ChatWindow {
         let (title, tooltip) = self.header_title(split);
         let tooltip = SharedString::from(tooltip);
         div()
-            .h(px(HEADER_HEIGHT))
+            .h(px(header_height(self.style.zoom)))
             .w_full()
             .flex()
             .flex_none()
             .items_center()
-            .text_size(px(12.0))
+            .text_size(z(12.0))
             .bg(self.chrome(theme_color(background)))
             .border_1()
             .border_color(theme_color(border))
@@ -101,7 +111,7 @@ impl ChatWindow {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .px(px(4.0))
+                    .px(z(4.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -152,8 +162,8 @@ impl ChatWindow {
                     // Whose chat it is, for sites other than Twitch.
                     .when_some(split.header_logo(), |title, platform| {
                         title
-                            .gap(px(5.0))
-                            .child(img(platform_logo(platform)).flex_none().size(px(TAB_LOGO)))
+                            .gap(z(5.0))
+                            .child(img(platform_logo(platform)).flex_none().size(z(TAB_LOGO)))
                     })
                     .child(
                         div()
@@ -163,7 +173,18 @@ impl ChatWindow {
                             .child(SharedString::from(title)),
                     ),
             )
-            .children(self.header_extras(split, cx))
+            // Cut off in a split too narrow for them, so the buttons after
+            // them stay in view.
+            .child(
+                div()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .overflow_hidden()
+                    .children(self.header_extras(split, cx)),
+            )
             .child(button("split-menu-button", "⋮").on_click(cx.listener(
                 move |this, event: &gpui::ClickEvent, _, cx| {
                     this.open_split_menu(split_id, event.position(), cx);
@@ -268,6 +289,7 @@ impl ChatWindow {
             return out;
         };
         let split_id = split.id;
+        let z = zoomed(self.style.zoom);
         let is_mod = self.session.has_mod_rights(channel);
         let hover = theme_color(self.theme.splits.header.border);
         let icon_button = |name: &'static str, image: Arc<Image>, tooltip: &'static str| {
@@ -276,7 +298,7 @@ impl ChatWindow {
                 // Over the title: its clicks stay with the button.
                 .occlude()
                 .flex_none()
-                .size(px(20.0))
+                .size(z(20.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -284,7 +306,7 @@ impl ChatWindow {
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .tooltip(move |_, cx| text_tooltip(tooltip.into(), cx))
-                .child(img(image).size(px(16.0)))
+                .child(img(image).size(z(16.0)))
         };
         // `modeButton_`: the modes; moderators change them from its menu
         // (`createChatModeMenu`).
@@ -296,10 +318,10 @@ impl ChatWindow {
                 .id(("room-modes", split_id))
                 .occlude()
                 .flex_none()
-                .px(px(4.0))
+                .px(z(4.0))
                 .rounded(px(3.0))
-                .text_size(px(10.0))
-                .line_height(px(11.0))
+                .text_size(z(10.0))
+                .line_height(z(11.0))
                 .opacity(0.8)
                 .tooltip(|_, cx| text_tooltip("Room modes".into(), cx))
                 .children(
@@ -352,5 +374,17 @@ impl ChatWindow {
             );
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_height;
+
+    #[test]
+    fn the_header_grows_with_the_zoom_in_whole_pixels() {
+        assert_eq!(header_height(1.0), 26.0);
+        assert_eq!(header_height(1.4), 36.0);
+        assert_eq!(header_height(0.5), 13.0);
     }
 }

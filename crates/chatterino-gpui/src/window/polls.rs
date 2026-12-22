@@ -11,6 +11,7 @@ use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, relative
 
 use super::ChatWindow;
 use super::header::text_tooltip;
+use super::zoom::zoomed;
 use crate::message::theme_color;
 
 /// `SplitBanner::MUTED_STYLE`.
@@ -75,6 +76,7 @@ impl ChatWindow {
     }
 
     fn poll_banner(&self, split: SplitId, banner: &PollBanner, cx: &mut Context<Self>) -> Div {
+        let z = zoomed(self.style.zoom);
         let colors = self.theme.splits.header;
         let accent = theme_color(self.theme.accent);
         let track = theme_color(colors.border);
@@ -85,31 +87,37 @@ impl ChatWindow {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(z(6.0))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(z(12.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(accent)
                     .child(banner.heading),
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(z(12.0))
                     .text_color(gpui::rgb(MUTED))
+                    // Gives way to the buttons in a narrow split; then
+                    // "Open on Twitch" does.
+                    .min_w_0()
+                    .flex_shrink(1000.0)
+                    .truncate()
                     .child(SharedString::from(banner.status.clone())),
             )
             .child(div().flex_1())
             .child(
                 div()
                     .id(SharedString::from(format!("poll-open-{split:?}-{key}")))
-                    .flex_none()
-                    .px(px(6.0))
-                    .py(px(1.0))
+                    .min_w_0()
+                    .truncate()
+                    .px(z(6.0))
+                    .py(z(1.0))
                     .rounded(px(3.0))
                     .border_1()
                     .border_color(theme_color(colors.border))
-                    .text_size(px(12.0))
+                    .text_size(z(12.0))
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .tooltip(move |_, cx| text_tooltip(tooltip.clone(), cx))
@@ -120,9 +128,9 @@ impl ChatWindow {
                 div()
                     .id(SharedString::from(format!("poll-close-{split:?}-{key}")))
                     .flex_none()
-                    .px(px(4.0))
+                    .px(z(4.0))
                     .rounded(px(3.0))
-                    .text_size(px(12.0))
+                    .text_size(z(12.0))
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .tooltip(|_, cx| text_tooltip("Hide".into(), cx))
@@ -136,7 +144,7 @@ impl ChatWindow {
                     .child("✕"),
             );
         let title = div()
-            .text_size(px(14.0))
+            .text_size(z(14.0))
             .font_weight(FontWeight::BOLD)
             .child(SharedString::from(banner.title.clone()));
         let rows = banner.rows.iter().map(|row| {
@@ -149,31 +157,34 @@ impl ChatWindow {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(z(2.0))
                 .child(
                     div()
                         .flex()
-                        .gap(px(6.0))
-                        .text_size(px(13.0))
+                        .gap(z(6.0))
+                        .text_size(z(13.0))
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                // Room for the option's name first in a
+                                // narrow split.
+                                .min_w(z(60.0))
                                 .truncate()
                                 .when(row.winner, |d| d.font_weight(FontWeight::BOLD))
                                 .child(SharedString::from(label)),
                         )
                         .child(
                             div()
-                                .flex_none()
-                                .text_size(px(12.0))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(z(12.0))
                                 .text_color(gpui::rgb(MUTED))
                                 .child(SharedString::from(row.detail.clone())),
                         ),
                 )
                 .child(
                     div()
-                        .h(px(BAR_HEIGHT))
+                        .h(z(BAR_HEIGHT))
                         .w_full()
                         .rounded(px(2.0))
                         .bg(track)
@@ -187,16 +198,16 @@ impl ChatWindow {
                 )
         });
         let footer = div()
-            .text_size(px(12.0))
+            .text_size(z(12.0))
             .text_color(gpui::rgb(MUTED))
             .child(SharedString::from(banner.footer.clone()));
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(3.0))
-            .px(px(8.0))
-            .py(px(6.0))
+            .gap(z(3.0))
+            .px(z(8.0))
+            .py(z(6.0))
             .font_family(self.style.font.clone())
             .line_height(relative(1.3))
             .text_color(theme_color(colors.text))

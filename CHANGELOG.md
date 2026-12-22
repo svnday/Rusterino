@@ -10,10 +10,13 @@ in the next stable release.
 
 ## Unreleased
 
-- **Tabs follow the zoom setting** (GPUI): Settings > General > Zoom and
-  Ctrl +/- only changed the size of the chat. Now the tabs grow and shrink with
-  it too (their text, close button, live dot and platform logos, and the chats
-  in a tab group's panel), as in Chatterino.
+- **Tabs, title bar and chat headers follow the zoom setting** (GPUI): Zoom
+  (Settings > General, or Ctrl +/-) only changed the size of the chat. Now the
+  tabs, the title bar and the bar above each chat (with the pinned message and
+  polls under it) grow and shrink with it too, as in Chatterino.
+- **Popup windows** (GPUI): their title bar showed the main window's account
+  and settings buttons, and the main window lost its own while a popup was the
+  window last clicked.
 - **Links open privately when you asked for it** (GPUI): with "Open links in
   incognito/private mode" on, clicking a link in chat opened it in a normal
   window. "Open player in browser" in the Followed Channels window did too, and
