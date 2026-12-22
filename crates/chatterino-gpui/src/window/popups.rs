@@ -20,7 +20,7 @@ use chatterino_settings::Size;
 use chatterino_settings::keys;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, IntoElement, Render, Window,
-    WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    WindowBounds, WindowId, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use super::ChatWindow;
@@ -46,6 +46,9 @@ pub(super) struct Windows {
     prompt: Option<u64>,
     /// The popups that have an OS window (`None` while it opens), by uid.
     open: HashMap<u64, Option<AnyWindowHandle>>,
+    /// The main window closes or the app quits: popups closing now stay
+    /// in the saved layout, to open again next time.
+    closing_all: bool,
 }
 
 impl Windows {
@@ -356,17 +359,70 @@ impl ChatWindow {
         .detach();
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            let popups: Vec<AnyWindowHandle> = this
-                .update(cx, |this, _| {
-                    this.windows.open.values().flatten().copied().collect()
-                })
+            let popups = this
+                .update(cx, |this, _| this.close_all())
                 .unwrap_or_default();
-            for popup in popups {
-                // Without asking: they stay in the saved layout.
-                popup.update(cx, |_, window, _| window.remove_window()).ok();
-            }
+            close_windows(popups, cx);
             true
         });
+        // GPUI skips the "should close" handlers when a window is removed
+        // by the app (the title bar's X off Windows), or when it can't
+        // reach the app at that moment: it closes the window anyway.
+        // Every closed window comes through here, so a popup closed any
+        // way leaves the layout instead of opening again next start.
+        let main = window.window_handle().window_id();
+        let this = cx.weak_entity();
+        cx.on_window_closed(move |cx, closed| {
+            let this = this.clone();
+            // Later: the app may be in the middle of an update.
+            cx.defer(move |cx| {
+                let popups = this
+                    .update(cx, |this, cx| this.os_window_closed(closed, main, cx))
+                    .unwrap_or_default();
+                close_windows(popups, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The main window closes or the app quits: the popups' OS windows to
+    /// close, which stay in the layout.
+    fn close_all(&mut self) -> Vec<AnyWindowHandle> {
+        self.app_quits();
+        self.windows.open.values().flatten().copied().collect()
+    }
+
+    /// The app is about to quit: popups closing from now on stay in the
+    /// layout.
+    pub(super) fn app_quits(&mut self) {
+        self.windows.closing_all = true;
+    }
+
+    /// An OS window is gone. A popup's leaves the layout unless the app
+    /// is closing; the main window's takes the popups with it. Returns
+    /// the windows still to close.
+    fn os_window_closed(
+        &mut self,
+        closed: WindowId,
+        main: WindowId,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyWindowHandle> {
+        if closed == main {
+            return self.close_all();
+        }
+        if self.windows.closing_all {
+            return Vec::new();
+        }
+        let uid = self
+            .windows
+            .open
+            .iter()
+            .find(|(_, handle)| handle.is_some_and(|h| h.window_id() == closed))
+            .map(|(uid, _)| *uid);
+        if let Some(uid) = uid {
+            self.popup_closed(WindowUid(uid), cx);
+        }
+        Vec::new()
     }
 
     /// The OS window of popup `uid`, once it has opened.
@@ -524,6 +580,15 @@ fn docked_options(title: &str, cx: &App) -> WindowOptions {
         // something changed, so this costs nothing at rest.
         inactive_frame_interval: None,
         ..Default::default()
+    }
+}
+
+/// Closes OS windows without asking.
+fn close_windows(windows: Vec<AnyWindowHandle>, cx: &mut App) {
+    for window in windows {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
     }
 }
 

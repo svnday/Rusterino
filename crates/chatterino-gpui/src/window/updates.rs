@@ -57,6 +57,7 @@ impl ChatWindow {
     pub(super) fn updater_tick(&mut self, cx: &mut Context<Self>) {
         updates::tick(self.session.settings.get(&keys::BETA_UPDATES));
         if updates::take_quit() {
+            self.app_quits();
             self.session.save_layout();
             self.session.settings.save();
             cx.quit();
