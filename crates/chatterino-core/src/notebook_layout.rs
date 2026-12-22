@@ -50,6 +50,41 @@ impl Sizes {
     }
 }
 
+/// The room kept free on each side of a tab's name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NameMargins {
+    pub left: f32,
+    /// More than on the left when there is a close button.
+    pub right: f32,
+}
+
+impl NameMargins {
+    /// `NotebookTab::paintEvent`'s text rect at `scale`, with a close
+    /// button (`x`) or without.
+    pub fn new(compact: bool, x: bool, scale: f32) -> Self {
+        let divider = if compact { 1.5 } else { 1.0 };
+        let left = (4.0 * scale / divider).floor();
+        let right = left + if x { tab_height(scale) / 2.0 } else { 0.0 };
+        Self { left, right }
+    }
+
+    /// The least a tab adds to its name's width so that the name fits in
+    /// the exact middle ("Center tab names"), without touching the close
+    /// button.
+    pub fn centered_extra(self, scale: f32) -> f32 {
+        2.0 * (self.left.max(self.right) + 3.0 * scale)
+    }
+
+    /// The left margin that puts a name `name` wide in the exact middle of
+    /// a tab `tab` wide, when the name is centered between the margins. A
+    /// name too long for that moves left, up to the usual margin, before
+    /// any of it is cut.
+    pub fn centered_left(self, tab: f32, name: f32) -> f32 {
+        let room = (tab - self.right - name).max(self.left);
+        self.right.max(self.left).min(room)
+    }
+}
+
 /// `/appearance/tabDirection`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TabLocation {
@@ -398,6 +433,33 @@ mod tests {
         assert_eq!(l.buttons[1], Rect::new(270.0, 0.0, 28.0, 27.0));
         assert_eq!(l.tabs[0], Rect::new(238.0, 31.0, 60.0, 28.0));
         assert_eq!(l.page, Rect::new(0.0, 0.0, 236.0, 200.0));
+    }
+
+    #[test]
+    fn centers_names_beside_a_close_button() {
+        let m = NameMargins::new(false, true, 1.0);
+        assert_eq!((m.left, m.right), (4.0, 18.0));
+        // Where the name starts, centered between the margins.
+        fn start_of(m: NameMargins, tab: f32, name: f32) -> f32 {
+            let left = m.centered_left(tab, name);
+            left + (tab - left - m.right - name) / 2.0
+        }
+        let start = |tab, name| start_of(m, tab, name);
+        // Any tab at least as wide as asked for has it in the middle.
+        for tab in [50.0 + m.centered_extra(1.0), 100.0, 150.0] {
+            assert_eq!(start(tab, 50.0), (tab - 50.0) / 2.0);
+        }
+        // Too long for that: it ends where the close button starts.
+        assert_eq!(start(150.0, 120.0), 150.0 - 18.0 - 120.0);
+        // Cut at the end: it starts at the usual margin.
+        assert_eq!(m.centered_left(150.0, 200.0), 4.0);
+        // Compact, and zoomed.
+        let m = NameMargins::new(true, true, 2.0);
+        assert_eq!((m.left, m.right), (5.0, 33.0));
+        assert_eq!(start_of(m, 200.0, 50.0), 75.0);
+        // Without a close button both sides are the same already.
+        let m = NameMargins::new(false, false, 1.0);
+        assert_eq!(m.centered_left(100.0, 50.0), 4.0);
     }
 
     #[test]

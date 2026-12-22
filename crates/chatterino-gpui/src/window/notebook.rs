@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use chatterino_core::layout::{Rect, Split};
 use chatterino_core::notebook::{self as nb, LiveStatus, Visibility};
 use chatterino_core::notebook_layout::{
-    self as nl, NotebookLayout, TAB_LOGO, TAB_LOGO_GAP, TabLocation, tab_height,
+    self as nl, NameMargins, NotebookLayout, TAB_LOGO, TAB_LOGO_GAP, TabLocation, tab_height,
 };
 use chatterino_core::platform::Platform;
 use chatterino_core::tab_groups::{self, StripItem};
@@ -160,16 +160,13 @@ impl TabInfo {
                 .mr(z(TAB_LOGO_GAP))
                 .into_any_element()
         });
-        let title = SharedString::from(self.title.clone());
-        let title = if self.logos.is_empty() {
-            title.into_any_element()
-        } else {
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .child(title)
-                .into_any_element()
-        };
+        // In a box that can shrink: centered text that is too long would lose
+        // its start as well as its end.
+        let title = div()
+            .min_w_0()
+            .overflow_hidden()
+            .child(SharedString::from(self.title.clone()))
+            .into_any_element();
         logos.chain([title]).collect::<Vec<_>>().into_iter()
     }
 }
@@ -191,6 +188,8 @@ pub(super) struct NotebookView {
     show_x: bool,
     show_live: bool,
     compact: bool,
+    /// "Center tab names": how wide each item's logos and name are.
+    centered: Option<Vec<f32>>,
     /// Whether the window is active: tabs of inactive windows use the
     /// theme's "unfocused" colors.
     focused: bool,
@@ -444,11 +443,22 @@ impl ChatWindow {
             .collect();
         // `minimumTabWidth`.
         let divider = if compact { 1.5 } else { 1.0 };
+        let center = s.get(&keys::CENTER_TAB_NAMES);
+        let names: Vec<f32> = items
+            .iter()
+            .map(|(_, info)| info.label_width(zoom, window))
+            .collect();
         let widths: Vec<f32> = items
             .iter()
-            .map(|(_, info)| {
-                let extra = if show_x && !info.is_group { 32.0 } else { 16.0 } / divider;
-                (info.label_width(zoom, window) + extra * zoom)
+            .zip(&names)
+            .map(|((_, info), name)| {
+                let x = show_x && !info.is_group;
+                let mut extra: f32 = if x { 32.0 } else { 16.0 } * zoom / divider;
+                if center {
+                    let margins = NameMargins::new(compact, x, zoom);
+                    extra = extra.max(margins.centered_extra(zoom));
+                }
+                (name + extra)
                     .floor()
                     .clamp(tab_height(zoom), (150.0 * zoom).floor())
             })
@@ -491,6 +501,7 @@ impl ChatWindow {
             show_x,
             show_live,
             compact,
+            centered: center.then_some(names),
             focused: window.is_window_active(),
             panel: None,
         };
@@ -1014,8 +1025,10 @@ impl ChatWindow {
         });
         let group_name = SharedString::from(format!("tab-{window_uid}-{i}"));
         let draw_x = view.show_x && !info.is_group;
-        let divider = if view.compact { 1.5 } else { 1.0 };
-        let text_offset = (4.0 * zoom / divider).floor();
+        let mut margins = NameMargins::new(view.compact, draw_x, zoom);
+        if let Some(name) = view.centered.as_ref().and_then(|names| names.get(i)) {
+            margins.left = margins.centered_left(rect.w, *name);
+        }
         // No hints while something is dragged: the drag says its own.
         let hint = match item {
             _ if self.notebook.drag.is_some() => None,
@@ -1048,12 +1061,8 @@ impl ChatWindow {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(text_offset))
-                    .right(px(if draw_x {
-                        rect.h / 2.0 + text_offset
-                    } else {
-                        text_offset
-                    }))
+                    .left(px(margins.left))
+                    .right(px(margins.right))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1101,7 +1110,8 @@ impl ChatWindow {
                     .id(("close-tab", uid))
                     .absolute()
                     .text_size(z(TAB_FONT_SIZE))
-                    .right(z(4.0))
+                    // `getCompactReducer`.
+                    .right(z(if view.compact { 1.0 } else { 4.0 }))
                     .top(px((rect.h - 16.0 * zoom) / 2.0 - zoom + offset))
                     .size(z(16.0))
                     .flex()
