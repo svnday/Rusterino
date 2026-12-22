@@ -415,8 +415,11 @@ impl ChatWindow {
             .id("avatar")
             .flex_none()
             .size(px(AVATAR_SIZE))
-            .cursor_pointer()
-            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&profile_url)))
+            .when(info.is_twitch_user(), |avatar| {
+                avatar
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&profile_url)))
+            })
             .children(avatar_image.map(|image| img(image).id("avatar-image").size_full()));
         // No menu without an avatar (an invalid user's card).
         if shown_avatar.is_some() {
@@ -612,7 +615,7 @@ impl ChatWindow {
             notes = notes.on_click(cx.listener(move |this, _, _, cx| this.open_notes(id, cx)));
         }
         second = second.child(notes);
-        if !info.user_name.is_empty() {
+        if info.is_twitch_user() && !info.user_name.is_empty() {
             let (split, user) = (info.split, info.user_name.clone());
             second = second.child(button("whisper".into(), "Whisper".into(), true).on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -622,7 +625,7 @@ impl ChatWindow {
             ));
         }
         // Not for special channels, where the URLs would be invalid.
-        if !info.channel.starts_with('/') {
+        if info.on_twitch() {
             let url = viewercard_url(&info.channel, &info.user_name);
             second = second.child(
                 button("usercard".into(), "Usercard".into(), true)
@@ -645,7 +648,7 @@ impl ChatWindow {
             );
         }
         // Moltorino's "Logs view" (and back to "Messages").
-        if logs_view && !info.channel.starts_with('/') && !info.user_name.is_empty() {
+        if logs_view && info.on_twitch() && !info.user_name.is_empty() {
             let (label, tip) = if info.logs.shown {
                 ("Messages", "Return to recent messages")
             } else {

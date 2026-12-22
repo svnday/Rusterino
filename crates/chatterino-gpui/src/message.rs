@@ -13,6 +13,7 @@ use std::sync::{Arc, LazyLock};
 
 use chatterino_core::client_detection::Client;
 use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
+use chatterino_core::platform;
 use chatterino_core::theme::Theme;
 use chatterino_core::threads::Reply;
 use chatterino_core::words::WordAction;
@@ -1896,7 +1897,7 @@ fn build<'a, 'b>(
         && !msg.channel.is_empty()
         && !msg.channel.starts_with('/')
     {
-        out.text(&format!("#{}", msg.channel), style.system);
+        out.text(&platform::tag(&msg.channel), style.system);
     }
     // The sub, announcement or watch streak header and its line break.
     if let Some(header) = &msg.rare.header

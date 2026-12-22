@@ -5,6 +5,7 @@
 
 use chatterino_core::layout::Split;
 use chatterino_core::multi_channel::MultiChannel;
+use chatterino_core::platform::Platform;
 use chatterino_core::split_menu::{self, MenuAction, MenuContext, MenuEntry, Toggle};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::hotkeys::{Category, Hotkeys};
@@ -62,7 +63,7 @@ pub fn split_channel_name(split: &Split) -> Option<String> {
         "live" => Some(LIVE_CHANNEL.to_owned()),
         "activity" => Some(chatterino_core::ACTIVITY_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
-        _ => split.twitch_channel().map(Channel::normalize_name),
+        _ => split.chat_channel().map(Channel::normalize_name),
     }
 }
 
@@ -70,7 +71,9 @@ pub fn split_channel_name(split: &Split) -> Option<String> {
 /// multi-channel split's context channel.
 fn twitch_name(split: &Split) -> Option<String> {
     match split.kind.as_str() {
-        "twitch" | "multi" => split_channel_name(split),
+        "twitch" | "multi" => {
+            split_channel_name(split).filter(|c| Platform::of(c) == Platform::Twitch)
+        }
         _ => None,
     }
 }
@@ -132,7 +135,7 @@ impl Session {
     /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
     /// subscriber emotes are not reloaded: the Rust app has none to reload.
     pub fn reload_emotes(&mut self, channel: &str, arg: Option<&str>) {
-        if channel.starts_with('/') {
+        if self.state.channel(channel).is_none_or(|c| !c.is_twitch()) {
             return;
         }
         if arg != Some("subscriber") {
@@ -346,7 +349,7 @@ mod tests {
 
     #[test]
     fn a_multi_split_shows_its_context_channel() {
-        let mut split = Split::twitch(1, "Forsen");
+        let mut split = Split::chat(1, "Forsen");
         assert_eq!(split_channel_name(&split).as_deref(), Some("forsen"));
         assert_eq!(twitch_name(&split).as_deref(), Some("forsen"));
         split.kind = "mentions".to_owned();

@@ -11,6 +11,9 @@ use crate::layout::Rect;
 
 /// `NOTEBOOK_TAB_HEIGHT`.
 pub const TAB_HEIGHT: f32 = 28.0;
+/// A tab's platform logo: its size, and the gap to what follows it.
+pub const TAB_LOGO: f32 = 12.0;
+pub const TAB_LOGO_GAP: f32 = 4.0;
 /// The margin at the edges (`spacing`) and the divider line's thickness.
 const SPACING: f32 = 2.0;
 /// The gap between tabs (`tabSpacer`).

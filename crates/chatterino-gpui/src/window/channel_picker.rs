@@ -121,7 +121,7 @@ impl ChatWindow {
         match picker.target {
             Target::NewSplit(relative) => {
                 let id = self.session.ids.next_id();
-                let mut split = Split::twitch(id, "");
+                let mut split = Split::chat(id, "");
                 if picker.pick.apply(&mut split) {
                     self.focus_split = Some(id);
                     let selected = self.selected_tab();

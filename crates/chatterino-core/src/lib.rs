@@ -51,6 +51,7 @@ pub mod paths;
 pub mod pause;
 pub mod personal_emotes;
 pub mod pinned;
+pub mod platform;
 pub mod popup_window;
 pub mod quick_switcher;
 pub mod recent_messages;
@@ -83,6 +84,7 @@ use highlights::{
     AnnouncementColor, CheckParams, HighlightController, HighlightSettings, MessageTraits, Sound,
 };
 use ignores::{IgnoreParams, IgnoreSettings};
+use platform::Platform;
 
 pub use message::{Header, HeaderKind, Message, MessageKind, Rare, RareParts, Rgb, Sender};
 pub use message_id::{IdText, MessageId};
@@ -249,7 +251,8 @@ impl Highlighter<'_> {
 /// One joined channel and its message history.
 #[derive(Debug, Clone)]
 pub struct Channel {
-    /// Channel login, lowercase, without `#`.
+    /// Channel login, lowercase, without `#`; for another site's chat,
+    /// its key ([`platform`]).
     pub name: String,
     /// The newest messages, oldest first. With a big scrollback limit
     /// these are only the hot window; older ones are in [`Self::cold`].
@@ -386,8 +389,9 @@ impl Channel {
 
     /// A channel name as channels are keyed: trimmed, without `#`,
     /// lowercase.
+    /// Other sites' chats keep their site in front ([`platform`]).
     pub fn normalize_name(name: &str) -> String {
-        name.trim().trim_start_matches('#').to_lowercase()
+        platform::normalize_key(name)
     }
 
     pub fn with_limit(name: &str, limit: usize) -> Self {
@@ -854,8 +858,21 @@ impl Channel {
             .map(|(_, alert)| alert)
     }
 
+    /// A channel nobody chats in, such as `/mentions` or a merged split.
     pub fn is_special(&self) -> bool {
         self.name.starts_with('/')
+    }
+
+    /// The site this chat is on.
+    pub fn platform(&self) -> Platform {
+        Platform::of(&self.name)
+    }
+
+    /// Whether this is a channel on Twitch: what everything that asks or
+    /// tells Twitch about a channel has to check. False for the special
+    /// channels and for other sites' chats.
+    pub fn is_twitch(&self) -> bool {
+        !self.is_special() && self.platform() == Platform::Twitch
     }
 
     /// Whether `login` (the current user) gets the higher chat rate limit
@@ -1718,7 +1735,7 @@ impl ChatState {
                 for channel in self
                     .channels
                     .iter_mut()
-                    .filter(|c| !c.is_special() && event.affects_channel(&c.name))
+                    .filter(|c| c.is_twitch() && event.affects_channel(&c.name))
                 {
                     match channel.messages.back() {
                         Some(last) if last.disconnected_marker => {
@@ -1740,7 +1757,7 @@ impl ChatState {
                 for channel in self
                     .channels
                     .iter_mut()
-                    .filter(|c| !c.is_special() && list.contains(&c.name))
+                    .filter(|c| c.is_twitch() && list.contains(&c.name))
                 {
                     if channel
                         .messages
@@ -1766,7 +1783,7 @@ impl ChatState {
                 // TwitchIrcServer::onDisconnected, once per outage.
                 if self.connected {
                     self.connections.record();
-                    for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
+                    for channel in self.channels.iter_mut().filter(|c| c.is_twitch()) {
                         let mut msg = Message::system("disconnected");
                         msg.disconnected_marker = true;
                         channel.push(msg);
@@ -1781,7 +1798,7 @@ impl ChatState {
             ClientEvent::AuthFailed { reason } => {
                 self.connected = false;
                 self.status = format!("Login failed: {reason}");
-                for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
+                for channel in self.channels.iter_mut().filter(|c| c.is_twitch()) {
                     channel.push(Message::system(&format!("Login failed: {reason}")));
                 }
             }
@@ -1799,7 +1816,7 @@ impl ChatState {
                     return;
                 };
                 let msg = Message::system(&text);
-                for c in &mut self.channels {
+                for c in self.channels.iter_mut().filter(|c| c.is_twitch()) {
                     c.push(msg.clone());
                 }
                 self.mentions.push(msg.clone());
@@ -1830,7 +1847,7 @@ impl ChatState {
                 let alert = activity::classify(event).filter(|a| self.activity_options.accepts(a));
                 let mut alerts = Vec::new();
                 for channel in &mut self.channels {
-                    if channel.is_special() {
+                    if !channel.is_twitch() {
                         continue;
                     }
                     let before = channel.messages.back().map(|m| m.seq);
@@ -1988,7 +2005,7 @@ impl ChatState {
         let Some(channel) = self
             .channels
             .iter_mut()
-            .find(|c| !c.is_special() && c.room_state.room_id.as_deref() == Some(channel_id))
+            .find(|c| c.is_twitch() && c.room_state.room_id.as_deref() == Some(channel_id))
         else {
             return;
         };
@@ -2046,7 +2063,7 @@ impl ChatState {
         msg.channel = WHISPERS_CHANNEL.to_owned().into();
         msg.set_whisper_to(Some(target));
         if self.inline_whispers {
-            for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
+            for channel in self.channels.iter_mut().filter(|c| c.is_twitch()) {
                 channel.push_unlogged(msg.clone());
             }
         }
@@ -2093,7 +2110,7 @@ impl ChatState {
             self.mentions.push(msg.clone());
         }
         if self.inline_whispers {
-            for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
+            for channel in self.channels.iter_mut().filter(|c| c.is_twitch()) {
                 channel.push_unlogged(msg.clone());
             }
         }
@@ -2371,6 +2388,37 @@ mod tests {
         assert_eq!(state.alerts.len(), 1);
         assert!(state.alerts[0].window_alert);
         assert_eq!(state.alerts[0].channel, "a");
+    }
+
+    #[test]
+    fn twitch_events_leave_other_sites_chats_alone() {
+        let mut state = ChatState::default();
+        for name in ["xqc", "kick:xqc", "youtube:@xqc"] {
+            state.open(name);
+        }
+        assert_eq!(state.channels.len(), 3);
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: None,
+        });
+        state.apply(&ClientEvent::Event(event("@id=1 :x!x@x PRIVMSG #xqc :hi")));
+        state.apply(&ClientEvent::AuthFailed {
+            reason: "expired".into(),
+        });
+        state.apply(&ClientEvent::Disconnected {
+            reason: "gone".into(),
+            retry_in: Duration::from_secs(1),
+            channels: None,
+        });
+        state.add_sent_whisper("me", "bob", "bob", "psst");
+        let twitch = state.channel("xqc").unwrap();
+        assert!(twitch.is_twitch() && twitch.messages.len() >= 3);
+        for name in ["kick:xqc", "youtube:@xqc"] {
+            let channel = state.channel(name).unwrap();
+            assert!(!channel.is_twitch() && !channel.is_special());
+            assert!(channel.messages.is_empty(), "{name}");
+        }
+        assert!(!state.mentions.is_twitch());
     }
 
     #[test]

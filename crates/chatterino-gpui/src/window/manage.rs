@@ -4,6 +4,7 @@
 //! one-line prompt in place of the dialogs.
 
 use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
+use chatterino_core::platform::{Platform, split_key};
 use chatterino_session::room_modes::RoomMode;
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
@@ -54,9 +55,17 @@ pub(super) struct Prompt {
 }
 
 /// `channel` as Twitch names it: no `#`, lowercase. A pasted channel
-/// link works too. Empty for what can't be a channel name.
+/// link works too, and so does another site's chat by its key. Empty for
+/// what can't be a channel name.
 pub(super) fn normalize_channel(text: &str) -> String {
     let text = text.trim();
+    let (platform, name) = split_key(text.trim_start_matches('#'));
+    if platform != Platform::Twitch {
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return String::new();
+        }
+        return platform.key(name);
+    }
     let text = text.rsplit_once("twitch.tv/").map_or(text, |(_, rest)| {
         // `twitch.tv/popout/<name>/chat` is a channel's chat too.
         let rest = rest.strip_prefix("popout/").unwrap_or(rest);
@@ -73,7 +82,7 @@ pub(super) fn normalize_channel(text: &str) -> String {
 /// Adds a tab showing `channel` to a window and selects it.
 pub(super) fn add_tab(window: &mut layout::Window, id: SplitId, channel: &str) {
     let mut splits = SplitTree::default();
-    splits.insert(Split::twitch(id, channel), None, Direction::Right);
+    splits.insert(Split::chat(id, channel), None, Direction::Right);
     for tab in &mut window.tabs {
         tab.selected = false;
     }
@@ -227,7 +236,7 @@ impl ChatWindow {
                 tab.splits
                     .splits()
                     .into_iter()
-                    .find(|s| s.kind == "twitch" && s.channel.eq_ignore_ascii_case(name))
+                    .find(|s| s.shows_chat(name))
                     .map(|s| (index, s.id))
             });
         match found {
@@ -258,7 +267,7 @@ impl ChatWindow {
                 let selected = self.selected_tab();
                 if let Some(tab) = self.window_mut().tabs.get_mut(selected) {
                     tab.splits
-                        .insert(Split::twitch(id, channel), relative, Direction::Right);
+                        .insert(Split::chat(id, channel), relative, Direction::Right);
                 }
             }
             PromptKind::ChangeChannel(id) => {
@@ -271,11 +280,9 @@ impl ChatWindow {
                     .find_map(|tab| tab.splits.split_mut(id));
                 // Filters and the split's other settings stay.
                 if let Some(split) = split
-                    && (split.kind != "twitch" || split.channel != channel)
+                    && !split.shows_chat(channel)
                 {
-                    split.kind = "twitch".to_owned();
-                    split.channel = channel.to_owned();
-                    split.multi = None;
+                    split.set_chat(channel);
                     // The view starts over with the new channel's messages.
                     self.splits.remove(&id);
                 }
@@ -431,6 +438,12 @@ mod tests {
         assert_eq!(normalize_channel("twitch.tv/some_name/videos"), "some_name");
         assert_eq!(normalize_channel("twitch.tv/popout/forsen/chat"), "forsen");
         assert_eq!(normalize_channel("two words"), "");
+        assert_eq!(normalize_channel("Kick:XQC"), "kick:xqc");
+        assert_eq!(
+            normalize_channel("youtube:watch/aB-c"),
+            "youtube:watch/aB-c"
+        );
+        assert_eq!(normalize_channel("kick:"), "");
         assert_eq!(normalize_channel("   "), "");
     }
 

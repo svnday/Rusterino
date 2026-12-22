@@ -176,6 +176,14 @@ impl Channel {
     /// name is more than a case change of it.
     pub fn localized_name(&self) -> String {
         let display = &self.live.display_name;
+        if self.platform() != crate::platform::Platform::Twitch {
+            // Another site's handle or ID says less than the name shown there.
+            return if display.is_empty() {
+                crate::platform::short_name(&self.name).to_owned()
+            } else {
+                display.clone()
+            };
+        }
         if display.is_empty() || display.eq_ignore_ascii_case(&self.name) {
             if display.is_empty() {
                 self.name.clone()

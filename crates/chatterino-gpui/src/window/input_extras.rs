@@ -71,12 +71,8 @@ impl ChatWindow {
         }
         let text = if let Some(blocked) = blocked {
             blocked
-        } else if split.kind == "multi" {
-            format!("Send message in {name}...")
-        } else if let Some(account) = &self.session.account {
-            format!("Send message as {} in {name}...", account.login)
         } else {
-            "Log in to send messages...".to_owned()
+            self.session.input_placeholder(&name, split.kind == "multi")
         };
         Some(
             div()

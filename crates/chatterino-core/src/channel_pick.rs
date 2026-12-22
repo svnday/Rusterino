@@ -4,6 +4,7 @@
 
 use crate::layout::{MultiSpec, Split};
 use crate::multi_channel::IndicatorMode;
+use crate::platform::normalize_key;
 
 /// The pages, in the dialog's order: what `Split::kind` becomes.
 pub const KINDS: [(&str, &str, &str); 7] = [
@@ -53,9 +54,9 @@ pub struct ChannelPick {
     pub multi_active: usize,
 }
 
-/// A typed channel as Twitch names it, or `None` when it can't be one.
+/// A typed channel's key, or `None` when it can't be one.
 fn channel_name(text: &str) -> Option<String> {
-    let name = text.trim().trim_start_matches('#').to_lowercase();
+    let name = normalize_key(text);
     (!name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
 }
 
@@ -144,9 +145,7 @@ impl ChannelPick {
                 let Some(name) = channel_name(&self.text) else {
                     return false;
                 };
-                split.kind = "twitch".to_owned();
-                split.channel = name;
-                split.multi = None;
+                split.set_chat(&name);
                 true
             }
             kind => {
@@ -165,10 +164,10 @@ mod tests {
 
     #[test]
     fn opens_on_what_the_split_shows() {
-        let split = Split::twitch(1, "forsen");
+        let split = Split::chat(1, "forsen");
         let pick = ChannelPick::new(Some(&split));
         assert_eq!((pick.kind, pick.text.as_str()), ("twitch", "forsen"));
-        let mut mentions = Split::twitch(2, "");
+        let mut mentions = Split::chat(2, "");
         mentions.kind = "mentions".into();
         assert_eq!(ChannelPick::new(Some(&mentions)).kind, "mentions");
         assert_eq!(ChannelPick::new(None).text, "");
@@ -176,7 +175,7 @@ mod tests {
 
     #[test]
     fn applies_channels_and_special_kinds() {
-        let mut split = Split::twitch(1, "forsen");
+        let mut split = Split::chat(1, "forsen");
         split.filters = vec!["f".into()];
         let mut pick = ChannelPick::new(Some(&split));
         pick.text = " #XQC ".into();
@@ -205,7 +204,7 @@ mod tests {
         assert_eq!(pick.multi_selected, Some(1));
         pick.remove_multi();
         assert_eq!(pick.multi, vec!["b".to_owned()]);
-        let mut split = Split::twitch(5, "x");
+        let mut split = Split::chat(5, "x");
         assert!(pick.apply(&mut split));
         assert_eq!(split.kind, "multi");
         assert_eq!(split.multi.unwrap().children, vec!["b".to_owned()]);

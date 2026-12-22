@@ -86,12 +86,12 @@ fn add_emotes(rows: &mut Vec<Row>, map: &EmoteMap, title: &str) {
 /// `EmotePopup::findEmote`: the channel's follower emotes, the account's
 /// Twitch emotes, then channel FFZ, BTTV, 7TV, then global FFZ, BTTV, 7TV.
 pub fn find_emote(channel: &Channel, name: &str) -> Option<Arc<Emote>> {
-    if !channel.is_special()
+    if channel.is_twitch()
         && let Some(emote) = channel.follower_emotes.get(name)
     {
         return Some(emote.clone());
     }
-    if !channel.is_special()
+    if channel.is_twitch()
         && let Some(emote) = channel
             .own_twitch_emotes
             .read()
@@ -170,7 +170,7 @@ pub fn page(tab: Tab, channel: &Channel, favourites: &[String]) -> Vec<Row> {
             }
         }
         Tab::Subs => {
-            if !channel.is_special() {
+            if channel.is_twitch() {
                 add_twitch_emote_sets(&mut rows, channel, true);
                 for set in crate::personal_emotes::own_sets(&channel.personal_emotes) {
                     add_emotes(&mut rows, &set, "7TV (Personal)");
@@ -186,7 +186,7 @@ pub fn page(tab: Tab, channel: &Channel, favourites: &[String]) -> Vec<Row> {
             add_emotes(&mut rows, &channel.emotes.seventv, "7TV");
         }
         Tab::Global => {
-            if !channel.is_special() {
+            if channel.is_twitch() {
                 add_twitch_emote_sets(&mut rows, channel, false);
             }
             add_emotes(&mut rows, &channel.global_emotes.bttv, "BetterTTV");
@@ -249,11 +249,11 @@ pub fn search(channel: &Channel, text: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     // filterTwitchEmotes: the follower emotes and the account's sets come
     // first.
-    if !channel.is_special() {
+    if channel.is_twitch() {
         let title = format!("{} (Follower)", channel.name);
         add_filtered(&mut rows, &channel.follower_emotes, &word, &tags, &title);
     }
-    if !channel.is_special()
+    if channel.is_twitch()
         && let Ok(own) = channel.own_twitch_emotes.read()
     {
         for set in &own.sets {

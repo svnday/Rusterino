@@ -99,7 +99,7 @@ fn is_real_channel(app: &dyn CommandHost, name: &str) -> bool {
     app.session()
         .state
         .channel(name)
-        .is_some_and(|c| !c.is_special())
+        .is_some_and(chatterino_core::Channel::is_twitch)
 }
 
 fn room_id(app: &dyn CommandHost, name: &str) -> String {

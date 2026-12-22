@@ -195,6 +195,9 @@ settings! {
     SHOW_TAB_CLOSE_BUTTON: bool = "/appearance/showTabCloseButton", true;
     /// C++ `showTabLive`.
     SHOW_TAB_LIVE: bool = "/appearance/showTabLiveButton", true;
+    /// Rusterino: the logo of the site a tab's chats are on, before its
+    /// name.
+    SHOW_TAB_PLATFORM_LOGO: bool = "/appearance/showTabPlatformLogo", false;
     /// C++ `tabStyle`.
     /// What a tab group's tab shows next to its name.
     TAB_GROUP_LABEL: TabGroupLabel = "/appearance/tabGroupLabel", TabGroupLabel::Live;

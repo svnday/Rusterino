@@ -10,6 +10,12 @@ in the next stable release.
 
 ## Unreleased
 
+- **Groundwork for YouTube and Kick chat** (both renderers): splits, tabs and
+  saved layouts can now belong to another site than Twitch. Reading those
+  chats comes next. New setting: "Show platform logo on tabs" (Settings >
+  General > Interface, off by default) puts the Twitch logo beside a tab's
+  name, and YouTube's or Kick's once their chats can be added.
+
 ## 0.3.0
 
 - **Pick several tabs at once** (both renderers): Ctrl+click tabs (or chats

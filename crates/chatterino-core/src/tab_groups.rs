@@ -1129,11 +1129,7 @@ mod tests {
         let mut tabs = Vec::new();
         for channel in ["xqc", "soda", "forsen"] {
             let mut tree = SplitTree::default();
-            tree.insert(
-                Split::twitch(ids.next_id(), channel),
-                None,
-                Direction::Right,
-            );
+            tree.insert(Split::chat(ids.next_id(), channel), None, Direction::Right);
             let mut tab = Tab::new(tree);
             if channel != "forsen" {
                 tab.group = Some("g".into());
@@ -1167,7 +1163,7 @@ mod tests {
             .map(|i| {
                 let mut tree = SplitTree::default();
                 tree.insert(
-                    Split::twitch(ids.next_id(), &format!("c{i}")),
+                    Split::chat(ids.next_id(), &format!("c{i}")),
                     None,
                     Direction::Right,
                 );
@@ -1200,7 +1196,7 @@ mod tests {
             .map(|i| {
                 let mut tree = SplitTree::default();
                 tree.insert(
-                    Split::twitch(ids.next_id(), &format!("c{i}")),
+                    Split::chat(ids.next_id(), &format!("c{i}")),
                     None,
                     Direction::Right,
                 );

@@ -1305,7 +1305,7 @@ fn split_channel_name(split: &Split) -> Option<String> {
         "live" => Some(LIVE_CHANNEL.to_owned()),
         "activity" => Some(chatterino_core::ACTIVITY_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
-        _ => split.twitch_channel().map(|c| Channel::new(c).name),
+        _ => split.chat_channel().map(|c| Channel::new(c).name),
     }
 }
 

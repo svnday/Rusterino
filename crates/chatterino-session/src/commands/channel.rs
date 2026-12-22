@@ -539,7 +539,7 @@ fn editable_room_id(app: &mut dyn CommandHost, ctx: &CommandContext, what: &str)
         app.add_system_message(&ctx.channel, usage);
         return None;
     }
-    if channel.is_special() {
+    if !channel.is_twitch() {
         app.add_system_message(
             &ctx.channel,
             &format!("Unable to set {what} of non-Twitch channel."),

@@ -57,11 +57,7 @@ pub fn from_tab(tab: &Tab, ids: &mut Ids) -> Window {
 /// Twitch channel.
 pub fn for_channel(channel: &str, ids: &mut Ids) -> Window {
     let mut tree = SplitTree::default();
-    tree.insert(
-        Split::twitch(ids.next_id(), channel),
-        None,
-        Direction::Right,
-    );
+    tree.insert(Split::chat(ids.next_id(), channel), None, Direction::Right);
     popup_with(Tab::new(tree))
 }
 
@@ -85,10 +81,10 @@ pub fn show_in_docked(window: &mut Window, channel: &str) -> bool {
     let Some(split) = tab.splits.split_mut(id) else {
         return false;
     };
-    if split.kind == "twitch" && split.channel == channel {
+    if split.shows_chat(channel) {
         return false;
     }
-    *split = Split::twitch(id, channel);
+    *split = Split::chat(id, channel);
     true
 }
 
@@ -141,7 +137,7 @@ mod tests {
     #[test]
     fn split_popup_copies_channel_mode_and_filters() {
         let mut ids = Ids::default();
-        let mut split = Split::twitch(ids.next_id(), "forsen");
+        let mut split = Split::chat(ids.next_id(), "forsen");
         split.moderation_mode = true;
         split.filters = vec!["f1".to_owned()];
         split.check_spelling = Some(true);
@@ -166,11 +162,7 @@ mod tests {
     fn tab_popup_leaves_its_group() {
         let mut ids = Ids::default();
         let mut tree = SplitTree::default();
-        tree.insert(
-            Split::twitch(ids.next_id(), "boxbox"),
-            None,
-            Direction::Right,
-        );
+        tree.insert(Split::chat(ids.next_id(), "boxbox"), None, Direction::Right);
         let mut tab = Tab::new(tree);
         tab.group = Some("others".to_owned());
         tab.pinned = true;
@@ -198,8 +190,8 @@ mod tests {
         let mut ids = Ids::default();
         let mut tree = SplitTree::default();
         let a = ids.next_id();
-        tree.insert(Split::twitch(a, "a"), None, Direction::Right);
-        tree.insert(Split::twitch(ids.next_id(), "b"), Some(a), Direction::Below);
+        tree.insert(Split::chat(a, "a"), None, Direction::Right);
+        tree.insert(Split::chat(ids.next_id(), "b"), Some(a), Direction::Below);
         let mut tab = Tab::new(tree);
         tab.custom_title = Some("Mine".to_owned());
         tab.highlights_enabled = false;

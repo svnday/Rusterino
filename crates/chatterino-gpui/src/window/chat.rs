@@ -555,7 +555,7 @@ impl ChatWindow {
         let Some(c) = self.session.state.channel(channel) else {
             return false;
         };
-        !c.is_special()
+        c.is_twitch()
             && (c.has_mod_rights()
                 || self
                     .session
@@ -690,7 +690,10 @@ impl ChatWindow {
                                     } else {
                                         PromptKind::AddSplit(split)
                                     };
-                                    this.apply_channel(kind, &name.to_lowercase());
+                                    this.apply_channel(
+                                        kind,
+                                        &chatterino_core::Channel::normalize_name(name),
+                                    );
                                     this.layout_changed(cx);
                                 }
                                 Item::Streamlink(name) => {

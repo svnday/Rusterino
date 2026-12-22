@@ -446,7 +446,7 @@ fn card_ui(
                 avatar
             })
             .inner;
-        if avatar.clicked() {
+        if avatar.clicked() && card.is_twitch_user() {
             open_url(&format!(
                 "https://www.twitch.tv/{}",
                 card.user_name.to_lowercase()
@@ -592,18 +592,18 @@ fn card_ui(
             };
             card.notes_dialog = Some(NotesDialog::new(name, notes.unwrap_or_default()));
         }
-        if ui.button("Whisper").clicked() && !card.user_name.is_empty() {
+        if card.is_twitch_user() && ui.button("Whisper").clicked() && !card.user_name.is_empty() {
             actions.push(CardAction::Whisper {
                 split: card.split,
                 user: card.user_name.clone(),
             });
         }
         // Not for special channels, where the URL would be invalid.
-        if !card.channel.starts_with('/') && ui.button("Usercard").clicked() {
+        if card.on_twitch() && ui.button("Usercard").clicked() {
             open_url(&viewercard_url(&card.channel, &card.user_name));
         }
         // Technorino's Logs and "7TV User" buttons.
-        if !card.channel.starts_with('/')
+        if card.on_twitch()
             && ui
                 .add_enabled(!card.user_name.is_empty(), egui::Button::new("Logs"))
                 .clicked()
@@ -617,7 +617,7 @@ fn card_ui(
             open_url(&seventv::user_page(id));
         }
         // Moltorino's "Logs view" (and back to "Messages").
-        if env.logs_view && !card.channel.starts_with('/') && !card.user_name.is_empty() {
+        if env.logs_view && card.on_twitch() && !card.user_name.is_empty() {
             let label = if card.logs.shown {
                 "Messages"
             } else {

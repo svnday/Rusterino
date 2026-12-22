@@ -2,7 +2,9 @@
 //!
 //! Not ported here yet: `/marker`, `/clip`, `/settitle`, `/setgame`.
 
+use chatterino_core::Channel;
 use chatterino_core::commands::{strip_channel_name, strip_user_name};
+use chatterino_core::platform::is_twitch_name;
 use chatterino_twitch::irc::IrcMessage;
 use chatterino_twitch::{ClientEvent, TwitchEvent};
 
@@ -26,20 +28,22 @@ pub fn unfollow(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     String::new()
 }
 
-/// The first argument, or the current channel's name. `None` (after showing
-/// `usage`) when there is neither.
+/// The Twitch channel the command was typed in.
+fn current_twitch_channel(ctx: &CommandContext) -> Option<String> {
+    is_twitch_name(&ctx.channel).then(|| ctx.channel.clone())
+}
+
+/// The first argument, or the current Twitch channel's name. `None` (after
+/// showing `usage`) when there is neither.
 fn target_or_current(
     app: &mut dyn CommandHost,
     ctx: &CommandContext,
     usage: &str,
 ) -> Option<String> {
-    let target = match ctx.words.get(1) {
-        Some(t) => t.clone(),
-        None if !ctx.channel.is_empty() => ctx.channel.clone(),
-        None => {
-            app.add_system_message(&ctx.channel, usage);
-            return None;
-        }
+    let target = ctx.words.get(1).cloned();
+    let Some(target) = target.or_else(|| current_twitch_channel(ctx)) else {
+        app.add_system_message(&ctx.channel, usage);
+        return None;
     };
     Some(strip_channel_name(&target).to_owned())
 }
@@ -56,7 +60,7 @@ pub fn uptime(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
         .session()
         .state
         .channel(&ctx.channel)
-        .filter(|c| !c.is_special())
+        .filter(|c| c.is_twitch())
     else {
         app.add_system_message(
             &ctx.channel,
@@ -81,9 +85,10 @@ pub fn user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
         return String::new();
     }
     let user = strip_user_name(&ctx.words[1]);
-    let channel = match ctx.words.get(2) {
-        Some(c) => strip_channel_name(c).to_owned(),
-        None => ctx.channel.clone(),
+    let named = ctx.words.get(2).map(|c| strip_channel_name(c).to_owned());
+    let Some(channel) = named.or_else(|| current_twitch_channel(ctx)) else {
+        app.add_system_message(&ctx.channel, "Usage: /user <user> [channel]");
+        return String::new();
     };
     open_link(
         app,
@@ -106,7 +111,7 @@ pub fn open_usercard(app: &mut dyn CommandHost, ctx: &CommandContext) -> String 
     let mut channel = ctx.channel.clone();
     let mut split = ctx.split;
     if let Some(other) = ctx.words.get(2) {
-        let other = strip_channel_name(other).to_lowercase();
+        let other = Channel::normalize_name(strip_channel_name(other));
         if app.session().state.channel(&other).is_none() {
             app.add_system_message(
                 &ctx.channel,
@@ -177,7 +182,7 @@ streamlink. If no argument is specified, open the current Twitch channel instead
             .session()
             .state
             .channel(&ctx.channel)
-            .filter(|c| !c.is_special() && !ctx.channel.is_empty())
+            .filter(|c| c.is_twitch() && !ctx.channel.is_empty())
         {
             Some(_) => ctx.channel.clone(),
             None => {
@@ -198,7 +203,7 @@ window. If no channel argument is specified, open the currently selected split i
     match ctx
         .words
         .get(1)
-        .map(|t| strip_channel_name(t).to_lowercase())
+        .map(|t| Channel::normalize_name(strip_channel_name(t)))
     {
         Some(target) if !target.is_empty() => app.open_in_popup(&target),
         _ => match app.main_selected_split() {

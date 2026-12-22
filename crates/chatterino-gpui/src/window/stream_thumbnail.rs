@@ -76,7 +76,7 @@ impl ChatWindow {
     /// The thumbnail's address for a split, while its channel is live.
     fn thumbnail_url(&self, split: &Split) -> Option<String> {
         let channel = self.session.state.channel(&split_channel_name(split)?)?;
-        if !channel.live.status.live || channel.is_special() {
+        if !channel.live.status.live || !channel.is_twitch() {
             return None;
         }
         let now = std::time::SystemTime::now()

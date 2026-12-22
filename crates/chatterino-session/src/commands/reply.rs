@@ -12,7 +12,7 @@ pub fn send_reply(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
         .session()
         .state
         .channel(&ctx.channel)
-        .is_some_and(|c| !c.is_special());
+        .is_some_and(chatterino_core::Channel::is_twitch);
     if !is_twitch {
         app.add_system_message(
             &ctx.channel,
