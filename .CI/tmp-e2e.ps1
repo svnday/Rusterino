@@ -57,6 +57,7 @@ if ($Case -eq 'from-0.4.0') {
 elseif ($modes) { Set-Content "$app\modes" $modes; Copy-Item LICENSE "$app\LICENSE.txt" }
 @{ version = '9.9.9'; commit = 'f' * 40; commit_time = 1900000000; nightly = $false; installer_url = $installer; portable_url = 'http://127.0.0.1:8000/portable.zip' } | ConvertTo-Json | Set-Content www\update.json
 $server = Start-Process python -ArgumentList '-m', 'http.server', '8000', '--bind', '127.0.0.1', '--directory', 'www' -PassThru -WindowStyle Hidden
+foreach ($i in 1..100) { try { Invoke-WebRequest http://127.0.0.1:8000/update.json -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Milliseconds 200 } }
 $env:CHATTERINO_UPDATE_INFO_URL = 'http://127.0.0.1:8000/update.json'
 if ($Case -like 'egui*') { $env:CHATTERINO_RENDERER = 'egui' }
 Say "before $(Hash $exe) want $want in $app"
@@ -70,14 +71,16 @@ Start-Sleep 10
 $p.Refresh(); $r = New-Object U+RECT; [U]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
 Say "window '$($p.MainWindowTitle)' $($r.L) $($r.T) $($r.R) $($r.B)"
 Shot 'start'
-$iconX = if ($Case -like 'egui*') { $r.L + 196 } else { 490 }
+$iconX = if ($Case -like 'egui*') { $r.L + 237 } else { 490 }
 Click $iconX ($r.T + 15)
 Start-Sleep -Milliseconds 600
 Shot 'popup'
 if ($Case -ne 'in-zip') {
-    foreach ($y in 130, 140, 150, 160, 170, 180) { Click 612 $y }
+    if ($Case -like 'egui*') { foreach ($y in 60, 68, 76, 84, 92, 100, 108, 116, 124) { Click ($r.L + 28) ($r.T + $y) } }
+    else { Click 607 200 }
 }
 Say 'clicked Install'
+if ($Case -like 'egui*' -or $Case -eq 'no-access') { Start-Sleep -Milliseconds 300; Shot 'clicked' }
 if ($Case -eq 'relaunch') { foreach ($i in 1..6) { Start-Process $exe -WorkingDirectory $app; Start-Sleep -Milliseconds 350 } }
 $last = ''
 $until = $sw.Elapsed.TotalSeconds + $(if ($Case -eq 'installer') { 45 } else { 22 })
@@ -89,6 +92,7 @@ while ($sw.Elapsed.TotalSeconds -lt $until) {
     Start-Sleep -Milliseconds 50
 }
 Shot 'end'
+if ($Case -eq 'no-access') { Click 490 ($r.T + 15); Start-Sleep -Milliseconds 600; Shot 'error' }
 Say "after $(Hash $exe) -> $(if ((Hash $exe) -eq $want) { 'UPDATED' } else { 'NOT UPDATED' })"
 $misc = if ($modes -and $Case -ne 'installer') { "$app\Misc" } else { "$env:APPDATA\Rusterino\Misc" }
 Say "misc: $((Get-ChildItem $misc -ErrorAction SilentlyContinue).Name -join ' ')"
