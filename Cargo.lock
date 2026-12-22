@@ -1254,6 +1254,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatterino-signin"
+version = "0.3.0"
+dependencies = [
+ "base64",
+ "getrandom 0.4.4",
+ "keyring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "chatterino-twitch"
 version = "0.3.0"
 dependencies = [

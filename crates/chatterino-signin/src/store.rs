@@ -1,0 +1,197 @@
+//! Where client secrets and tokens are kept: the system's keychain
+//! (Windows Credential Manager, macOS Keychain, Secret Service on Linux).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// The most an entry can hold, in UTF-16 units: Windows Credential Manager
+/// takes 2560 bytes. Keep a client secret and the tokens in entries of
+/// their own.
+pub const MAX_ENTRY_CHARS: usize = 1280;
+
+/// Why the keychain could not be read or written. The messages never have
+/// any of the stored value in them.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreError {
+    #[error("The value is too long for the system's keychain.")]
+    TooLong,
+    /// Something else wrote the entry, or an older version did.
+    #[error("The saved entry can't be read.")]
+    Unreadable,
+    #[error("The system's keychain is not available: {0}")]
+    Unavailable(String),
+}
+
+#[derive(Clone)]
+enum Backend {
+    Keychain { service: Arc<str> },
+    Memory(Arc<Mutex<HashMap<String, String>>>),
+}
+
+/// The entries of one service. Calls go to the operating system and can
+/// block for a moment, so keep them off the drawing path. Clones share the
+/// same entries.
+#[derive(Clone)]
+pub struct SecretStore(Backend);
+
+impl std::fmt::Debug for SecretStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Backend::Keychain { service } => write!(f, "SecretStore({service})"),
+            Backend::Memory(_) => f.write_str("SecretStore(memory)"),
+        }
+    }
+}
+
+impl SecretStore {
+    /// The system's keychain, under `service` (e.g. `rusterino-youtube`).
+    pub fn keychain(service: &str) -> Self {
+        Self(Backend::Keychain {
+            service: service.into(),
+        })
+    }
+
+    /// Forgets everything when the app closes; for tests.
+    pub fn in_memory() -> Self {
+        Self(Backend::Memory(Arc::default()))
+    }
+
+    /// The saved value, or `None` when there is none.
+    pub fn load<T: DeserializeOwned>(&self, entry: &str) -> Result<Option<T>, StoreError> {
+        let Some(json) = self.read(entry)? else {
+            return Ok(None);
+        };
+        // serde's message can quote the value, so it is not passed on.
+        serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|_| StoreError::Unreadable)
+    }
+
+    /// Saves the value over what `entry` had.
+    pub fn save<T: Serialize>(&self, entry: &str, value: &T) -> Result<(), StoreError> {
+        let json = serde_json::to_string(value).map_err(|_| StoreError::Unreadable)?;
+        if json.encode_utf16().count() > MAX_ENTRY_CHARS {
+            return Err(StoreError::TooLong);
+        }
+        match &self.0 {
+            Backend::Keychain { service } => keyring::Entry::new(service, entry)
+                .and_then(|e| e.set_password(&json))
+                .map_err(describe),
+            Backend::Memory(map) => {
+                map.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(entry.to_owned(), json);
+                Ok(())
+            }
+        }
+    }
+
+    /// Deletes the entry; one that isn't there is fine.
+    pub fn forget(&self, entry: &str) -> Result<(), StoreError> {
+        match &self.0 {
+            Backend::Keychain { service } => {
+                match keyring::Entry::new(service, entry).and_then(|e| e.delete_credential()) {
+                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                    Err(err) => Err(describe(err)),
+                }
+            }
+            Backend::Memory(map) => {
+                map.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(entry);
+                Ok(())
+            }
+        }
+    }
+
+    fn read(&self, entry: &str) -> Result<Option<String>, StoreError> {
+        match &self.0 {
+            Backend::Keychain { service } => {
+                match keyring::Entry::new(service, entry).and_then(|e| e.get_password()) {
+                    Ok(json) => Ok(Some(json)),
+                    Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(err) => Err(describe(err)),
+                }
+            }
+            Backend::Memory(map) => Ok(map
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(entry)
+                .cloned()),
+        }
+    }
+}
+
+/// Only the system's own reasons are passed on: some of the other errors
+/// carry the stored bytes.
+fn describe(err: keyring::Error) -> StoreError {
+    match err {
+        keyring::Error::PlatformFailure(err) | keyring::Error::NoStorageAccess(err) => {
+            StoreError::Unavailable(err.to_string())
+        }
+        keyring::Error::TooLong(..) => StoreError::TooLong,
+        keyring::Error::BadEncoding(_) | keyring::Error::BadDataFormat(..) => {
+            StoreError::Unreadable
+        }
+        _ => StoreError::Unavailable("it refused the request".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Secret;
+
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Token {
+        refresh_token: Secret,
+    }
+
+    fn token(value: &str) -> Token {
+        Token {
+            refresh_token: Secret::new(value),
+        }
+    }
+
+    #[test]
+    fn saves_replaces_and_forgets() {
+        let store = SecretStore::in_memory();
+        assert_eq!(store.load::<Token>("token"), Ok(None));
+        store.save("token", &token("one")).unwrap();
+        // Rotated refresh tokens replace the old one.
+        store.clone().save("token", &token("two")).unwrap();
+        assert_eq!(store.load("token"), Ok(Some(token("two"))));
+        assert_eq!(store.load::<Token>("client"), Ok(None));
+        store.forget("token").unwrap();
+        store.forget("token").unwrap();
+        assert_eq!(store.load::<Token>("token"), Ok(None));
+    }
+
+    #[test]
+    fn errors_do_not_quote_the_value() {
+        let store = SecretStore::in_memory();
+        store.save("token", &"s3cret").unwrap();
+        let err = store.load::<Token>("token").unwrap_err();
+        assert_eq!(err, StoreError::Unreadable);
+        assert!(!format!("{err} {err:?}").contains("s3cret"));
+        let err = describe(keyring::Error::BadEncoding(b"s3cret".to_vec()));
+        assert_eq!(err, StoreError::Unreadable);
+    }
+
+    #[test]
+    fn refuses_what_windows_cannot_hold() {
+        let store = SecretStore::in_memory();
+        // Two quotes come with the JSON.
+        let fits = "a".repeat(MAX_ENTRY_CHARS - 2);
+        assert_eq!(store.save("token", &fits), Ok(()));
+        assert_eq!(
+            store.save("token", &format!("{fits}a")),
+            Err(StoreError::TooLong)
+        );
+        // The old value is still there.
+        assert_eq!(store.load::<String>("token"), Ok(Some(fits)));
+    }
+}
