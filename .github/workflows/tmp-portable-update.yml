@@ -6,20 +6,21 @@ on:
 permissions:
   contents: read
 jobs:
-  repro:
+  script:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [plain, old-script, brackets, unicode, renamed, relaunch]
     steps:
       - uses: actions/checkout@v4
-      - name: Script only (0.4.0's script, 0.3.0 folder)
-        shell: pwsh
-        run: .CI/tmp-script-only.ps1
-      - name: Real app
-        if: always()
-        shell: pwsh
+      - shell: pwsh
+        run: .CI/tmp-script-only.ps1 -Case ${{ matrix.case }}
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
         run: .CI/tmp-real-app.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots
-          path: shots
