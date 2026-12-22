@@ -110,6 +110,20 @@ impl ChatWindow {
         mix(theme_color(input.background_pulse), normal, pulse_easing(t))
     }
 
+    /// Redraws once in a second, for the countdowns in the input box.
+    pub(super) fn redraw_in_a_second(&self, cx: &mut Context<Self>) {
+        if !self.input_live.wait_wake.replace(true) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.input_live.wait_wake.set(false);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     /// `ui_.sendWaitStatus`: slow mode's countdown, redrawn each second
     /// while it shows.
     pub(super) fn send_wait(&self, channel: &str, cx: &mut Context<Self>) -> Option<Div> {
@@ -121,16 +135,7 @@ impl ChatWindow {
             .state
             .channel(channel)?
             .send_wait_text(Instant::now())?;
-        if !self.input_live.wait_wake.replace(true) {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.input_live.wait_wake.set(false);
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+        self.redraw_in_a_second(cx);
         let tip = vec![(None, SharedString::from("Time until you can chat again"))];
         Some(
             div().flex_none().pl(px(6.0)).child(

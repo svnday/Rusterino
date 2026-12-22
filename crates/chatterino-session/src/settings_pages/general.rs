@@ -349,6 +349,11 @@ pub fn layout() -> Vec<Item> {
             .keywords(&["slowmode", "timeout"]),
     );
     l.add(
+        Widget::checkbox("Show my timeout or ban in the message box", &keys::SHOW_TIMEOUT_IN_INPUT)
+            .tooltip("While you are timed out or banned in a channel, its empty message box says so and counts down the time left.\nTwitch doesn't tell chat apps the reason.")
+            .keywords(&["timeout", "ban", "timed out"]),
+    );
+    l.add(
         Widget::checkbox(
             "Allow sending duplicate messages",
             &keys::ALLOW_DUPLICATE_MESSAGES,

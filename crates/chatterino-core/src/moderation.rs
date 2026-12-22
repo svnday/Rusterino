@@ -126,6 +126,12 @@ pub fn deletion_message(original: &Message, length_limit: usize) -> Message {
     msg
 }
 
+/// The seconds left in a `msg_timedout` notice: "You are timed out for
+/// 123 more seconds."
+pub fn timed_out_seconds(text: &str) -> Option<u64> {
+    text.split(' ').nth(5)?.parse().ok()
+}
+
 /// The line to show for a `NOTICE` (`parseNoticeMessage` and
 /// `handleNoticeMessage`). `None` for notices Chatterino drops.
 pub fn notice_text(text: &str, msg_id: Option<&str>, login: Option<&str>) -> Option<String> {
@@ -147,12 +153,7 @@ pub fn notice_text(text: &str, msg_id: Option<&str>, login: Option<&str>) -> Opt
     }
     Some(match msg_id.unwrap_or_default() {
         "msg_timedout" => {
-            // "You are timed out for 123 more seconds."
-            let remaining = text
-                .split(' ')
-                .nth(5)
-                .and_then(|s| s.parse::<u64>().ok())
-                .map_or_else(|| "n/a".to_owned(), format_duration);
+            let remaining = timed_out_seconds(text).map_or_else(|| "n/a".to_owned(), format_duration);
             format!("You are timed out for {remaining}.")
         }
         "usage_delete" => {

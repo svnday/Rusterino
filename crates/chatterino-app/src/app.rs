@@ -2895,7 +2895,7 @@ impl ChatterinoApp {
             egui::pos2(rect.max.x - 4.0, rect.max.y - INPUT_PADDING),
         );
         // Split::updateInputPlaceholder, with Technorino's channel name.
-        let hint = if name.starts_with('/')
+        let mut hint = if name.starts_with('/')
             || !self
                 .session
                 .settings
@@ -2937,6 +2937,23 @@ impl ChatterinoApp {
             input_ui
                 .ctx()
                 .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        // Rusterino: while we're timed out or banned, the empty box says
+        // so, with the time left.
+        if split.kind != "multi"
+            && self.session.settings.get(&keys::SHOW_TIMEOUT_IN_INPUT)
+            && let Some(channel) = input_channel
+            && let Some(blocked) = channel.chat_block_text(now)
+        {
+            hint = blocked;
+            if matches!(
+                channel.chat_block,
+                Some(chatterino_core::ChatBlock::TimedOut { .. })
+            ) {
+                input_ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+            }
         }
         // `Split`'s `messageAddedToChannel`: our own message arrived.
         let own = input_channel.map(|c| (name.clone(), c.own_messages));
