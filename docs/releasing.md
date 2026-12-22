@@ -47,7 +47,9 @@ There is nothing to do for beta: merging to `master` publishes it.
    Or on GitHub: **Releases > Draft a new release > Choose a tag**, type
    `rust-v0.2.0`, target `master`, paste the new changelog section as the
    notes, then **Publish release**. The workflow adds the files, and puts the
-   download help and the list of pull requests below your notes.
+   download help and the list of pull requests below your notes. Until it is
+   done, the README's download links don't work, because the new release has
+   no files yet.
 
 5. Wait for the **Rust release** workflow
    ([Actions tab](https://github.com/svnday/rusterino/actions/workflows/rust-release.yml))
@@ -56,7 +58,8 @@ There is nothing to do for beta: merging to `master` publishes it.
    publishes the release as **Latest** with generated release notes.
 
 Within 6 hours (or on their next start) everyone on stable sees the update
-button. You can edit the release notes on GitHub afterwards.
+button. You can edit the release notes on GitHub afterwards. If you pushed the
+tag from PowerShell, paste the new changelog section there.
 
 ## If something goes wrong
 

@@ -19,31 +19,33 @@ that needs a YouTube sign-in, have only been tested against stand-ins so far.
 - **YouTube live chat** (both renderers): add a YouTube chat with the "+"
   button or the split picker by typing an @handle or pasting a channel or
   stream link. Reading needs no Google account. The tab waits for the
-  channel's next stream and joins its chat by itself. It shows badges and
-  emotes, Super Chats, Super Stickers, memberships and gifts, and what
-  moderators remove. Highlights, ignores, filters and logs work as they do for
-  Twitch.
+  channel's next stream and joins its chat by itself (the link of a scheduled
+  stream opens only that stream). It shows badges and emotes, Super Chats,
+  Super Stickers, memberships and gifts, and what moderators remove.
+  Highlights, ignores, filters and logs work as they do for Twitch.
 - **Kick live chat** (both renderers): add a Kick chat the same way, by
   typing the channel's name or pasting its link. Reading needs no Kick
   account, and works without a stream. It shows Kick's badges and emotes, the
   channel's 7TV emotes, replies, subscriptions and gifts, rewards, Kicks,
   hosts, pins, chat modes, and what moderators remove.
 - **Chat and moderate on Kick** (both renderers): sign in under Settings >
-  Kick to send messages and replies, with Kick's own emotes in the emote
-  picker and completion. Mods can use the user card, moderation mode and
-  `/timeout`, `/ban`, `/unban` and `/delete`. Timeouts on Kick last from 1
-  minute to 7 days. You sign in on Kick's own page, so Rusterino never sees
-  your password.
+  Kick to send messages and replies. You sign in on Kick's own page, so
+  Rusterino never sees your password. The emote picker and completion have
+  Kick's global emotes, but not a channel's own Kick emotes yet. Mods can use
+  the user card, moderation mode and `/timeout`, `/ban`, `/unban` and
+  `/delete`. Timeouts on Kick last from 1 minute to 7 days.
 - **Chat and moderate on YouTube** (both renderers): connect a free Google
   project of your own under Settings > YouTube, with a step-by-step guide,
   then sign in to send messages and use the same mod tools. The page shows how
   much of the day's YouTube quota is left. YouTube can't undo a timeout, and
   Rusterino can only lift bans you made in Rusterino.
 - **Twitch, YouTube and Kick in one split** (both renderers): the split
-  picker's "Multi" page takes YouTube and Kick names and links too. Messages
-  from the site you aren't sending to have its logo in front, and replies and
-  mod actions go to the chat the message is from. The GPUI renderer now shows
-  every chat of a "Multi" split; before, it showed only the selected one.
+  picker's "Multi" page takes YouTube and Kick chats too. Paste a link, or
+  type an @handle for YouTube or `kick:name` for Kick; a plain name is a
+  Twitch channel. Messages from the site you aren't sending to have its logo
+  in front, and replies and mod actions go to the chat the message is from.
+  The GPUI renderer now shows every chat of a "Multi" split; before, it showed
+  only the selected one.
 - **Platform logo on tabs** (both renderers): "Show platform logo on tabs"
   (Settings > General > Interface, off by default) puts the Twitch, YouTube
   or Kick logo beside a tab's name.
@@ -53,11 +55,12 @@ that needs a YouTube sign-in, have only been tested against stand-ins so far.
   chat's newest 1,000 messages, so in a busy chat they were gone soon. In the
   GPUI renderer, searching a filtered chat now finds only what it shows.
 - **See your own timeout or ban** (both renderers): while you're timed out or
-  banned in a Twitch channel, its empty message box says so and counts down
-  the time left. You can turn this off with "Show my timeout or ban in the
+  banned in a Twitch or Kick channel, its empty message box says so and counts
+  down the time left. You can turn this off with "Show my timeout or ban in the
   message box" (Settings > General > Chat).
 - **Closed pop-out windows stay closed** (GPUI): a popped-out window you
-  closed could come back after every restart or update.
+  closed could come back after every restart or update. One you closed before
+  this update may open once more; close it again and it stays closed.
 
 ## 0.3.0
 
