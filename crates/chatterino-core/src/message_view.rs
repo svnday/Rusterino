@@ -85,7 +85,7 @@ pub fn estimate_height(msg: &Message, width: f32, measure: &dyn TextMeasure) -> 
             }
             Word::Emote { .. } => flow.add(img_w, img_h - 4.0),
             // On a line of its own.
-            Word::TwitchGif { .. } => {
+            Word::TwitchGif(_) => {
                 flow.break_line();
                 flow.add(100.0, 100.0);
             }

@@ -1601,9 +1601,9 @@ impl Row<'_, '_> {
                     );
                 }
             }
-            Word::TwitchGif { id, start, end } => {
-                let text = text.get(*start as usize..*end as usize).unwrap_or("");
-                self.twitch_gif(id, text, link_color);
+            Word::TwitchGif(gif) => {
+                let text = text.get(gif.start as usize..gif.end as usize);
+                self.twitch_gif(&gif.id, text.unwrap_or(""), link_color);
             }
             Word::ChannelLink { .. } => {
                 if let Some((text, name)) = word.channel_link(text) {

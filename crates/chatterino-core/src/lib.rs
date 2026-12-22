@@ -91,7 +91,7 @@ use platform::Platform;
 
 pub use message::{Header, HeaderKind, Message, MessageKind, Rare, RareParts, Rgb, Sender};
 pub use message_id::{IdText, MessageId};
-pub use words::{Button, EmoteSets, Layers, Mention, Word, WordAction};
+pub use words::{Button, EmoteSets, Layers, Mention, TwitchGif, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
 const FIRST_SEQ: u64 = 1 << 40;
