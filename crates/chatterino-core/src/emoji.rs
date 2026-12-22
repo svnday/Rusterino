@@ -98,6 +98,7 @@ impl EmojiData {
                     images: ImageSet {
                         images: [Some(Image { url, scale: 0.35 }), None, None],
                         size: [64.0 * 0.35, 64.0 * 0.35],
+                        fit: false,
                     },
                     zero_width: false,
                     tooltip: format!(":{}:\nEmoji", self.short_codes[0]),

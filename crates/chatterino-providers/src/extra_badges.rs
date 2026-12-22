@@ -260,6 +260,7 @@ pub fn parse_jilchat(json: &str) -> Option<UserBadges> {
                 }),
             ],
             size: [18.0, 18.0],
+            fit: false,
         };
         let b = Arc::new(badge(
             BadgeSource::JilChat,

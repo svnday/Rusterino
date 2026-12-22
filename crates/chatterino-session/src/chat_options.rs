@@ -3,7 +3,7 @@
 
 use chatterino_core::paths::Paths;
 use chatterino_providers::ImageSet;
-use chatterino_providers::badges::BadgeSource;
+use chatterino_providers::badges::{BadgeSource, SiteBadge};
 use chatterino_providers::cache::DiskCache;
 use chatterino_settings::{Settings, keys};
 use tokio::runtime::Handle;
@@ -130,6 +130,10 @@ impl BadgeOptions {
             // Drawn in place of the Twitch badge, never on their own.
             // Drawn in its own place, before the Twitch badges.
             BadgeSource::FfzModerator | BadgeSource::FfzVip | BadgeSource::SharedChat => false,
+            BadgeSource::Site(SiteBadge::GlobalAuthority) => self.global_authority,
+            BadgeSource::Site(SiteBadge::ChannelAuthority) => self.channel_authority,
+            BadgeSource::Site(SiteBadge::Subscription) => self.subscription,
+            BadgeSource::Site(SiteBadge::Vanity) => self.vanity,
         }
     }
 }

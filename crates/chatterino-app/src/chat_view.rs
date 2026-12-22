@@ -1624,8 +1624,11 @@ impl ChatView {
                                 paintable,
                             } => {
                                 let at = origin + pos.to_vec2();
+                                // Paints are known by Twitch login.
+                                let paintable =
+                                    *paintable && msg.platform() == platform::Platform::Twitch;
                                 let paint =
-                                    paintable_user(link, *paintable, cosmetics).and_then(|user| {
+                                    paintable_user(link, paintable, cosmetics).and_then(|user| {
                                         badges.paints.read().ok()?.get(&user).cloned()
                                     });
                                 match paint {
@@ -3498,10 +3501,7 @@ impl LayoutCtx<'_> {
         // keep in memory at this size) gives way to a smaller one.
         let image = set.best_usable(self.ppp, |url| self.images.failed(url))?;
         let size = match self.images.get(&image.url) {
-            Some(loaded) => vec2(
-                loaded.size[0] as f32 * image.scale,
-                loaded.size[1] as f32 * image.scale,
-            ),
+            Some(loaded) => Vec2::from(set.drawn_size(image, loaded.size.map(|px| px as f32))),
             None => vec2(set.size[0], set.size[1]),
         };
         Some((image.url.clone(), size))
@@ -3608,10 +3608,7 @@ impl LayoutCtx<'_> {
             return;
         };
         let mut size = match self.images.get(&image.url) {
-            Some(loaded) => vec2(
-                loaded.size[0] as f32 * image.scale,
-                loaded.size[1] as f32 * image.scale,
-            ),
+            Some(loaded) => Vec2::from(set.drawn_size(image, loaded.size.map(|px| px as f32))),
             None => vec2(set.size[0], set.size[1]),
         } * scale;
         lines.break_line();
@@ -3642,10 +3639,7 @@ impl LayoutCtx<'_> {
         }
         let image = set.best_usable(self.ppp * scale, |url| self.images.failed(url))?;
         let size = match self.images.get(&image.url) {
-            Some(loaded) => vec2(
-                loaded.size[0] as f32 * image.scale,
-                loaded.size[1] as f32 * image.scale,
-            ),
+            Some(loaded) => Vec2::from(set.drawn_size(image, loaded.size.map(|px| px as f32))),
             None => vec2(set.size[0], set.size[1]),
         };
         Some((image.url.clone(), size * scale))
@@ -4002,7 +3996,7 @@ impl LayoutCtx<'_> {
                 self.external_badge(lines, b, dim);
             }
         }
-        for badge in msg.badges.iter() {
+        for badge in msg.twitch_badges() {
             if !opts.shows_twitch(&badge.name) {
                 continue;
             }

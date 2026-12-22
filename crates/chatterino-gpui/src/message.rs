@@ -911,7 +911,7 @@ impl Row<'_, '_> {
             Lookup::Failed => return None,
         };
         let size = match &loaded {
-            Some(loaded) => [loaded.size[0] * image.scale, loaded.size[1] * image.scale],
+            Some(loaded) => set.drawn_size(image, loaded.size),
             None => set.size,
         };
         Some((loaded, [size[0] * zoom, size[1] * zoom]))
@@ -944,7 +944,7 @@ impl Row<'_, '_> {
             Lookup::Failed => return None,
         };
         let size = match &loaded {
-            Some(loaded) => [loaded.size[0] * image.scale, loaded.size[1] * image.scale],
+            Some(loaded) => set.drawn_size(image, loaded.size),
             None => set.size,
         };
         Some((loaded, [size[0] * scale, size[1] * scale]))
@@ -987,7 +987,7 @@ impl Row<'_, '_> {
                 self.external_badge(b);
             }
         }
-        for badge in msg.badges.iter() {
+        for badge in msg.twitch_badges() {
             if !opts.shows_twitch(&badge.name) {
                 continue;
             }
@@ -1278,9 +1278,13 @@ impl Row<'_, '_> {
     }
 
     /// The 7TV paint that colors `login`'s name, when paints are on.
-    /// System-colored names stay plain (`paintable` in egui).
+    /// System-colored names stay plain (`paintable` in egui), and so do
+    /// other sites': paints are known by Twitch login.
     fn paint(&self, login: &str, color: Rgba) -> Option<Arc<Paint>> {
-        if !self.style.badges.paints || color == self.style.system {
+        let twitch = self
+            .msg
+            .is_none_or(|m| m.platform() == platform::Platform::Twitch);
+        if !self.style.badges.paints || color == self.style.system || !twitch {
             return None;
         }
         let paints = self.assets.badges.paints.read().ok()?;

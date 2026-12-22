@@ -479,6 +479,7 @@ mod tests {
             images: ImageSet {
                 images: [None, None, None],
                 size: [width, 28.0],
+                fit: false,
             },
             zero_width: false,
             tooltip: String::new(),

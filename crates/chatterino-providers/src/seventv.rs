@@ -211,6 +211,7 @@ fn image_set_in(host: &Host, use_static: bool, format: &str) -> Option<ImageSet>
     Some(ImageSet {
         images: [x1, x2, x4.or(x3)],
         size,
+        fit: false,
     })
 }
 

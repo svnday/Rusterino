@@ -59,6 +59,7 @@ pub mod search;
 pub mod send;
 pub mod shared_chat;
 pub mod similarity;
+pub mod site_chat;
 pub mod split_header;
 pub mod split_menu;
 pub mod streamer_mode;
@@ -216,6 +217,19 @@ impl Highlighter<'_> {
         channel_live: bool,
         alerts: &mut Vec<HighlightAlert>,
     ) {
+        self.apply_colored(msg, text, (traits, None), channel_live, alerts);
+    }
+
+    /// [`Self::apply`] for a message with a color of its own, used instead
+    /// of the one set for subscriptions.
+    pub(crate) fn apply_colored(
+        &self,
+        msg: &mut Message,
+        text: &str,
+        (traits, subscription_color): (MessageTraits, Option<highlights::Rgba>),
+        channel_live: bool,
+        alerts: &mut Vec<HighlightAlert>,
+    ) {
         msg.traits = traits;
         let login = msg.sender.login.clone().unwrap_or_default();
         let filter_msg = msg.clone();
@@ -230,6 +244,7 @@ impl Highlighter<'_> {
             badges: &msg.badges,
             traits,
             is_self: self.login.is_some_and(|me| me.eq_ignore_ascii_case(&login)),
+            subscription_color,
             filter_context: Some(&filter_context),
         }) else {
             return;
@@ -898,7 +913,7 @@ impl Channel {
     /// Rusterino: what the input box says while a timeout or ban stops
     /// us from chatting here ("Timed out in xqc: 9m 12s left"), or `None`.
     pub fn chat_block_text(&self, now: std::time::Instant) -> Option<String> {
-        let name = self.name.as_str();
+        let name = platform::short_name(&self.name);
         match self.chat_block? {
             ChatBlock::Banned => Some(format!("Banned from {name}")),
             ChatBlock::TimedOut { until } => {
@@ -926,10 +941,7 @@ impl Channel {
     /// `parsePrivMessageInto` for our own messages: the badges tell our
     /// standing, and slow mode starts counting.
     fn own_message_seen(&mut self, m: &chatterino_twitch::ChatMessage, login: &str) {
-        let has = |name: &str| m.badges.iter().any(|b| b.name == name);
-        self.is_mod = has("moderator") || has("lead_moderator");
-        self.is_vip = has("vip");
-        self.is_staff = has("staff");
+        self.see_own_badges(m);
         self.set_send_wait(0);
         // Our message got through, so any timeout or ban is over.
         self.chat_block = None;
@@ -939,6 +951,14 @@ impl Channel {
             self.set_send_wait(slow);
         }
         self.own_messages += 1;
+    }
+
+    /// Our standing here, from the badges on a message of ours.
+    fn see_own_badges(&mut self, m: &chatterino_twitch::ChatMessage) {
+        let has = |name: &str| m.badges.iter().any(|b| b.name == name);
+        self.is_mod = has("moderator") || has("lead_moderator");
+        self.is_vip = has("vip");
+        self.is_staff = has("staff");
     }
 
     /// Applies a Twitch event addressed to this channel, without
@@ -1214,10 +1234,22 @@ impl Channel {
         highlighter: &Highlighter<'_>,
         alerts: &mut Vec<HighlightAlert>,
     ) {
+        self.apply_similarity_at(self.messages.len(), msg, highlighter, alerts);
+    }
+
+    /// [`Self::apply_similarity`] for a message that goes to `at`: only
+    /// the ones before it count.
+    fn apply_similarity_at(
+        &self,
+        at: usize,
+        msg: &mut Message,
+        highlighter: &Highlighter<'_>,
+        alerts: &mut Vec<HighlightAlert>,
+    ) {
         let options = &highlighter.similarity;
         similarity::apply(
             msg,
-            self.messages.iter().map(|m| &**m),
+            self.messages.range(..at).map(|m| &**m),
             highlighter.login,
             options,
         );
@@ -1495,6 +1527,8 @@ pub struct ChatState {
     logger: Option<logging::SharedLogger>,
     /// The logged-in login, `None` when anonymous.
     login: Option<String>,
+    /// Who is signed in on other sites ([`site_chat`]).
+    site_logins: Vec<site_chat::SiteLogin>,
     highlight_settings: HighlightSettings,
     highlights: HighlightController,
     ignores: IgnoreSettings,
@@ -1537,6 +1571,7 @@ impl Default for ChatState {
             scrollback_limit: DEFAULT_MESSAGE_LIMIT,
             logger: None,
             login: None,
+            site_logins: Vec::new(),
             highlight_settings: HighlightSettings::default(),
             highlights: HighlightController::new(&HighlightSettings::default(), None),
             ignores: IgnoreSettings::default(),
@@ -1593,6 +1628,7 @@ impl ChatState {
 
     fn rebuild_highlights(&mut self) {
         self.highlights = HighlightController::new(&self.highlight_settings, self.login.as_deref());
+        self.rebuild_site_highlights();
     }
 
     /// `findAllUsernames`, for new messages in every channel.

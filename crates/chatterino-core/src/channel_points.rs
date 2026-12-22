@@ -180,7 +180,7 @@ impl ChannelPointReward {
         words.push(Word::text(redeemed));
         if self.id == "CELEBRATION" && !self.emote_id.is_empty() {
             words.push(Word::Emote {
-                emote: intern::twitch_emote(&self.emote_id, &self.emote_name),
+                emote: intern::own_emote(&self.emote_id, &self.emote_name),
                 layers: Default::default(),
                 trailing_space: true,
             });
