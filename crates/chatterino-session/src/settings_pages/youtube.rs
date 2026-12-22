@@ -12,6 +12,7 @@ use chatterino_settings::{Settings, TimeoutButton, keys};
 use chatterino_youtube_api::{Channel, OAuthClient};
 use chrono::{DateTime, Local, Utc};
 
+use super::parts::{button, primary};
 use super::view::{Item, Layout, Selected, Widget};
 use crate::user_card::timeout_seconds;
 use crate::youtube_account::{State, YouTubeAccount};
@@ -57,40 +58,8 @@ const TROUBLE: &str = "If Google says \"This client is restricted to personal us
 const DELETE_FILE: &str = "You can delete the file from Google now. It has your client secret in \
     it, and Rusterino doesn't need it again.";
 
-/// One thing on the page, from top to bottom.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Part {
-    /// Starts a group.
-    Title(&'static str),
-    /// Plain text; can have links, like [`Item::Description`].
-    Text(String),
-    /// Something to know beforehand, drawn to stand out: a heading and a
-    /// text.
-    Note(&'static str, String),
-    /// A step of the setup guide, with its number.
-    Step(usize, &'static str),
-    /// A name and its value on one line.
-    Value(&'static str, String),
-    /// The fields for the client ID and the secret (hidden as it's typed).
-    /// Enter in either does [`Action::Save`].
-    ClientFields,
-    /// The signed-in channel.
-    Channel {
-        title: String,
-        /// `@name`
-        handle: Option<String>,
-        /// An `https:` address.
-        picture: Option<String>,
-    },
-    /// What went wrong or worked; can have links.
-    Notice {
-        text: String,
-        is_error: bool,
-    },
-    /// How much of the day's quota is used, from 0 to 1.
-    Meter(f32),
-    Buttons(Vec<Button>),
-}
+pub type Part = super::parts::Part<Action>;
+pub type Button = super::parts::Button<Action>;
 
 impl From<&Channel> for Part {
     fn from(channel: &Channel) -> Self {
@@ -100,15 +69,6 @@ impl From<&Channel> for Part {
             picture: channel.picture.clone(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Button {
-    pub label: &'static str,
-    pub action: Action,
-    /// The next thing to do, drawn to stand out.
-    pub primary: bool,
-    pub tooltip: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,22 +231,6 @@ fn notice(account: &YouTubeAccount, parts: &mut Vec<Part>) {
             text: notice.text.clone(),
             is_error: notice.is_error,
         });
-    }
-}
-
-fn button(label: &'static str, action: Action) -> Button {
-    Button {
-        label,
-        action,
-        primary: false,
-        tooltip: None,
-    }
-}
-
-fn primary(label: &'static str, action: Action) -> Button {
-    Button {
-        primary: true,
-        ..button(label, action)
     }
 }
 
@@ -585,7 +529,7 @@ pub fn items(has_project: bool) -> Vec<Item> {
 /// Whether the page has something for a search in the dialog. It is shown
 /// whole or not at all.
 pub fn matches(query: &str) -> bool {
-    const WORDS: &str = "youtube experimental google project client id secret sign in account channel setup \
+    const WORDS: &str = "youtube experimental google project client id secret sign in sign out account channel setup \
         guide quota units timeouts bans left today read-only show super chats stickers gifts \
         memberships highlight moderation ask before banning user card timeout button";
     let query = query.trim().to_lowercase();

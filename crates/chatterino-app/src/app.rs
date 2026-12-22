@@ -3511,6 +3511,7 @@ impl ChatterinoApp {
                 &ctx,
                 &mut self.session.settings,
                 &mut self.session.youtube_account,
+                &mut self.session.kick_account,
                 &mut self.images,
                 &page_ctx,
             )
@@ -3598,7 +3599,9 @@ impl eframe::App for ChatterinoApp {
     }
 
     fn on_exit(&mut self) {
-        // The logs get their closing lines.
+        // The logs get their closing lines, and a Kick sign-out under way gets
+        // to finish. This isn't called when Windows logs off: Kick sign-outs
+        // that didn't finish are kept and offered again at the next start.
         self.session.shutdown();
         self.perf.close();
     }

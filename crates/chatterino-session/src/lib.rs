@@ -22,6 +22,7 @@ pub mod followed_channels;
 pub mod hotkeys;
 pub mod incognito;
 pub mod kick;
+pub mod kick_account;
 mod kick_message;
 pub mod link_info;
 pub mod merged;
