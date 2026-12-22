@@ -504,8 +504,9 @@ impl SplitInput {
     /// Adds to the end of the text, with the cursor after it.
     pub fn append(&mut self, ctx: &egui::Context, add: &str) {
         self.text.push_str(add);
+        // This counts as an edit: it ends a completion.
         if let Some(id) = self.id {
-            self.set_text_cursor(ctx, id, self.text.chars().count());
+            set_cursor(ctx, id, self.text.chars().count());
         }
     }
 

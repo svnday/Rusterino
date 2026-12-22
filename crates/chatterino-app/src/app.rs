@@ -400,8 +400,8 @@ pub struct ChatterinoApp {
     /// The last click was on the splits rather than in a popup window, so
     /// split hotkeys go to the focused split.
     splits_have_keyboard: bool,
-    /// A click took the keys from the focused split's box, which gets them
-    /// back; see `focus_pressed_split`.
+    /// A click or a popup window took the keys from the focused split's box,
+    /// which gets them back; see `focus_pressed_split`.
     return_keys: bool,
     /// The popup windows (egui `Order::Middle` layers) open last frame.
     open_windows: HashSet<egui::LayerId>,
@@ -1053,6 +1053,14 @@ impl ChatterinoApp {
         self.tab_switching_ui(ctx);
     }
 
+    /// Whether a dialog that is typed in is open.
+    fn typing_in_dialog(&self) -> bool {
+        self.quick_switcher.is_open()
+            || self.channel_dialog.is_some()
+            || self.room_mode_prompt_open()
+            || self.notebook_modal_open()
+    }
+
     /// Window hotkeys, then the quick switcher popup.
     fn tab_switching_ui(&mut self, ctx: &egui::Context) {
         let generation = self.session.settings.generation();
@@ -1093,16 +1101,18 @@ impl ChatterinoApp {
             .collect();
         if windows.is_empty() {
             self.splits_have_keyboard = true;
+            self.return_keys |= !self.open_windows.is_empty();
         } else if windows.iter().any(|l| !self.open_windows.contains(l)) {
             self.splits_have_keyboard = false;
+            // Or Enter would send the split's text instead.
+            let input = self.focused.and_then(|id| self.inputs.get(&id));
+            if let Some(id) = input.and_then(SplitInput::text_id) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
         }
         self.open_windows = windows;
         let hotkey_split = self.hotkey_split(ctx);
-        let typing_in_dialog = self.quick_switcher.is_open()
-            || self.channel_dialog.is_some()
-            || self.room_mode_prompt_open()
-            || self.notebook_modal_open();
-        if !typing_in_dialog {
+        if !self.typing_in_dialog() {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
@@ -2501,52 +2511,66 @@ impl ChatterinoApp {
     /// the press: a text box that was clicked has the keys already.
     fn focus_pressed_split(&mut self, ui: &egui::Ui, area: egui::Rect, placement: &Placement) {
         let ctx = ui.ctx();
+        // Other widgets don't type.
+        let text_box = ctx
+            .memory(|m| m.focused())
+            .filter(|id| egui::TextEdit::load_state(ctx, *id).is_some());
+        // `focused` can be a split of another window.
+        let focused = self
+            .focused
+            .filter(|f| placement.splits.iter().any(|(id, _)| id == f));
+        if self.return_keys
+            && self.splits_have_keyboard
+            && !self.typing_in_dialog()
+            && !ctx.any_popup_open()
+            && let Some(input) = focused.and_then(|id| self.inputs.get(&id))
+        {
+            if text_box.is_none() {
+                input.focus(ctx);
+            }
+            self.return_keys = text_box.is_some() && text_box != input.text_id();
+        }
+
         let (pos, pressed, clicked) = ctx.input(|i| {
             let at = i.pointer.press_origin().or(i.pointer.interact_pos());
             (at, i.pointer.any_pressed(), i.pointer.any_click())
         });
         // Menus and popups over the splits keep their clicks.
-        let pos = pos.filter(|p| area.contains(*p) && ctx.layer_id_at(*p) == Some(ui.layer_id()));
-        let hit = |r: Rect, p: egui::Pos2| {
-            egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h)).contains(p)
+        let Some(pos) =
+            pos.filter(|p| area.contains(*p) && ctx.layer_id_at(*p) == Some(ui.layer_id()))
+        else {
+            return;
         };
+        let hit =
+            |r: Rect| egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h)).contains(pos);
         // The dividers' edges lie over the splits: resizing moves no keys.
         if pressed
-            && let Some(pos) = pos
-            && !placement.handles.iter().any(|h| hit(h.rect, pos))
-            && let Some((id, _)) = placement.splits.iter().find(|(_, r)| hit(*r, pos))
+            && !placement.handles.iter().any(|h| hit(h.rect))
+            && let Some((id, _)) = placement.splits.iter().find(|(_, r)| hit(*r))
         {
             self.focused = Some(*id);
             self.splits_have_keyboard = true;
-            let clicked_box = ctx
-                .memory(|m| m.focused())
-                .and_then(|widget| ctx.read_response(widget))
+            let clicked_box = text_box
+                .and_then(|id| ctx.read_response(id))
                 .is_some_and(|r| r.contains_pointer());
-            // A press and release in one frame: see below.
-            if !clicked
-                && !clicked_box
-                && let Some(input) = self.inputs.get(id)
-            {
-                input.focus(ctx);
+            match self.inputs.get(id) {
+                _ if clicked || clicked_box => {}
+                Some(input) => input.focus(ctx),
+                // No channel yet, so no box: nobody types.
+                None => {
+                    if let Some(id) = text_box {
+                        ctx.memory_mut(|m| m.surrender_focus(id));
+                    }
+                }
             }
         }
         // When a click ends, egui takes the keys from a box that isn't under
-        // the mouse. They go back, but a menu the click opened, or a dialog,
-        // has them first.
-        self.return_keys |= clicked && pos.is_some();
-        if !self.return_keys || !self.splits_have_keyboard || ctx.any_popup_open() {
-            return;
-        }
-        // `focused` can be a split of another window.
-        let focused = self
-            .focused
-            .filter(|f| placement.splits.iter().any(|(id, _)| id == f));
-        if let Some(input) = focused.and_then(|id| self.inputs.get(&id)) {
-            let owner = ctx.memory(|m| m.focused());
-            if owner.is_none() {
-                input.focus(ctx);
-            }
-            self.return_keys = owner.is_some() && owner != input.text_id();
+        // the mouse. They go back in the next frame, or when the menu or the
+        // dialog that the click opened has closed. Not in this one: the box
+        // ends an input method's composition only when drawn without them.
+        if clicked {
+            self.return_keys = true;
+            ctx.request_repaint();
         }
     }
 
