@@ -24,6 +24,7 @@ chatterino-providers = { path = "crates/chatterino-providers" }
 chatterino-settings = { path = "crates/chatterino-settings" }
 chatterino-signin = { path = "crates/chatterino-signin" }
 chatterino-twitch = { path = "crates/chatterino-twitch" }
+chatterino-youtube = { path = "crates/chatterino-youtube" }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -42,6 +43,8 @@ gpui = { version = "0.3", default-features = false, features = ["windows-manifes
 gpui_platform_linux = { version = "0.3", default-features = false, features = ["x11"] }
 gpui_platform_windows = "0.3"
 fastrand = "2"
+# YouTube's pages are over 1 MB of HTML; asked for compressed.
+flate2 = "1"
 # System fonts by family, weight and style, for the chat font settings.
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 # The operating system's random numbers, for sign-in secrets.

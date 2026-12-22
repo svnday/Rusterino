@@ -1,0 +1,25 @@
+[package]
+name = "chatterino-youtube"
+description = "Reads YouTube live chat without signing in, for Chatterino"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chatterino-providers.workspace = true
+fastrand.workspace = true
+flate2.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
