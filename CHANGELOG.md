@@ -14,7 +14,7 @@ in the next stable release.
 
 YouTube and Kick support is new and experimental. Reading, signing in and
 sending have been tried on the real Kick. Mod actions on Kick, and everything
-that needs a YouTube sign-in, have only been tested against stand-ins so far.
+that needs a YouTube sign-in, haven't been tried on the real sites yet.
 
 - **YouTube live chat** (both renderers): add a YouTube chat with the "+"
   button or the split picker by typing an @handle or pasting a channel or
