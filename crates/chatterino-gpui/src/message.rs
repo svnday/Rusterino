@@ -141,10 +141,10 @@ pub struct Moderation {
 /// The built-in ban and delete icons.
 fn builtin_button(image: ActionImage<'_>) -> Option<Loaded> {
     static BAN: LazyLock<Option<Loaded>> = LazyLock::new(|| {
-        crate::images::load(include_bytes!("../../../resources/buttons/ban.png").to_vec())
+        crate::images::load(include_bytes!("../../../resources/buttons/ban.png").to_vec()).ok()
     });
     static TRASH_CAN: LazyLock<Option<Loaded>> = LazyLock::new(|| {
-        crate::images::load(include_bytes!("../../../resources/buttons/trashCan.png").to_vec())
+        crate::images::load(include_bytes!("../../../resources/buttons/trashCan.png").to_vec()).ok()
     });
     match image {
         ActionImage::Ban => BAN.clone(),

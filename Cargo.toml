@@ -56,6 +56,10 @@ getrandom = "0.4"
 # 7TV emotes ship as AVIF.
 avif-rust = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# What `image` decodes animations with. GPUI asks them how many frames a
+# picture has, which `image` only tells by decoding all of them.
+gif = { version = "0.14", default-features = false }
+image-webp = "0.2"
 keyring = "4"
 regex = "1"
 # Content types of non-image uploads (Technorino).
