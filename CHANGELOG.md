@@ -18,12 +18,19 @@ in the next stable release.
   moderator badges, Super Chats, Super Stickers, memberships and gifts, and
   what moderators remove. Highlights, ignores, filters and logs work as they
   do for Twitch. Sending messages and moderating come next.
+- **Kick live chat** (both renderers): add a Kick chat the same way, by
+  typing the channel's name or pasting its link. The line under the field
+  says whether it's live, and the chat can be read without a stream. Reading
+  needs no Kick account. Shown are Kick's badges and emotes, the channel's
+  7TV emotes, name colors, replies, subscriptions and gifts, rewards, Kicks,
+  hosts, pins, chat modes, and what moderators remove. The tab and header
+  show the title and viewers. Sending messages and moderating come next.
 - **Platform logo on tabs** (both renderers): "Show platform logo on tabs"
-  (Settings > General > Interface, off by default) puts the Twitch or YouTube
-  logo beside a tab's name.
-- **Twitch and YouTube in one split** (both renderers): the split picker's
-  "Multi" page takes YouTube names and links too. By default, messages from
-  the site you aren't sending to have its logo in front. Replies and mod
+  (Settings > General > Interface, off by default) puts the Twitch, YouTube
+  or Kick logo beside a tab's name.
+- **Twitch, YouTube and Kick in one split** (both renderers): the split
+  picker's "Multi" page takes YouTube and Kick names and links too. By
+  default, messages from the site you aren't sending to have its logo in front. Replies and mod
   actions go to the chat the message is from. The GPUI renderer now shows
   every chat of a "Multi" split; before, it showed only the selected one.
 - **YouTube sign-in** (both renderers): the new Settings > YouTube page

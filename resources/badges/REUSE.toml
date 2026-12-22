@@ -8,3 +8,10 @@ version = 1
 path = "site-*.png"
 SPDX-FileCopyrightText = "2026 svnday"
 SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+# From Chatterino7 (resources/kick/badges). They show Kick's own badges,
+# which are only used to say who someone is in a Kick chat.
+path = "kick-*.webp"
+SPDX-FileCopyrightText = "Contributors to Chatterino <https://chatterino.com>"
+SPDX-License-Identifier = "MIT"

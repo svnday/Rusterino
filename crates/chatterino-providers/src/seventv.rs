@@ -11,6 +11,7 @@ use crate::{Emote, EmoteMap, FetchError, Image, ImageSet, Provider, get_text};
 
 pub const GLOBAL_EMOTE_SET_URL: &str = "https://7tv.io/v3/emote-sets/global";
 pub const USER_URL: &str = "https://7tv.io/v3/users/twitch/";
+pub const KICK_USER_URL: &str = "https://7tv.io/v3/users/kick/";
 pub const EMOTE_SET_URL: &str = "https://7tv.io/v3/emote-sets/";
 /// `API_URL_PRESENCES`, with the 7TV user ID in place of `{}`.
 pub const PRESENCES_URL: &str = "https://7tv.io/v3/users/{}/presences";
@@ -532,6 +533,16 @@ pub async fn fetch_channel(
     channel_id: &str,
 ) -> Result<EmoteMap, FetchError> {
     let url = format!("{USER_URL}{channel_id}");
+    Ok(parse_channel(&get_text(client, &url, |r| r).await?)?)
+}
+
+/// [`fetch_channel`] for a Kick channel, by its owner's user ID
+/// (`loadKickChannelEmotes`).
+pub async fn fetch_kick_channel(
+    client: &reqwest::Client,
+    user_id: &str,
+) -> Result<EmoteMap, FetchError> {
+    let url = format!("{KICK_USER_URL}{user_id}");
     Ok(parse_channel(&get_text(client, &url, |r| r).await?)?)
 }
 

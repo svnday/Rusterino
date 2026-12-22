@@ -176,6 +176,7 @@ fn notice(message: &Message, body: &str, show: Show) -> Option<SiteNotice> {
             text,
             accent,
             quiet,
+            ..SiteNotice::default()
         })
     };
     match &message.kind {

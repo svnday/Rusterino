@@ -20,6 +20,8 @@ pub mod emotes;
 pub mod followed_channels;
 pub mod hotkeys;
 pub mod incognito;
+pub mod kick;
+mod kick_message;
 pub mod link_info;
 pub mod merged;
 pub mod message_menu;
