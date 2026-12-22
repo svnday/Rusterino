@@ -11,6 +11,7 @@ use chatterino_kick::content::{self, Segment};
 use chatterino_kick::{Badge, BadgeKind, Channel, ChatMessage, Event, Modes, Sender, User, UserId};
 use chatterino_providers::badges::{BadgeSource, SiteBadge};
 use chatterino_providers::{ImageSet, kick_badges, site_badges};
+use chatterino_twitch::RoomState;
 
 /// Puts what happened into the chat `key`, which is the one of `about`.
 /// `modes` are the ones it had until now.
@@ -85,6 +86,7 @@ pub fn apply(state: &mut ChatState, key: &str, event: Event, about: &Channel, mo
             for line in mode_lines(modes, &new) {
                 state.add_site_line(key, &line, &[]);
             }
+            state.set_site_modes(key, room_state(&new));
             *modes = new;
         }
         // The first two are the channel's, not the chat's: see `kick.rs`.
@@ -281,6 +283,19 @@ fn gifted(state: &mut ChatState, key: &str, gifter: &str, recipients: &[String],
 /// `1 month`, `3 months`.
 fn count(n: u64, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The modes as Twitch has them, for the split header and the wait after
+/// a message.
+pub fn room_state(modes: &Modes) -> RoomState {
+    let followers = |minutes| i64::from(u32::try_from(minutes).unwrap_or(u32::MAX));
+    RoomState {
+        emote_only: Some(modes.emotes),
+        subs_only: Some(modes.subscribers),
+        slow: Some(modes.slow.unwrap_or(0)),
+        followers_only: Some(modes.followers.map_or(-1, followers)),
+        ..RoomState::default()
+    }
 }
 
 /// A line for each mode that is not as it was

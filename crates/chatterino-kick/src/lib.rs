@@ -26,4 +26,4 @@ mod wire;
 pub use content::Segment;
 pub use events::{Badge, BadgeKind, Ban, ChatMessage, Event, Modes, Reply, Sender, User, UserId};
 pub use feed::{Feed, FeedUpdate, Room};
-pub use site::{Channel, EmoteSet, History, Livestream, Site, SiteError};
+pub use site::{Channel, EmoteSet, History, Livestream, Member, Site, SiteEmote, SiteError};

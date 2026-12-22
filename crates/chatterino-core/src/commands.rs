@@ -14,6 +14,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::platform::split_key;
+
 /// A user-defined command from the Commands settings page, stored in
 /// `commands.json` like Chatterino does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +62,8 @@ pub struct CommandsFile {
 /// `COMMAND_VARS` in `CommandController.cpp`.
 #[derive(Debug, Clone, Default)]
 pub struct CommandEnv {
-    /// The channel the command runs in (`{channel.name}`, `{channel}`).
+    /// The key ([`crate::platform`]) of the channel the command runs in
+    /// (`{channel.name}`, `{channel}`).
     pub channel_name: String,
     /// The Twitch room ID (`{channel.id}`); `None` outside Twitch channels.
     pub channel_id: Option<String>,
@@ -84,7 +87,10 @@ pub struct MessageVars {
 }
 
 impl CommandEnv {
-    fn variable(&self, name: &str, alt: &str) -> Option<String> {
+    /// `for_app` is whether the app's own commands get to read it: they have
+    /// to know which site a channel is on, as someone else can have its name
+    /// on Twitch. In chat it is only a name.
+    fn variable(&self, name: &str, alt: &str, for_app: bool) -> Option<String> {
         let or_alt = |v: &str| {
             if v.is_empty() {
                 alt.to_owned()
@@ -98,7 +104,8 @@ impl CommandEnv {
         };
         Some(match name {
             // {channel} is deprecated in favor of {channel.name}.
-            "channel.name" | "channel" => self.channel_name.clone(),
+            "channel.name" | "channel" if for_app => self.channel_name.clone(),
+            "channel.name" | "channel" => split_key(&self.channel_name).1.to_owned(),
             "channel.id" => self.channel_id.clone().unwrap_or_else(|| alt.to_owned()),
             "stream.game" => self.stream_game.clone().unwrap_or_else(|| alt.to_owned()),
             "stream.title" => self.stream_title.clone().unwrap_or_else(|| alt.to_owned()),
@@ -131,6 +138,7 @@ pub fn exec_custom_command(
     context: &HashMap<String, String>,
 ) -> String {
     let func = command.func.as_str();
+    let for_app = is_command(func);
     let mut result = String::new();
     let mut last_capture_end = 0;
     let mut match_offset = 0;
@@ -164,7 +172,7 @@ pub fn exec_custom_command(
                 result.push_str(if value.is_empty() { alt } else { value });
                 continue;
             }
-            if let Some(value) = env.variable(var_name, alt) {
+            if let Some(value) = env.variable(var_name, alt, for_app) {
                 result.push_str(&value);
                 continue;
             }
@@ -345,6 +353,13 @@ impl<F: Copy> CommandController<F> {
     }
 }
 
+/// Whether `text` starts like a command: `/ban` or `.ban`, but not `...`.
+fn is_command(text: &str) -> bool {
+    let text = text.trim_start();
+    let dotted = text.strip_prefix('.');
+    text.starts_with('/') || dotted.is_some_and(|rest| rest.starts_with(char::is_alphabetic))
+}
+
 /// `QString::split(' ', Qt::SkipEmptyParts)`.
 fn split_words(text: &str) -> Vec<String> {
     text.split(' ')
@@ -397,6 +412,26 @@ mod tests {
 
     fn words(w: &[&str]) -> Vec<String> {
         w.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn chats_of_other_sites_have_two_names() {
+        let env = CommandEnv {
+            channel_name: "kick:owner".to_owned(),
+            ..CommandEnv::default()
+        };
+        let run =
+            |func: &str| exec_custom_command(&[], &Command::new("/x", func), &env, &HashMap::new());
+        // Everyone reads this.
+        assert_eq!(run("Welcome to {channel.name}!"), "Welcome to owner!");
+        assert_eq!(run("...hi {channel}"), "...hi owner");
+        // This must not act on whoever is called that on Twitch.
+        for ban in [
+            "/ban --channel {channel.name} bob",
+            ".ban --channel {channel} bob",
+        ] {
+            assert!(run(ban).ends_with("ban --channel kick:owner bob"), "{ban}");
+        }
     }
 
     /// The cases from the C++ test `Commands.customCommands`.

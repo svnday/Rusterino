@@ -435,24 +435,19 @@ fn card_ui(
                     movie.schedule(ui.ctx());
                 }
                 // `switchAvatars`: only when 7TV has its own picture.
-                if card.seventv_avatar.is_some() && !env.hide_avatar {
-                    let text = if card.show_twitch_avatar {
-                        "Show 7TV"
-                    } else {
-                        "Show Twitch"
-                    };
-                    if ui.small_button(text).clicked() {
-                        card.show_twitch_avatar = !card.show_twitch_avatar;
-                    }
+                if card.seventv_avatar.is_some()
+                    && !env.hide_avatar
+                    && ui.small_button(card.avatar_switch()).clicked()
+                {
+                    card.show_twitch_avatar = !card.show_twitch_avatar;
                 }
                 avatar
             })
             .inner;
-        if avatar.clicked() && card.is_twitch_user() {
-            open_url(&format!(
-                "https://www.twitch.tv/{}",
-                card.user_name.to_lowercase()
-            ));
+        if avatar.clicked()
+            && let Some(url) = card.profile_url()
+        {
+            open_url(&url);
         }
         // No menu without an avatar (an invalid user's card).
         if shown.is_some() {
@@ -466,14 +461,15 @@ fn card_ui(
                     ui.ctx().copy_text(url);
                     ui.close();
                 }
+                let Some(chat) = card.own_chat() else {
+                    return;
+                };
                 if ui.button("Open channel in a new popup window").clicked() {
-                    actions.push(CardAction::OpenChannelInPopup(
-                        card.user_name.to_lowercase(),
-                    ));
+                    actions.push(CardAction::OpenChannelInPopup(chat.clone()));
                     ui.close();
                 }
                 if ui.button("Open channel in a new tab").clicked() {
-                    actions.push(CardAction::OpenChannelInTab(card.user_name.to_lowercase()));
+                    actions.push(CardAction::OpenChannelInTab(chat));
                     ui.close();
                 }
             });
@@ -547,7 +543,7 @@ fn card_ui(
     ui.horizontal_wrapped(|ui| {
         if !is_myself {
             let mut blocked = card.blocked;
-            let enabled = card.loaded && !card.block_busy && env.my_login.is_some();
+            let enabled = card.can_block() && env.my_login.is_some();
             if ui
                 .add_enabled(enabled, egui::Checkbox::new(&mut blocked, "Block"))
                 .changed()
@@ -572,6 +568,8 @@ fn card_ui(
             );
             let response = if by_regex {
                 response.on_disabled_hover_text("Name matched by regex")
+            } else if let Some(hint) = card.ignore_highlights_hint() {
+                response.on_hover_text(hint)
             } else {
                 response
             };

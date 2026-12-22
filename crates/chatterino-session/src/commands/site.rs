@@ -1,16 +1,16 @@
 //! Commands in the chats of sites other than Twitch.
 //!
 //! The mod commands do there what they do on Twitch, through the site's own
-//! file; a site without one keeps Twitch's version, which says that it only
-//! works in Twitch channels. Commands that would act on whoever has the
-//! typed name on Twitch are refused.
+//! file. Commands that would act on whoever has the typed name on Twitch are
+//! refused.
 
 use std::borrow::Cow;
 
 use chatterino_core::commands::Command;
 use chatterino_core::platform::Platform;
+use chatterino_core::seen_names::plain_name;
 
-use super::{CommandContext, CommandHost, youtube};
+use super::{CommandContext, CommandHost, kick, youtube};
 use crate::people;
 
 /// The commands each site has a version of its own of.
@@ -45,6 +45,21 @@ pub(super) fn typed<'a>(channel: &str, text: &'a str) -> Cow<'a, str> {
     }
 }
 
+/// Refuses `text`, which is to be sent on `site`, if it looks like a command
+/// that there is none of there: everyone would get to read it.
+pub(crate) fn check_no_command(site: Platform, text: &str) -> Result<(), String> {
+    let command = text.split_whitespace().next().unwrap_or_default();
+    // Twitch takes ".ban" for "/ban", but "..." and ".5" are chat.
+    let dotted = command.strip_prefix('.');
+    if command.starts_with('/') || dotted.is_some_and(|c| c.starts_with(char::is_alphabetic)) {
+        let site = site.name();
+        return Err(format!(
+            "\"{command}\" isn't a command for {site} chats, so nothing was sent."
+        ));
+    }
+    Ok(())
+}
+
 /// Runs a built-in command if it is different on the site of the chat it
 /// was typed in. Returns whether it was.
 pub(super) fn run(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
@@ -70,7 +85,11 @@ pub(super) fn run(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
                     youtube::run(host, ctx);
                     true
                 }
-                Platform::Twitch | Platform::Kick => false,
+                Platform::Kick => {
+                    kick::run(host, ctx);
+                    true
+                }
+                Platform::Twitch => false,
             }
         }
         _ => false,
@@ -96,8 +115,9 @@ fn refuse_whisper(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
 }
 
 /// Why `text`, typed in the chat `channel`, is refused: it runs one of the
-/// user's own commands that is a mod command without some of the words. On
-/// Twitch a name is one word, but here "/t Bob Smith" must not time out Bob.
+/// user's own commands that is a mod command without some of the words. A
+/// name on Twitch or Kick is one word, but on YouTube "/t Bob Smith" must not
+/// time out Bob.
 pub(super) fn left_out(custom: &[Command], channel: &str, text: &str) -> Option<String> {
     let mut words = text.split(' ').filter(|word| !word.is_empty());
     let name = words.next()?;
@@ -105,7 +125,7 @@ pub(super) fn left_out(custom: &[Command], channel: &str, text: &str) -> Option<
     let runs = command.func.trim_start().split(' ').next()?;
     let words: Vec<&str> = words.collect();
     let clicked = words.first().is_some_and(|word| word.starts_with("id:"));
-    if Platform::of(channel) == Platform::Twitch || !MOD_COMMANDS.contains(&runs) || clicked {
+    if Platform::of(channel) != Platform::YouTube || !MOD_COMMANDS.contains(&runs) || clicked {
         return None;
     }
     let used = words_used(&command.func)?;
@@ -143,12 +163,32 @@ fn open_user_card(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
         // The usage.
         return false;
     }
+    // The card's own "Copy ID" gives the number alone.
+    if channel.platform() == Platform::Kick
+        && let Some(id) = words[0].strip_prefix("id:")
+    {
+        match kick::user_id(id) {
+            Some(id) => {
+                let user = format!("id:{}", Platform::Kick.key(&id.to_string()));
+                host.open_user_card(ctx.split, &user, &ctx.channel);
+            }
+            None => {
+                let text = format!("\"{id}\" isn't the ID of someone on Kick.");
+                host.add_system_message(&ctx.channel, &text);
+            }
+        }
+        return true;
+    }
     match people::find(channel, words, &[]) {
         Ok((person, n)) if n == words.len() => {
             host.open_user_card(ctx.split, &format!("id:{}", person.id), &ctx.channel);
         }
         // The other word is the channel.
         Ok(_) => return false,
+        // Nobody shares names on Kick, so it can say who that is.
+        Err(_) if words.len() == 1 && channel.platform() == Platform::Kick => {
+            host.open_user_card(ctx.split, &plain_name(&words[0]), &ctx.channel);
+        }
         Err(why) => host.add_system_message(&ctx.channel, &why),
     }
     true
@@ -183,5 +223,6 @@ mod tests {
             assert!(!refused(key, text), "{text}");
         }
         assert!(!refused("owner", "/t bob spam"));
+        assert!(!refused("kick:owner", "/t bob spam"));
     }
 }

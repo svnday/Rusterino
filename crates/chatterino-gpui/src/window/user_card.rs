@@ -415,15 +415,15 @@ impl ChatWindow {
         };
 
         // First line: avatar, names, ID, follower count and dates.
-        let profile_url = format!("https://www.twitch.tv/{}", info.user_name.to_lowercase());
+        let profile_url = info.profile_url();
         let mut avatar = div()
             .id("avatar")
             .flex_none()
             .size(px(AVATAR_SIZE))
-            .when(info.is_twitch_user(), |avatar| {
+            .when_some(profile_url, |avatar, url| {
                 avatar
                     .cursor_pointer()
-                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&profile_url)))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
             })
             .children(avatar_image.map(|image| img(image).id("avatar-image").size_full()));
         // No menu without an avatar (an invalid user's card).
@@ -441,11 +441,7 @@ impl ChatWindow {
         let mut avatar_column = div().flex().flex_col().gap(px(4.0)).child(avatar);
         // `switchAvatars`: only when 7TV has its own picture.
         if info.seventv_avatar.is_some() && !hide_avatar {
-            let label = if info.show_twitch_avatar {
-                "Show 7TV"
-            } else {
-                "Show Twitch"
-            };
+            let label = info.avatar_switch();
             avatar_column =
                 avatar_column.child(button("switch-avatar".into(), label.into(), true).on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -586,7 +582,7 @@ impl ChatWindow {
         // logs, 7TV user, (un)mod and (un)vip.
         let mut second = div().flex().flex_wrap().gap(px(4.0));
         if !is_myself {
-            let enabled = info.loaded && !info.block_busy && logged_in;
+            let enabled = info.can_block() && logged_in;
             let mut block = checkbox("block", "Block", info.blocked, enabled);
             if enabled {
                 block = block.on_click(cx.listener(move |this, _, _, cx| {
@@ -600,6 +596,8 @@ impl ChatWindow {
             let mut ignore = checkbox("ignore", "Ignore highlights", ignoring, enabled);
             if by_regex {
                 ignore = ignore.tooltip(self.tip("Name matched by regex"));
+            } else if let Some(hint) = info.ignore_highlights_hint() {
+                ignore = ignore.tooltip(self.tip(hint));
             }
             if enabled {
                 let user = info.user_name.clone();
@@ -1094,7 +1092,7 @@ impl ChatWindow {
         }
         if card.avatar_menu {
             let url = avatar.clone().unwrap_or_default();
-            let channel = user.to_lowercase();
+            let chat = card.info.own_chat();
             let item = |name: &'static str| {
                 div()
                     .id(name)
@@ -1111,7 +1109,22 @@ impl ChatWindow {
                 cx.notify();
             };
             let (open, copied) = (url.clone(), url);
-            let (in_popup, in_tab) = (channel.clone(), channel);
+            let open_chat = chat.map(|chat| {
+                let (in_popup, in_tab) = (chat.clone(), chat);
+                let popup = item("Open channel in a new popup window").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        close_menu(this, cx);
+                        this.card_action(CardAction::OpenChannelInPopup(in_popup.clone()), cx);
+                    },
+                ));
+                let tab = item("Open channel in a new tab").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        close_menu(this, cx);
+                        this.card_action(CardAction::OpenChannelInTab(in_tab.clone()), cx);
+                    },
+                ));
+                [popup, tab]
+            });
             return Some(
                 div()
                     .absolute()
@@ -1138,23 +1151,7 @@ impl ChatWindow {
                             close_menu(this, cx);
                         })),
                     )
-                    .child(
-                        item("Open channel in a new popup window").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                close_menu(this, cx);
-                                this.card_action(
-                                    CardAction::OpenChannelInPopup(in_popup.clone()),
-                                    cx,
-                                );
-                            },
-                        )),
-                    )
-                    .child(item("Open channel in a new tab").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            close_menu(this, cx);
-                            this.card_action(CardAction::OpenChannelInTab(in_tab.clone()), cx);
-                        },
-                    ))),
+                    .children(open_chat.into_iter().flatten()),
             );
         }
         None

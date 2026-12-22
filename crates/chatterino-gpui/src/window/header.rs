@@ -8,7 +8,6 @@ use chatterino_core::split_header::{HeaderSettings, header_text};
 use chatterino_core::split_menu::MenuAction;
 use std::sync::{Arc, LazyLock};
 
-use chatterino_session::room_modes::room_modes_text;
 use chatterino_session::split_menu::split_channel_name;
 use chatterino_session::streamer_mode;
 use chatterino_settings::keys;
@@ -291,8 +290,8 @@ impl ChatWindow {
         // (`createChatModeMenu`).
         // `pinButton_`.
         out.extend(self.pin_button(split, cx));
-        let modes = room_modes_text(&channel.room_state, is_mod);
-        if channel.is_twitch() && !modes.is_empty() {
+        let modes = self.session.header_room_modes(channel);
+        if !modes.is_empty() {
             let text = div()
                 .id(("room-modes", split_id))
                 .occlude()

@@ -8,6 +8,7 @@ use chatterino_core::Message;
 use chatterino_core::completion::{CompletionSources, TabCompletion};
 use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
+use chatterino_core::platform;
 use chatterino_session::commands;
 use chatterino_settings::keys;
 use gpui::{
@@ -47,9 +48,9 @@ pub(super) struct ThreadDialog {
 impl ThreadDialog {
     pub(super) fn title(&self) -> String {
         format!(
-            "Reply Thread - @{} in #{}",
+            "Reply Thread - @{} in {}",
             self.root.sender.login.as_deref().unwrap_or_default(),
-            self.channel
+            platform::tag(&self.channel)
         )
     }
 
@@ -244,7 +245,6 @@ impl ChatWindow {
             .highlight_settings()
             .subscribed_thread_highlight_enabled();
         let auto_close = self.session.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP);
-        let login = self.session.account.as_ref().map(|a| a.login.clone());
         let Some(Dialog::Thread(thread)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
             return div().into_any_element();
         };
@@ -341,11 +341,7 @@ impl ChatWindow {
                 })
                 .size_full(),
             );
-        // `updateInputUI`'s placeholder.
-        let placeholder = match &login {
-            Some(login) => format!("Reply as {login}..."),
-            None => "Log in to send messages...".to_owned(),
-        };
+        let placeholder = self.session.reply_placeholder(&thread.channel);
         let empty = thread.input.read(cx).text().is_empty();
         let input = writable.then(|| {
             div()

@@ -38,6 +38,7 @@ pub enum Preference {
     ModerationActions,
     Highlights,
     YouTube,
+    Kick,
     About,
 }
 
@@ -121,6 +122,7 @@ pub fn preferred(preference: Preference) -> Option<(Tab, &'static str)> {
         Preference::ModerationActions => Some((Tab::Moderation, "")),
         Preference::StreamerMode => Some((Tab::General, "Streamer Mode")),
         Preference::YouTube => Some((Tab::YouTube, "")),
+        Preference::Kick => Some((Tab::Kick, "")),
         Preference::About => Some((Tab::About, "")),
     }
 }

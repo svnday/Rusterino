@@ -788,6 +788,7 @@ impl Channel {
     pub fn disable_message(&mut self, id: &str) {
         if let Some(msg) = self.messages.iter_mut().find(|m| m.has_id(id)) {
             Arc::make_mut(msg).disabled = true;
+            self.messages_greyed_out();
         }
     }
 

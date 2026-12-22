@@ -45,6 +45,8 @@ pub struct Channel {
     pub name: String,
     pub avatar_url: Option<String>,
     pub followers: Option<u64>,
+    /// When the chat was made, which is about when the user signed up.
+    pub created_at_ms: Option<i64>,
     pub modes: Modes,
     pub livestream: Option<Livestream>,
     /// Badge images by months subscribed, from the fewest.
@@ -71,6 +73,18 @@ pub struct Livestream {
     pub title: String,
     pub viewers: u64,
     pub started_at_ms: Option<i64>,
+}
+
+/// Someone in a channel's chat, whether they are there now or not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Member {
+    pub user_id: UserId,
+    pub is_owner: bool,
+    /// `None` if Kick didn't say.
+    pub is_moderator: Option<bool>,
+    pub following_since_ms: Option<i64>,
+    /// 0 if they aren't subscribed.
+    pub subscribed_months: u64,
 }
 
 /// The last messages of a chat, oldest first.
@@ -186,23 +200,32 @@ impl Site {
 
     /// Looks up a channel by its name (see [`crate::slug::parse`]).
     pub async fn channel(&self, slug: &str) -> Result<Channel, SiteError> {
-        parse_channel(&self.by_slug("api/v2/channels", slug).await?)
+        let path = |slug: &str| format!("api/v2/channels/{slug}");
+        parse_channel(&self.by_name(slug, path).await?)
+    }
+
+    /// What someone is in a channel, both by name.
+    pub async fn member(&self, channel_slug: &str, user: &str) -> Result<Member, SiteError> {
+        let path = |user: &str| format!("api/v2/channels/{channel_slug}/users/{user}");
+        parse_member(&self.by_name(user, path).await?)
     }
 
     /// The emotes of a channel, with Kick's own.
     pub async fn emotes(&self, slug: &str) -> Result<Vec<EmoteSet>, SiteError> {
-        Ok(parse_emotes(&self.by_slug("emotes", slug).await?))
+        let path = |slug: &str| format!("emotes/{slug}");
+        Ok(parse_emotes(&self.by_name(slug, path).await?))
     }
 
-    /// A user name can have `_` where the channel's link has `-`, so the
-    /// second is tried when the first doesn't exist.
-    async fn by_slug(&self, path: &str, slug: &str) -> Result<Value, SiteError> {
+    /// Gets the page at `path` for `name`. A user name can have `_` where
+    /// the channel's link has `-`, so the second is tried when the first
+    /// doesn't exist.
+    async fn by_name(&self, name: &str, path: impl Fn(&str) -> String) -> Result<Value, SiteError> {
         // Nothing else belongs in the address.
-        let slug = crate::slug::parse(slug).ok_or(SiteError::NotFound)?;
-        match self.get(&format!("https://kick.com/{path}/{slug}")).await {
+        let slug = crate::slug::parse(name).ok_or(SiteError::NotFound)?;
+        let url = |slug: &str| format!("https://kick.com/{}", path(slug));
+        match self.get(&url(&slug)).await {
             Err(SiteError::NotFound) if slug.contains('_') => {
-                let slug = slug.replace('_', "-");
-                self.get(&format!("https://kick.com/{path}/{slug}")).await
+                self.get(&url(&slug.replace('_', "-"))).await
             }
             result => result,
         }
@@ -320,6 +343,7 @@ fn parse_channel(data: &Value) -> Result<Channel, SiteError> {
         slug,
         avatar_url: https(&data["user"]["profile_pic"]),
         followers: number(&data["followers_count"]),
+        created_at_ms: time_ms(&chatroom["created_at"]),
         modes: Modes {
             slow: flag(&chatroom["slow_mode"])
                 .then(|| number(&chatroom["message_interval"]).unwrap_or(0)),
@@ -334,6 +358,18 @@ fn parse_channel(data: &Value) -> Result<Channel, SiteError> {
             started_at_ms: time_ms(&live["start_time"]).or_else(|| time_ms(&live["created_at"])),
         }),
         subscriber_badges,
+    })
+}
+
+fn parse_member(data: &Value) -> Result<Member, SiteError> {
+    let id = number(&data["id"]).filter(|id| *id != 0);
+    let is_moderator = &data["is_moderator"];
+    Ok(Member {
+        user_id: UserId(id.ok_or(SiteError::BadAnswer("no user ID"))?),
+        is_owner: flag(&data["is_channel_owner"]),
+        is_moderator: (!is_moderator.is_null()).then(|| flag(is_moderator)),
+        following_since_ms: time_ms(&data["following_since"]),
+        subscribed_months: number(&data["subscribed_for"]).unwrap_or(0),
     })
 }
 
@@ -400,7 +436,8 @@ mod tests {
             "chatroom": {
                 "id": 669, "slow_mode": true, "message_interval": 5,
                 "followers_mode": false, "following_min_duration": 10,
-                "subscribers_mode": false, "emotes_mode": true
+                "subscribers_mode": false, "emotes_mode": true,
+                "created_at": "2022-12-02T01:18:42.000000Z"
             }
         })
     }
@@ -411,6 +448,7 @@ mod tests {
         assert_eq!((c.user_id.0, c.channel_id, c.chatroom_id), (676, 668, 669));
         assert_eq!((c.slug.as_str(), c.name.as_str()), ("xqc", "xQc"));
         assert_eq!(c.followers, Some(941_302));
+        assert_eq!(c.created_at_ms, Some(1_669_943_922_000));
         assert_eq!(
             c.modes,
             Modes {
@@ -441,6 +479,29 @@ mod tests {
         let mut offline = channel();
         offline["livestream"] = Value::Null;
         assert_eq!(parse_channel(&offline).unwrap().livestream, None);
+    }
+
+    #[test]
+    fn members() {
+        let member = parse_member(&json!({
+            "id": 7, "username": "Al", "is_channel_owner": false, "is_moderator": true,
+            "badges": [], "following_since": "2026-12-22T02:59:59.000000Z",
+            "subscribed_for": 3, "banned": null
+        }));
+        let expected = Member {
+            user_id: UserId(7),
+            is_owner: false,
+            is_moderator: Some(true),
+            following_since_ms: Some(1_797_908_399_000),
+            subscribed_months: 3,
+        };
+        assert_eq!(member, Ok(expected));
+        let little = parse_member(&json!({"id": 7})).unwrap();
+        assert_eq!(
+            (little.is_moderator, little.following_since_ms),
+            (None, None)
+        );
+        assert!(parse_member(&json!({"is_moderator": true})).is_err());
     }
 
     #[test]

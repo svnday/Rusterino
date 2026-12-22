@@ -177,6 +177,8 @@ pub fn emote_items(channel: &Channel) -> Vec<EmoteItem> {
             add_emotes(&mut out, &set, "Personal 7TV");
         }
     }
+    // Only Kick's are known so far.
+    add_emotes(&mut out, &channel.site_emotes, "Kick Emote");
     add_emotes(&mut out, &channel.emotes.bttv, "Channel BetterTTV");
     add_emotes(&mut out, &channel.emotes.ffz, "Channel FrankerFaceZ");
     add_emotes(&mut out, &channel.emotes.seventv, "Channel 7TV");

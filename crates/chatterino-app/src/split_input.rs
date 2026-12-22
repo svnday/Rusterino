@@ -29,6 +29,7 @@ use chatterino_core::completion::{
 };
 use chatterino_core::input_history::{HistorySearch, InputHistory, SearchStatus};
 use chatterino_core::{Channel, Message};
+use chatterino_session::settings_pages::tabs::Preference;
 use chatterino_session::{Placeholder, message_limit};
 use chatterino_settings::enums::MessageOverflow;
 use eframe::egui::{self, Key, Modifiers, vec2};
@@ -178,8 +179,8 @@ pub enum InputAction {
     Send { keep_input: bool },
     /// `selectReplyTarget`: reply to the next older (or newer) message.
     SelectReplyTarget { older: bool },
-    /// The link in the empty box's text was clicked.
-    OpenHintLink,
+    /// The link in the empty box's text was clicked: to this page.
+    OpenSettings(Preference),
 }
 
 /// A text for the empty box without a link.
@@ -711,8 +712,8 @@ impl SplitInput {
         if send_clicked {
             action = Some(InputAction::Send { keep_input: false });
         }
-        if link_clicked {
-            action = Some(InputAction::OpenHintLink);
+        if link_clicked && let Some((_, page)) = hint.link {
+            action = Some(InputAction::OpenSettings(page));
         }
 
         // Typing or moving the cursor ends a Tab completion and updates the
@@ -1272,7 +1273,7 @@ mod style_tests {
     fn the_link_in_an_empty_box_can_be_clicked() {
         let hint = Placeholder {
             text: "Read-only. Set up YouTube in Settings > YouTube to chat".to_owned(),
-            link: Some("Settings > YouTube"),
+            link: Some(("Settings > YouTube", Preference::YouTube)),
         };
         // Wide, and so narrow that the text wraps.
         for width in [600.0, 130.0] {
@@ -1308,7 +1309,8 @@ mod style_tests {
             let rect = |n: usize| ctx.read_response(id.with(("hint-link", n))).map(|r| r.rect);
             let link = rect(0).unwrap();
             assert_eq!(rect(1).is_some(), width < 200.0);
-            assert_eq!(click(link.center()), Some(InputAction::OpenHintLink));
+            let page = InputAction::OpenSettings(Preference::YouTube);
+            assert_eq!(click(link.center()), Some(page));
             assert!(!ctx.memory(|m| m.has_focus(id)));
             // Next to it, the box takes the click.
             let row = ctx.read_response(id).unwrap().rect.left_top() + vec2(10.0, 12.0);

@@ -68,6 +68,9 @@ impl Session {
         if Platform::of(&card.channel) == Platform::YouTube {
             return self.youtube_card_tools(card, channel?, chrono::Utc::now());
         }
+        if Platform::of(&card.channel) == Platform::Kick {
+            return self.kick_card_tools(card, channel?);
+        }
         let me = self.account.as_ref().map(|a| a.login.as_str());
         let mod_rights = card.is_broadcaster(me) || channel.is_some_and(|c| c.is_mod);
         (mod_rights && !card.is_myself(me)).then(|| CardTools {
@@ -93,6 +96,11 @@ impl Session {
             Some("ban") => Err("This person can't be banned from here.".to_owned()),
             Some("unban") if tools.unban != Some(true) => {
                 Err("There is no ban to lift here.".to_owned())
+            }
+            // The buttons have the same numbers as on Twitch, where Kick
+            // may be missing some.
+            _ if tools.ban && Platform::of(&card.channel) == Platform::Kick => {
+                card.moderator_action(arguments, &self.settings.get(&keys::TIMEOUT_BUTTONS))
             }
             _ => card.moderator_action(arguments, &tools.timeouts),
         }

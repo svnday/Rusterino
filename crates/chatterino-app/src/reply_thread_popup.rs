@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use chatterino_core::completion::{CommandItem, CompletionSettings};
-use chatterino_core::{Channel, Message};
+use chatterino_core::{Channel, Message, platform};
 use eframe::egui;
 
 use crate::chat_view::{ChatAction, ChatView, ReplyViewOptions};
@@ -57,8 +57,8 @@ pub struct PopupContext<'a> {
     pub favourites: &'a mut Vec<String>,
     pub badges: &'a Badges,
     pub badge_generation: u64,
-    /// The logged-in login, `None` when anonymous.
-    pub login: Option<&'a str>,
+    /// The hint in the input box, by the chat's key.
+    pub placeholder: &'a dyn Fn(&str) -> String,
     /// `isSubscribedThreadHighlightEnabled`: show "Subscribe to thread".
     pub subscribe_checkbox: bool,
     /// `/behaviour/autoCloseThreadPopup`.
@@ -191,7 +191,7 @@ impl ReplyThreadPopups {
             favourites,
             badges,
             badge_generation,
-            login,
+            placeholder,
             subscribe_checkbox,
             auto_close,
             replies,
@@ -209,9 +209,9 @@ impl ReplyThreadPopups {
             let root = thread.map_or(&popup.root, |t| &t.root);
             let snapshot = thread_channel(channel, root, &popup.root_id);
             let title = format!(
-                "Reply Thread - @{} in #{}",
+                "Reply Thread - @{} in {}",
                 root.sender.login.as_deref().unwrap_or_default(),
-                channel.name
+                platform::tag(&channel.name)
             );
             let mut window = std::mem::take(&mut popup.window);
             let shown = crate::popup_viewport::show(
@@ -278,11 +278,7 @@ impl ReplyThreadPopups {
                     if !writable {
                         return;
                     }
-                    // updateInputUI's placeholder.
-                    let hint = plain_hint(match login {
-                        Some(login) => format!("Reply as {login}..."),
-                        None => "Log in to send messages...".to_owned(),
-                    });
+                    let hint = plain_hint(placeholder(&channel.name));
                     let id = ui.make_persistent_id(("reply-thread-input", popup.id));
                     let completion = CompletionInput {
                         channel,

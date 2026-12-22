@@ -246,6 +246,7 @@ impl Channel {
             }
             Arc::make_mut(msg).disabled = true;
         }
+        self.messages_greyed_out();
         self.cold.disable_all();
     }
 
@@ -312,6 +313,7 @@ impl Channel {
                     Arc::make_mut(msg).disabled = true;
                 }
             }
+            self.messages_greyed_out();
             // Deletion lines name a message (`msg:<id>`), not a user.
             if !user.starts_with("msg:") {
                 self.cold.disable_user(user);
@@ -370,7 +372,9 @@ impl Channel {
                 let changed = Arc::make_mut(msg);
                 changed.disabled = true;
                 changed.deleted = true;
-                msg.clone()
+                let msg = msg.clone();
+                self.messages_greyed_out();
+                msg
             }
             // An old message that went to disk: it is marked there, and
             // only gets a line here if it is at hand without reading the

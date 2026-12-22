@@ -470,7 +470,8 @@ fn known(UserId(id): UserId) -> Result<u64, Error> {
     Ok(id)
 }
 
-fn check_message(content: &str) -> Result<(), Error> {
+/// Whether Kick takes `content` as a message.
+pub fn check_message(content: &str) -> Result<(), Error> {
     if content.trim().is_empty() {
         return Err(Error::Invalid("The message is empty"));
     }

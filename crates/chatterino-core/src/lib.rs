@@ -306,6 +306,9 @@ pub struct Channel {
     pub personal_emotes: personal_emotes::SharedPersonalEmotes,
     /// The account's own Twitch emotes; every channel shares them.
     pub own_twitch_emotes: own_emotes::SharedOwnEmotes,
+    /// On other sites than Twitch: the site's own emotes that the user can
+    /// send here.
+    pub site_emotes: Arc<chatterino_providers::EmoteMap>,
     /// The channel's follower emotes, while the account follows it and
     /// isn't subscribed (`TwitchChannel::localTwitchEmotes`).
     pub follower_emotes: chatterino_providers::EmoteMap,
@@ -336,6 +339,8 @@ pub struct Channel {
     pub own_messages: u64,
     /// A message of ours, new or old, has said who we are here (its badges).
     pub standing_known: bool,
+    /// The site itself said who we are here ([`Self::told_standing`]).
+    standing_told: bool,
     /// On other sites than Twitch: whose names have been seen here.
     pub names: seen_names::SeenNames,
     /// `findAllUsernames`: mention names written without an `@`.
@@ -380,6 +385,9 @@ pub struct MessageLog {
     pub popped: u64,
     /// Messages appended at the back since the last structure change.
     pub pushed: u64,
+    /// Bumped when messages were greyed out where they are, which isn't a
+    /// structure change.
+    pub greyed_out: u64,
     /// The numbers of the channel's cold messages ([`cold::ColdLog`]):
     /// `cold_first..cold_end`. Neither ever goes down. While the channel
     /// uses cold storage, every message dropped from the front of the
@@ -396,6 +404,7 @@ impl MessageLog {
             structure: 0,
             popped: 0,
             pushed: 0,
+            greyed_out: 0,
             cold_first: 0,
             cold_end: 0,
         }
@@ -437,6 +446,7 @@ impl Channel {
             ffz_badges: FfzChannelBadges::default(),
             personal_emotes: Default::default(),
             own_twitch_emotes: Default::default(),
+            site_emotes: Arc::default(),
             follower_emotes: Default::default(),
             cheers: Default::default(),
             stack_bits: false,
@@ -450,6 +460,7 @@ impl Channel {
             shared_chat: shared_chat::SharedChat::default(),
             own_messages: 0,
             standing_known: false,
+            standing_told: false,
             names: seen_names::SeenNames::default(),
             find_all_usernames: false,
             channel_links: false,
@@ -704,6 +715,12 @@ impl Channel {
             cold_end: cold.end,
             ..self.log
         }
+    }
+
+    /// Notes that some messages were greyed out, for splits that merge
+    /// this chat with others.
+    pub(crate) fn messages_greyed_out(&mut self) {
+        self.log.greyed_out += 1;
     }
 
     /// Notes a change other than appending or dropping from the front.
@@ -968,8 +985,18 @@ impl Channel {
         self.is_broadcaster = false;
         self.own_messages = 0;
         self.standing_known = false;
+        self.standing_told = false;
         self.chat_block = None;
         self.set_send_wait(0);
+    }
+
+    /// The site was asked who we are here, and said so. That holds until a
+    /// new message of ours says otherwise.
+    pub fn told_standing(&mut self, is_mod: bool, is_broadcaster: bool) {
+        self.is_mod = is_mod;
+        self.is_broadcaster = is_broadcaster;
+        self.standing_known = true;
+        self.standing_told = true;
     }
 
     /// Our standing here, from the badges on a message of ours.

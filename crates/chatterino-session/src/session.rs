@@ -25,6 +25,8 @@ use crate::Repaint;
 use crate::accounts::{self, Account};
 use crate::emotes::EmoteLoader;
 use crate::kick_account::KickAccount;
+use crate::kick_actions::KickActions;
+use crate::settings_pages::tabs::Preference;
 use crate::twitch_services::TwitchServices;
 use crate::youtube_account::YouTubeAccount;
 use crate::youtube_actions::YouTubeActions;
@@ -150,14 +152,16 @@ pub struct Session {
     pub(crate) youtube_actions: YouTubeActions,
     /// The Kick sign-in.
     pub kick_account: KickAccount,
+    /// Sending and moderating in Kick chats.
+    pub(crate) kick_actions: KickActions,
 }
 
 /// What an empty input box says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placeholder {
     pub text: String,
-    /// The words of it that open the settings' YouTube page.
-    pub link: Option<&'static str>,
+    /// The words of it that open the settings, and at which page.
+    pub link: Option<(&'static str, Preference)>,
 }
 
 impl Placeholder {
@@ -165,7 +169,7 @@ impl Placeholder {
     pub fn parts(&self) -> (&str, &str, &str) {
         let at = self
             .link
-            .and_then(|link| Some((self.text.find(link)?, link)));
+            .and_then(|(link, _)| Some((self.text.find(link)?, link)));
         at.map_or((&self.text, "", ""), |(at, link)| {
             (&self.text[..at], link, &self.text[at + link.len()..])
         })
@@ -272,6 +276,7 @@ impl Session {
             YouTubeActions::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
         let kick_account =
             KickAccount::load(runtime.clone(), repaint.clone(), settings_dir().as_deref());
+        let kick_actions = KickActions::new(runtime.clone(), repaint.clone());
         Self {
             runtime,
             repaint,
@@ -303,6 +308,7 @@ impl Session {
             youtube_account,
             youtube_actions,
             kick_account,
+            kick_actions,
         }
     }
 
@@ -390,13 +396,28 @@ impl Session {
         };
         let text = match (platform, &self.account) {
             (Platform::YouTube, _) => return self.youtube_placeholder(key, merged, &site),
-            // As `send_reply` says.
-            (Platform::Kick, _) => format!("{} chat is read-only", platform.name()),
+            (Platform::Kick, _) => return self.kick_placeholder(key, merged, &site),
             _ if merged => format!("Send message in {name}{site}..."),
             (_, Some(account)) => format!("Send message as {} in {name}...", account.login),
             (_, None) => "Log in to send messages...".to_owned(),
         };
         Placeholder { text, link: None }
+    }
+
+    /// The hint in the input box of a reply thread in the chat `key`
+    /// (`ReplyThreadPopup::updateInputUI`).
+    pub fn reply_placeholder(&self, key: &str) -> String {
+        let (name, hint) = if Platform::of(key) == Platform::Kick {
+            let account = &self.kick_account;
+            (account.me().map(|me| &me.name), account.read_only_hint())
+        } else {
+            (self.account.as_ref().map(|a| &a.login), None)
+        };
+        match (hint, name) {
+            (Some(hint), _) => hint.to_owned(),
+            (None, Some(name)) => format!("Reply as {name}..."),
+            (None, None) => "Log in to send messages...".to_owned(),
+        }
     }
 
     /// `sendMessage`, or `sendReply` when `reply_to` is a message id: the
@@ -417,15 +438,8 @@ impl Session {
             self.send_to_youtube(channel_name, message, reply_to);
             return;
         }
-        if !channel.is_twitch() {
-            // Nothing below may see it: the text would go to a Twitch
-            // channel of that name.
-            if !message.trim().is_empty() {
-                let site = channel.platform().name();
-                channel.push(Message::system(&format!(
-                    "Sending messages to {site} isn't supported yet."
-                )));
-            }
+        if channel.platform() == Platform::Kick {
+            self.send_to_kick(channel_name, message, reply_to);
             return;
         }
         let Some(login) = self.account.as_ref().map(|a| &a.login) else {
@@ -654,6 +668,8 @@ impl Session {
     pub fn shutdown(&mut self) {
         self.youtube_actions.shutdown();
         self.logger.shutdown();
+        // Needs the login, which may be left after that.
+        self.kick_actions.shutdown();
         self.kick_account.shutdown();
     }
 
@@ -679,11 +695,13 @@ impl Session {
         self.youtube_account.poll();
         self.sync_youtube_login();
         self.kick_account.poll();
+        self.sync_kick_login();
         pumped.events += self.youtube.poll(&mut self.state, &self.settings);
         pumped.events += self.apply_youtube_outcomes();
         pumped.events += self
             .kick
             .poll(&mut self.state, &self.settings, &mut self.emotes);
+        pumped.events += self.apply_kick_outcomes();
         self.services
             .poll(&mut self.state, &moderation_options(&self.settings));
         if let Some(wait) = self.state.flush_membership(Instant::now()) {

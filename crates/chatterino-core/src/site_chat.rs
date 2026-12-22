@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use chatterino_providers::{Emote, ImageSet, Provider};
 use chatterino_twitch::events::ReplyParent;
-use chatterino_twitch::{Badge, ChatMessage, Color, EmoteRange};
+use chatterino_twitch::{Badge, ChatMessage, Color, EmoteRange, RoomState};
 use chrono::{Local, TimeZone, Utc};
 
 use crate::highlights::{HighlightController, MessageTraits, Rgba};
@@ -109,8 +109,8 @@ pub struct SiteUser<'a> {
 /// default highlight colors are about the same.
 const ACCENT_ALPHA: u8 = 100;
 
-/// The emote whose image is at `url`, for [`crate::intern::own_emote`].
-pub(crate) fn emote(url: &str, name: &str) -> Emote {
+/// The emote whose image is at `url`.
+pub fn emote(url: &str, name: &str) -> Emote {
     let provider = if url.starts_with("https://files.kick.com/") {
         Provider::Kick
     } else {
@@ -261,7 +261,10 @@ impl Channel {
         }
         m = crate::process_ignores(h.ignores, &m);
         threads::strip_leading_reply_mention(h.replies, &mut m);
+        // Kick's notices don't say who someone is in the chat.
+        let says_who = site.notice.is_none() || !site.roles.is_empty();
         if let Some(me) = h.login
+            && says_who
             && m.sender_login.eq_ignore_ascii_case(me)
         {
             let broadcaster = site.roles.iter().any(|r| r == "broadcaster");
@@ -274,8 +277,9 @@ impl Channel {
                         self.set_send_wait(0);
                     }
                 }
-                // An old message says who we are until there is a new one.
-                Place::History(_) if self.own_messages == 0 => {
+                // An old message says who we are until there is a new one,
+                // unless the site itself said so.
+                Place::History(_) if self.own_messages == 0 && !self.standing_told => {
                     self.see_own_badges(&m);
                     self.is_broadcaster = broadcaster;
                 }
@@ -738,6 +742,17 @@ impl ChatState {
         channel.push(msg);
     }
 
+    /// Which modes a chat is in now.
+    pub fn set_site_modes(&mut self, key: &str, modes: RoomState) {
+        if let Some(chat) = self.site_chat(key) {
+            // `setRoomModes`: no slow mode, no wait. A timeout goes on.
+            if modes.slow.is_none_or(|secs| secs == 0) && chat.channel.chat_block.is_none() {
+                chat.channel.set_send_wait(0);
+            }
+            chat.channel.room_state = modes;
+        }
+    }
+
     /// A moderator cleared the chat.
     pub fn clear_site_chat(&mut self, key: &str) {
         if let Some(chat) = self.site_chat(key) {
@@ -1032,6 +1047,78 @@ mod tests {
         m.id = "4".into();
         state.add_site_message(KEY, &m);
         assert_eq!(kick(&state).own_messages, 0);
+    }
+
+    #[test]
+    fn a_redeemed_reward_does_not_say_who_we_are() {
+        let mut state = state();
+        state.set_site_login(Platform::Kick, Some("me"));
+        let mut m = message("1", "Me", "hi");
+        m.roles = vec!["moderator".into()];
+        state.add_site_message(KEY, &m);
+        let notice = SiteNotice {
+            text: "Redeemed Hydrate".to_owned(),
+            reward: true,
+            ..SiteNotice::default()
+        };
+        let mut reward = message("2", "Me", "drink");
+        reward.notice = Some(notice);
+        assert!(state.add_site_message(KEY, &reward));
+        assert!(kick(&state).is_mod);
+        assert_eq!(kick(&state).own_messages, 1);
+    }
+
+    #[test]
+    fn what_the_site_said_about_us_beats_old_messages() {
+        let mut state = state();
+        state.set_site_login(Platform::Kick, Some("me"));
+        let mut old = message("1", "Me", "from before");
+        old.roles = vec!["moderator".into()];
+        state.add_site_history(KEY, std::slice::from_ref(&old));
+        assert!(kick(&state).is_mod);
+        state.channel_mut(KEY).unwrap().told_standing(false, false);
+        old.id = "2".into();
+        state.add_site_history(KEY, &[old]);
+        assert!(!kick(&state).is_mod);
+        // A new message knows best.
+        let mut new = message("3", "Me", "now");
+        new.roles = vec!["moderator".into()];
+        state.add_site_message(KEY, &new);
+        assert!(kick(&state).is_mod);
+    }
+
+    #[test]
+    fn slow_mode_makes_us_wait_after_a_message() {
+        let mut state = state();
+        state.set_site_login(Platform::Kick, Some("me"));
+        let slow = |secs| RoomState {
+            slow: Some(secs),
+            ..RoomState::default()
+        };
+        let waits = |state: &ChatState| kick(state).send_wait_until.is_some();
+        state.set_site_modes(KEY, slow(30));
+        assert!(!waits(&state));
+        state.add_site_message(KEY, &message("1", "Bob", "hi"));
+        assert!(!waits(&state), "that was someone else");
+        state.add_site_message(KEY, &message("2", "me", "hi"));
+        assert!(waits(&state));
+        state.set_site_modes(KEY, slow(0));
+        assert!(!waits(&state));
+
+        state.set_site_modes(KEY, slow(30));
+        let mut m = message("3", "me", "hi");
+        m.roles = vec!["moderator".into()];
+        state.add_site_message(KEY, &m);
+        assert!(!waits(&state), "it isn't for moderators");
+
+        let user = |login| SiteUser {
+            id: "9",
+            login,
+            name: login,
+        };
+        state.add_site_timeout(KEY, user("bob"), user("me"), Some(60));
+        state.set_site_modes(KEY, slow(0));
+        assert!(waits(&state), "a timeout goes on");
     }
 
     #[test]

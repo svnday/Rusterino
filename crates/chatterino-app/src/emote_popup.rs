@@ -8,6 +8,7 @@
 
 use chatterino_core::Channel;
 use chatterino_core::emote_popup::{self, Row, Tab};
+use chatterino_core::platform;
 use eframe::egui::{self, vec2};
 
 use crate::images::{Animation, ImageStore};
@@ -67,7 +68,7 @@ impl EmotePopup {
         let shown = crate::popup_viewport::show(
             ctx,
             id,
-            &format!("Emotes in #{}", channel.name),
+            &format!("Emotes in {}", platform::tag(&channel.name)),
             egui::vec2(300.0, 500.0),
             egui::vec2(200.0, 200.0),
             &mut window,

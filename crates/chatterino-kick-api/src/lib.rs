@@ -22,6 +22,7 @@ pub mod oauth;
 
 pub use api::{
     Broadcaster, KickApi, LiveChannel, MAX_REASON_CHARS, Me, MessageId, Target, TimeoutLength,
+    check_message,
 };
 pub use error::{AuthError, Error, SignOutError};
 pub use login::Login;
