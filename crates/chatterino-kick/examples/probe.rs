@@ -47,6 +47,11 @@ async fn main() {
         Err(err) => println!("emotes: FAILED: {err}"),
     }
 
+    match site.member(&slug, &slug).await {
+        Ok(member) => println!("member: ok, {member:?}"),
+        Err(err) => println!("member: FAILED: {err}"),
+    }
+
     let (feed, mut updates) = Feed::start(site);
     feed.join(channel.room());
     let mut counts = BTreeMap::<String, u32>::new();

@@ -91,6 +91,7 @@ impl ChatWindow {
             None => self.session.input_placeholder(&name, split),
         };
         let (before, link, after) = placeholder.parts();
+        let page = placeholder.link.map_or(Preference::None, |(_, page)| page);
         let text = |text: &str| SharedString::from(text.to_owned());
         Some(
             div()
@@ -114,8 +115,8 @@ impl ChatWindow {
                         // Clicks go to the box otherwise.
                         .occlude()
                         .child(text(link))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings(Preference::YouTube, cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_settings(page, cx);
                         }))
                 }))
                 .child(text(after)),

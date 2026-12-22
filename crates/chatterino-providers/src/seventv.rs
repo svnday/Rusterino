@@ -475,6 +475,15 @@ pub async fn fetch_profile(
     Ok(parse_profile(&get_text(client, &url, |r| r).await?)?)
 }
 
+/// [`fetch_profile`] by a user ID on Kick.
+pub async fn fetch_kick_profile(
+    client: &reqwest::Client,
+    kick_user_id: &str,
+) -> Result<Profile, FetchError> {
+    let url = format!("{KICK_USER_URL}{kick_user_id}");
+    Ok(parse_profile(&get_text(client, &url, |r| r).await?)?)
+}
+
 /// A 7TV user's page (`SEVENTV_USER_PAGE`), for the user card's
 /// "7TV User" button.
 pub fn user_page(seventv_user_id: &str) -> String {

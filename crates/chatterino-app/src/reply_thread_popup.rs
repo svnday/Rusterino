@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use chatterino_core::completion::{CommandItem, CompletionSettings};
-use chatterino_core::{Channel, Message};
+use chatterino_core::{Channel, Message, platform};
 use eframe::egui;
 
 use crate::chat_view::{ChatAction, ChatView, ReplyViewOptions};
@@ -209,9 +209,9 @@ impl ReplyThreadPopups {
             let root = thread.map_or(&popup.root, |t| &t.root);
             let snapshot = thread_channel(channel, root, &popup.root_id);
             let title = format!(
-                "Reply Thread - @{} in #{}",
+                "Reply Thread - @{} in {}",
                 root.sender.login.as_deref().unwrap_or_default(),
-                channel.name
+                platform::tag(&channel.name)
             );
             let mut window = std::mem::take(&mut popup.window);
             let shown = crate::popup_viewport::show(

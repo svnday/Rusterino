@@ -100,6 +100,9 @@ pub fn find_emote(channel: &Channel, name: &str) -> Option<Arc<Emote>> {
     {
         return Some(emote);
     }
+    if let Some(emote) = channel.site_emotes.get(name) {
+        return Some(emote.clone());
+    }
     let c = &channel.emotes;
     let g = &channel.global_emotes;
     [&c.ffz, &c.bttv, &c.seventv, &g.ffz, &g.bttv, &g.seventv]
@@ -189,6 +192,9 @@ pub fn page(tab: Tab, channel: &Channel, favourites: &[String]) -> Vec<Row> {
             if channel.is_twitch() {
                 add_twitch_emote_sets(&mut rows, channel, false);
             }
+            if !channel.site_emotes.is_empty() {
+                add_emotes(&mut rows, &channel.site_emotes, channel.platform().name());
+            }
             add_emotes(&mut rows, &channel.global_emotes.bttv, "BetterTTV");
             add_emotes(&mut rows, &channel.global_emotes.ffz, "FrankerFaceZ");
             add_emotes(&mut rows, &channel.global_emotes.seventv, "7TV");
@@ -262,6 +268,8 @@ pub fn search(channel: &Channel, text: &str) -> Vec<Row> {
     }
     let g = &channel.global_emotes;
     let c = &channel.emotes;
+    let site = channel.platform().name();
+    add_filtered(&mut rows, &channel.site_emotes, &word, &tags, site);
     add_filtered(&mut rows, &g.bttv, &word, &tags, "BetterTTV (Global)");
     add_filtered(&mut rows, &g.ffz, &word, &tags, "FrankerFaceZ (Global)");
     add_filtered(&mut rows, &g.seventv, &word, &tags, "7TV (Global)");

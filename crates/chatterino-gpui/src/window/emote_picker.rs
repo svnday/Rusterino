@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use chatterino_core::emote_popup::{self, Row, Tab};
 use chatterino_core::layout::SplitId;
+use chatterino_core::platform;
 use chatterino_providers::Emote;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
@@ -374,7 +375,7 @@ impl ChatWindow {
         let searching = !picker.search.read(cx).text().trim().is_empty();
         let title = self
             .split_channel(split)
-            .map(|channel| format!("Emotes in #{}", channel.name))
+            .map(|channel| format!("Emotes in {}", platform::tag(&channel.name)))
             .unwrap_or_default();
         let header = div()
             .w_full()

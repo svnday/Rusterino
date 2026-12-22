@@ -5,11 +5,13 @@
 //! The C++ `MultiChannel` reposts every message its children add. Here a
 //! [`MultiChannel`] keeps its own [`Channel`] holding the children's
 //! `Arc<Message>`s (no copies) and catches up from their [`MessageLog`]s
-//! when [`MultiChannel::sync`] runs: new messages are appended, and any
-//! other change (history, timeouts, deletions) merges the children again.
+//! when [`MultiChannel::sync`] runs: new messages are appended, greyed out
+//! ones (timeouts, deletions) are greyed out here too, and any other change
+//! (such as history) merges the children again.
 //! Message numbers are unique across channels, so views keep their cached
 //! layouts through a merge.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::platform::{Platform, short_name};
@@ -272,11 +274,37 @@ impl MultiChannel {
                 self.channel.push_shared(msg);
             }
         }
+        if !remerge {
+            for (child, seen) in children.iter().zip(&self.seen) {
+                if let (Some(child), Some(seen)) = (child, seen)
+                    && child.message_log().greyed_out != seen.greyed_out
+                {
+                    grey_out(&mut self.channel, child);
+                }
+            }
+        }
         self.seen = children
             .iter()
             .map(|c| c.map(Channel::message_log))
             .collect();
     }
+}
+
+/// Greys out the messages in `merged` that are greyed out in `child`, by
+/// sharing those again: changing a shared message makes a new one.
+fn grey_out(merged: &mut Channel, child: &Channel) {
+    let greyed_out: HashMap<u64, &Arc<Message>> = child
+        .messages
+        .iter()
+        .filter(|m| m.disabled)
+        .map(|m| (m.seq, m))
+        .collect();
+    for msg in &mut merged.messages {
+        if let Some(&new) = greyed_out.get(&msg.seq) {
+            *msg = Arc::clone(new);
+        }
+    }
+    merged.messages_greyed_out();
 }
 
 /// `Channel::mergeFrom`: takes the newest message of all sources until
@@ -358,14 +386,44 @@ mod tests {
             "appended only"
         );
 
-        // A deletion in a child merges again and keeps the numbers.
+        // A change in a child merges again and keeps the numbers.
         let seqs: Vec<u64> = multi.channel.messages.iter().map(|m| m.seq).collect();
-        Arc::make_mut(&mut b.messages[0]).deleted = true;
-        b.structure_changed();
+        b.update_message(0, |m| m.deleted = true);
         multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
         assert!(multi.channel.messages[1].deleted);
         let after: Vec<u64> = multi.channel.messages.iter().map(|m| m.seq).collect();
         assert_eq!(seqs, after);
+    }
+
+    #[test]
+    fn deletions_and_timeouts_show_in_a_merged_split() {
+        let mut a = Channel::new("a");
+        let mut b = Channel::new("b");
+        a.push(msg("a", "a1", 1));
+        for i in 2..5 {
+            let mut m = msg("b", &format!("b{i}"), i);
+            (m.kind, m.id) = (MessageKind::Chat, Some(format!("id{i}").into()));
+            b.push(m);
+        }
+        let mut multi =
+            MultiChannel::new(vec!["a".into(), "b".into()], IndicatorMode::default(), 0);
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        let structure = multi.channel.message_log().structure;
+        let disabled = |multi: &MultiChannel| -> Vec<bool> {
+            multi.channel.messages.iter().map(|m| m.disabled).collect()
+        };
+
+        let options = crate::moderation::ModerationOptions::default();
+        assert!(b.delete_message("id2", &options));
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        assert!(multi.channel.messages[1].deleted);
+        assert_eq!(disabled(&multi), [false, true, false, false, false]);
+
+        a.push(msg("a", "a6", 6));
+        b.disable_message("id3");
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        assert_eq!(disabled(&multi), [false, true, true, false, false, false]);
+        assert_eq!(multi.channel.message_log().structure, structure);
     }
 
     #[test]

@@ -19,7 +19,6 @@ use chatterino_core::layout::{Direction, Rect, ResizeHandle, Split, SplitId, Spl
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
-use chatterino_core::platform::Platform;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::{Settings, keys};
@@ -2586,13 +2585,7 @@ impl ChatterinoApp {
             title
         };
         let modes = channel
-            .filter(|c| c.is_twitch())
-            .map(|c| {
-                chatterino_session::room_modes::room_modes_text(
-                    &c.room_state,
-                    self.has_mod_rights(c),
-                )
-            })
+            .map(|c| self.session.header_room_modes(c))
             .unwrap_or_default();
         // `SplitHeader::paintEvent`: background and border by focus.
         let (header_bg, header_border, header_text) = if focused {
@@ -2717,7 +2710,7 @@ impl ChatterinoApp {
         // while moderation mode is on.
         let moderation_mode = split.moderation_mode && self.chat_view.has_moderation_actions();
         let mut moderation_click = None;
-        if matches!(split.kind.as_str(), "twitch" | "multi" | "youtube")
+        if (split.kind == "multi" || split.platform().is_some())
             && (moderation_mode || channel.is_some_and(|c| self.has_mod_rights(c)))
         {
             let icon = match (moderation_mode, self.theme.is_light) {
@@ -3006,7 +2999,7 @@ impl ChatterinoApp {
             Some(InputAction::SelectReplyTarget { older }) => {
                 self.navigate_reply_target(id, older);
             }
-            Some(InputAction::OpenHintLink) => self.open_settings(Preference::YouTube),
+            Some(InputAction::OpenSettings(page)) => self.open_settings(page),
             None => {}
         }
 
@@ -3460,15 +3453,13 @@ impl ChatterinoApp {
             (s.get(&keys::SEARCH_ENABLED) && !engine_url.is_empty())
                 .then(|| (engine_url, s.get(&keys::SEARCH_ENGINE_NAME))),
         );
-        // Views offer "Moderate" where we have mod rights. On Kick there is
-        // nothing to do it with.
+        // Views offer "Moderate" where we have mod rights.
         crate::chat_view::set_mod_channels(
             self.session
                 .state
                 .channels
                 .iter()
-                .filter(|c| c.is_twitch() || c.platform() == Platform::YouTube)
-                .filter(|c| self.has_mod_rights(c))
+                .filter(|c| !c.is_special() && self.has_mod_rights(c))
                 .map(|c| c.name.clone())
                 .collect(),
         );

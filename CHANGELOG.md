@@ -24,7 +24,7 @@ in the next stable release.
   needs no Kick account. Shown are Kick's badges and emotes, the channel's
   7TV emotes, name colors, replies, subscriptions and gifts, rewards, Kicks,
   hosts, pins, chat modes, and what moderators remove. The tab and header
-  show the title and viewers. Sending messages and moderating come next.
+  show the title and viewers.
 - **Chat and moderate on YouTube** (both renderers): once you're signed in
   under Settings > YouTube, you can send messages, and mods can use the user
   card, the message menu, moderation mode and `/timeout`, `/ban`, `/unban` and
@@ -34,6 +34,13 @@ in the next stable release.
   nobody, does nothing. Bans you make in Rusterino can be lifted there with the
   same account, also after a restart. The user card's timeout lengths, and
   whether it asks before a ban, are under Settings > YouTube.
+- **Chat and moderate on Kick** (both renderers): once you're signed in under
+  Settings > Kick, you can send messages and replies, with Kick's own emotes
+  in the emote picker and completion. Mods can use the user card, moderation
+  mode and `/timeout`, `/ban`, `/unban` and `/delete` in Kick chats. On Kick a
+  timeout lasts from 1 minute to 7 days, so shorter buttons are hidden there.
+  The user card shows the Kick profile, and how long someone has followed and
+  subscribed. When Kick refuses something, the chat says why.
 - **Platform logo on tabs** (both renderers): "Show platform logo on tabs"
   (Settings > General > Interface, off by default) puts the Twitch, YouTube
   or Kick logo beside a tab's name.
@@ -42,7 +49,8 @@ in the next stable release.
   default, messages from the site you aren't sending to have its logo in
   front. Replies and mod actions go to the chat the message is from. The GPUI
   renderer now shows every chat of a "Multi" split; before, it showed only the
-  selected one.
+  selected one. Deleted messages and those of people who were timed out or
+  banned are now greyed out there too.
 - **YouTube sign-in** (both renderers): the new Settings > YouTube page
   connects a Google project of your own, with a step-by-step guide, signs you
   in, and shows how much of the day's YouTube quota is left. Without it,

@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use chatterino_providers::{Emote, ImageSet, Provider};
 use chatterino_twitch::events::ReplyParent;
-use chatterino_twitch::{Badge, ChatMessage, Color, EmoteRange};
+use chatterino_twitch::{Badge, ChatMessage, Color, EmoteRange, RoomState};
 use chrono::{Local, TimeZone, Utc};
 
 use crate::highlights::{HighlightController, MessageTraits, Rgba};
@@ -109,8 +109,8 @@ pub struct SiteUser<'a> {
 /// default highlight colors are about the same.
 const ACCENT_ALPHA: u8 = 100;
 
-/// The emote whose image is at `url`, for [`crate::intern::own_emote`].
-pub(crate) fn emote(url: &str, name: &str) -> Emote {
+/// The emote whose image is at `url`.
+pub fn emote(url: &str, name: &str) -> Emote {
     let provider = if url.starts_with("https://files.kick.com/") {
         Provider::Kick
     } else {
@@ -738,6 +738,17 @@ impl ChatState {
         channel.push(msg);
     }
 
+    /// Which modes a chat is in now.
+    pub fn set_site_modes(&mut self, key: &str, modes: RoomState) {
+        if let Some(chat) = self.site_chat(key) {
+            // `setRoomModes`: no slow mode, no wait. A timeout goes on.
+            if modes.slow.is_none_or(|secs| secs == 0) && chat.channel.chat_block.is_none() {
+                chat.channel.set_send_wait(0);
+            }
+            chat.channel.room_state = modes;
+        }
+    }
+
     /// A moderator cleared the chat.
     pub fn clear_site_chat(&mut self, key: &str) {
         if let Some(chat) = self.site_chat(key) {
@@ -1032,6 +1043,40 @@ mod tests {
         m.id = "4".into();
         state.add_site_message(KEY, &m);
         assert_eq!(kick(&state).own_messages, 0);
+    }
+
+    #[test]
+    fn slow_mode_makes_us_wait_after_a_message() {
+        let mut state = state();
+        state.set_site_login(Platform::Kick, Some("me"));
+        let slow = |secs| RoomState {
+            slow: Some(secs),
+            ..RoomState::default()
+        };
+        let waits = |state: &ChatState| kick(state).send_wait_until.is_some();
+        state.set_site_modes(KEY, slow(30));
+        assert!(!waits(&state));
+        state.add_site_message(KEY, &message("1", "Bob", "hi"));
+        assert!(!waits(&state), "that was someone else");
+        state.add_site_message(KEY, &message("2", "me", "hi"));
+        assert!(waits(&state));
+        state.set_site_modes(KEY, slow(0));
+        assert!(!waits(&state));
+
+        state.set_site_modes(KEY, slow(30));
+        let mut m = message("3", "me", "hi");
+        m.roles = vec!["moderator".into()];
+        state.add_site_message(KEY, &m);
+        assert!(!waits(&state), "it isn't for moderators");
+
+        let user = |login| SiteUser {
+            id: "9",
+            login,
+            name: login,
+        };
+        state.add_site_timeout(KEY, user("bob"), user("me"), Some(60));
+        state.set_site_modes(KEY, slow(0));
+        assert!(waits(&state), "a timeout goes on");
     }
 
     #[test]

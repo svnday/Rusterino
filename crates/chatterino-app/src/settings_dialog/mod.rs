@@ -222,6 +222,7 @@ impl SettingsDialog {
                 self.search = "Streamer Mode".to_owned();
             }
             Preference::YouTube => self.selected = Tab::YouTube,
+            Preference::Kick => self.selected = Tab::Kick,
             Preference::About => self.selected = Tab::About,
             Preference::None => return,
         }

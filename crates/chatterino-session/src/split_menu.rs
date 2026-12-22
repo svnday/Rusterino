@@ -12,6 +12,7 @@ use chatterino_settings::hotkeys::{Category, Hotkeys};
 use chatterino_settings::keys;
 
 use crate::notifications::toggle_muted_channel;
+use crate::room_modes::room_modes_text;
 use crate::{NOTIFIED_CHANNELS, Session};
 
 /// What the renderer does for a menu entry or split hotkey.
@@ -166,11 +167,26 @@ impl Session {
         if channel.platform() == Platform::YouTube {
             return self.has_youtube_mod_rights(channel);
         }
+        if channel.platform() == Platform::Kick {
+            return self.kick.can_moderate(channel);
+        }
         channel.has_mod_rights()
             || self
                 .account
                 .as_ref()
                 .is_some_and(|a| a.login.eq_ignore_ascii_case(&channel.name))
+    }
+
+    /// The room modes a split's header shows. Moderators get at least
+    /// "none" on Twitch, to open the menu that changes them.
+    pub fn header_room_modes(&self, channel: &Channel) -> String {
+        if channel.is_twitch() {
+            room_modes_text(&channel.room_state, self.has_mod_rights(channel))
+        } else if channel.platform() == Platform::Kick {
+            room_modes_text(&channel.room_state, false)
+        } else {
+            String::new()
+        }
     }
 
     /// The entries of a split's main menu, built when it opens.

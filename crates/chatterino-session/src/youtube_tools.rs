@@ -16,8 +16,10 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 
 use crate::Session;
 use crate::card_tools::{CardLine, CardTools};
+use crate::commands::check_no_command;
 use crate::people::Person;
 use crate::session::Placeholder;
+use crate::settings_pages::tabs::Preference;
 use crate::settings_pages::youtube::daily_limit;
 use crate::user_card::CardInfo;
 use crate::youtube_account::QuotaLeft;
@@ -60,17 +62,10 @@ where
 }
 
 /// `text` as it can be sent, after the `name` of whom it replies to, or why
-/// it can't. Only what everyone may read: a mistyped command isn't.
+/// it can't.
 fn sendable(name: Option<&str>, text: &str) -> Result<String, String> {
+    check_no_command(Platform::YouTube, text)?;
     let mut words: Vec<&str> = text.split_whitespace().collect();
-    let command = words.first().copied().unwrap_or_default();
-    // Twitch takes ".ban" for "/ban", but "..." and ".5" are chat.
-    let dotted = command.strip_prefix('.');
-    if command.starts_with('/') || dotted.is_some_and(|c| c.starts_with(char::is_alphabetic)) {
-        return Err(format!(
-            "\"{command}\" isn't a command for YouTube chats, so nothing was sent."
-        ));
-    }
     let name = name.map(|name| format!("@{}", name.trim_start_matches('@')));
     if let Some(name) = &name {
         words.insert(0, name);
@@ -146,7 +141,7 @@ impl Session {
         if let Some(hint) = self.youtube_account.read_only_hint() {
             return Placeholder {
                 text: hint.to_owned(),
-                link: Some(SETTINGS_PAGE),
+                link: Some((SETTINGS_PAGE, Preference::YouTube)),
             };
         }
         let stream = self.youtube.stream(key).map(|s| &*s.channel_name);
@@ -160,7 +155,8 @@ impl Session {
         Placeholder { text, link: None }
     }
 
-    fn say(&mut self, key: &str, text: &str) {
+    /// A line in the chat `key` that only the user sees.
+    pub(crate) fn say(&mut self, key: &str, text: &str) {
         if let Some(channel) = self.state.channel_mut(key) {
             channel.push(Message::system(text));
         }

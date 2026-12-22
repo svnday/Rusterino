@@ -10,10 +10,13 @@ use std::time::{Duration, Instant};
 
 use chatterino_core::channel_pick::ChatTarget;
 use chatterino_core::platform::{Platform, split_key};
-use chatterino_core::{ChatState, Message};
+use chatterino_core::{ChatState, Message, site_chat};
 use chatterino_kick::{
-    Channel, ChatMessage, Event, Feed, FeedUpdate, Livestream, Modes, Room, Site, SiteError, slug,
+    Channel, ChatMessage, EmoteSet, Event, Feed, FeedUpdate, Livestream, Member, Modes, Room, Site,
+    SiteError, content, slug,
 };
+use chatterino_kick_api::Me;
+use chatterino_providers::EmoteMap;
 use chatterino_settings::{Settings, keys};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
@@ -49,6 +52,12 @@ const SETTLE: Duration = Duration::from_secs(60);
 const ANSWER_HOLDS: Duration = Duration::from_secs(120);
 const FAILURE_HOLDS: Duration = Duration::from_secs(30);
 
+/// How often to ask for Kick's own emotes.
+const EMOTE_TRIES: u32 = 5;
+
+/// Whose emote page has Kick's own emotes, and few others.
+const EMOTES_OF: &str = "kick";
+
 /// Work that stops when this is dropped.
 struct Task(JoinHandle<()>);
 
@@ -65,6 +74,10 @@ struct Open {
     /// Looks the channel up, now and every few minutes.
     _look_ups: Task,
     history: Option<Task>,
+    /// Asks what the signed-in user is here.
+    standing: Option<Task>,
+    /// Kick didn't say what the user is here.
+    standing_unclear: bool,
     /// Once it is found.
     channel: Option<Channel>,
     modes: Modes,
@@ -87,6 +100,8 @@ enum Update {
     Joined,
     Lost(String),
     History(Vec<ChatMessage>),
+    /// What the user with this name is here.
+    Standing(String, Result<Member, SiteError>),
     Event(Event),
 }
 
@@ -181,6 +196,16 @@ impl Preview {
     }
 }
 
+/// Kick's own emotes, which everyone can use.
+#[derive(Default)]
+struct OwnEmotes {
+    task: Option<Task>,
+    /// For the emote picker and completion.
+    images: Arc<EmoteMap>,
+    /// By name.
+    ids: HashMap<String, u64>,
+}
+
 /// A typed name, and what it turned out to be.
 type Previewed = (String, LookUp);
 
@@ -197,6 +222,10 @@ pub struct KickChats {
     received: Receiver<ChatUpdate>,
     preview: Option<Preview>,
     previews: (Sender<Previewed>, Receiver<Previewed>),
+    /// Who is signed in.
+    me: Option<Me>,
+    emotes: OwnEmotes,
+    emote_sets: (Sender<Vec<EmoteSet>>, Receiver<Vec<EmoteSet>>),
 }
 
 impl KickChats {
@@ -228,7 +257,121 @@ impl KickChats {
             received,
             preview: None,
             previews: channel(),
+            me: None,
+            emotes: OwnEmotes::default(),
+            emote_sets: channel(),
         }
+    }
+
+    /// Who is signed in now. Until a message of theirs says so, Kick has to
+    /// be asked what they are in each chat.
+    pub(crate) fn set_me(&mut self, me: Option<&Me>, state: &mut ChatState) {
+        let same = |a: &Me| me.is_some_and(|b| a.user_id == b.user_id && a.name == b.name);
+        if self.me.as_ref().map_or(me.is_none(), same) {
+            return;
+        }
+        state.set_site_login(Platform::Kick, me.map(|me| &*me.name));
+        self.me = me.cloned();
+        let keys: Vec<String> = self.open.keys().cloned().collect();
+        for key in keys {
+            self.ask_standing(&key);
+        }
+        if self.me.is_some() && self.emotes.task.is_none() {
+            self.load_emotes();
+        }
+    }
+
+    pub(crate) fn site(&self) -> &Site {
+        &self.site
+    }
+
+    /// The channel of the chat `key`, once it is found.
+    pub(crate) fn channel(&self, key: &str) -> Option<&Channel> {
+        self.open.get(key)?.channel.as_ref()
+    }
+
+    /// Whether the signed-in user can moderate `chat`. When Kick didn't say,
+    /// they can try until a message of theirs has no moderator badge.
+    pub(crate) fn can_moderate(&self, chat: &chatterino_core::Channel) -> bool {
+        let (Some(me), Some(open)) = (&self.me, self.open.get(&chat.name)) else {
+            return false;
+        };
+        let owns = open.channel.as_ref().map(|c| c.user_id) == Some(me.user_id);
+        owns || chat.has_mod_rights() || (open.standing_unclear && !chat.standing_known)
+    }
+
+    /// `text` with the names of Kick's own emotes as Kick wants them
+    /// (`KickChannel::prepareMessage`).
+    pub(crate) fn with_emotes(&self, text: &str) -> String {
+        let word = |word: &str| match self.emotes.ids.get(word) {
+            Some(id) => content::emote_code(*id, word),
+            None => word.to_owned(),
+        };
+        let words: Vec<String> = text.split_whitespace().map(word).collect();
+        words.join(" ")
+    }
+
+    fn load_emotes(&mut self) {
+        let (site, turns) = (self.site.clone(), self.turns.clone());
+        let (tx, repaint) = (self.emote_sets.0.clone(), self.updates.repaint.clone());
+        self.emotes.task = Some(Task(self.runtime.spawn(async move {
+            for attempt in 1..=EMOTE_TRIES {
+                let result = {
+                    let _turn = turns.acquire().await;
+                    site.emotes(EMOTES_OF).await
+                };
+                match result {
+                    Ok(sets) => {
+                        let _ = tx.send(sets);
+                        repaint.request_repaint();
+                        return;
+                    }
+                    Err(err) => tracing::warn!(%err, "Kick's own emotes"),
+                }
+                tokio::time::sleep(REFUSED_RETRY * attempt).await;
+            }
+        })));
+    }
+
+    fn set_emotes(&mut self, sets: Vec<EmoteSet>, state: &mut ChatState) {
+        let own = sets.into_iter().filter(|set| !set.is_channel);
+        let (mut images, mut ids) = (EmoteMap::new(), HashMap::new());
+        for emote in own.flat_map(|set| set.emotes) {
+            if !emote.subscribers_only {
+                let image = site_chat::emote(&content::emote_url(emote.id), &emote.name);
+                images.insert(emote.name.clone(), Arc::new(image));
+                ids.insert(emote.name, emote.id);
+            }
+        }
+        self.emotes.images = Arc::new(images);
+        self.emotes.ids = ids;
+        for key in self.open.keys() {
+            if let Some(channel) = state.channel_mut(key) {
+                channel.site_emotes = self.emotes.images.clone();
+            }
+        }
+    }
+
+    /// Has Kick say what the signed-in user is in the chat `key`.
+    fn ask_standing(&mut self, key: &str) {
+        let Some(open) = self.open.get_mut(key) else {
+            return;
+        };
+        open.standing_unclear = false;
+        open.standing = None;
+        let (Some(channel), Some(me)) = (&open.channel, &self.me) else {
+            return;
+        };
+        let (site, turns, updates) = (self.site.clone(), self.turns.clone(), self.updates.clone());
+        let (slug, name) = (channel.slug.clone(), me.name.clone());
+        let (key, serial) = (key.to_owned(), open.serial);
+        open.standing = Some(Task(self.runtime.spawn(async move {
+            let member = {
+                let _turn = turns.acquire().await;
+                site.member(&slug, &name).await
+            };
+            updates.send(&key, serial, Update::Standing(name, member));
+        })));
     }
 
     /// The page of a chat's channel.
@@ -292,12 +435,17 @@ impl KickChats {
         let look_ups = look_ups(self.site.clone(), slug, self.turns.clone(), move |update| {
             updates.send(&name, serial, update);
         });
+        if let Some(channel) = state.channel_mut(&key) {
+            channel.site_emotes = self.emotes.images.clone();
+        }
         self.open.insert(
             key,
             Open {
                 serial,
                 _look_ups: Task(self.runtime.spawn(look_ups)),
                 history: None,
+                standing: None,
+                standing_unclear: false,
                 channel: None,
                 modes: Modes::default(),
                 live_event: None,
@@ -350,6 +498,9 @@ impl KickChats {
         settings: &Settings,
         emotes: &mut EmoteLoader,
     ) -> usize {
+        if let Some(sets) = self.emote_sets.1.try_iter().last() {
+            self.set_emotes(sets, state);
+        }
         let updates: Vec<_> = self.received.try_iter().collect();
         let count = updates.len();
         for (key, serial, update) in updates {
@@ -385,6 +536,7 @@ impl KickChats {
                     return;
                 }
                 // From here on the chat itself says when they change.
+                state.set_site_modes(key, crate::kick_message::room_state(&modes));
                 open.modes = modes;
                 emotes.load_kick_channel(key, user_id);
                 if let Some(before) = before {
@@ -393,6 +545,7 @@ impl KickChats {
                 if self.enter(room, key, serial) {
                     self.joined(key, state, settings);
                 }
+                self.ask_standing(key);
             }
             Update::LookedUp {
                 result: Err(err), ..
@@ -421,6 +574,28 @@ impl KickChats {
             Update::History(messages) => {
                 if let Some(about) = &open.channel {
                     crate::kick_message::add_history(state, key, &messages, about);
+                }
+            }
+            Update::Standing(name, member) => {
+                if self.me.as_ref().is_none_or(|me| me.name != name) {
+                    return;
+                }
+                let Some(channel) = state.channel_mut(key) else {
+                    return;
+                };
+                match member {
+                    // A message of theirs since says it too, and knows best.
+                    _ if channel.own_messages > 0 => {}
+                    Ok(member) if member.is_moderator.is_some() => {
+                        channel.is_mod = member.is_moderator == Some(true);
+                        channel.is_broadcaster = member.is_owner;
+                        channel.standing_known = true;
+                    }
+                    Ok(_) => open.standing_unclear = true,
+                    Err(err) => {
+                        tracing::warn!(key, %err, "Kick standing");
+                        open.standing_unclear = true;
+                    }
                 }
             }
             Update::Event(Event::WentLive { title }) => {
@@ -660,7 +835,7 @@ impl LookUp {
 
 #[cfg(test)]
 mod tests {
-    use chatterino_kick::{Sender as Author, User, UserId};
+    use chatterino_kick::{Sender as Author, SiteEmote, User, UserId};
 
     use super::*;
 
@@ -888,5 +1063,89 @@ mod tests {
         assert_eq!(text, "No Kick channel with that name.");
         assert_eq!(key(&s, "some_one"), None);
         assert!(key(&s, "someone").is_some());
+    }
+
+    fn me(id: u64, name: &str) -> Me {
+        Me {
+            user_id: UserId(id),
+            name: name.to_owned(),
+            avatar_url: None,
+        }
+    }
+
+    #[test]
+    fn who_can_moderate() {
+        let mut s = Setup::new(&[KEY]);
+        s.looked_up(KEY, Ok(found(None)));
+        let can = |s: &Setup| s.chats.can_moderate(s.state.channel(KEY).unwrap());
+        let standing = |s: &mut Setup, name: &str, member| {
+            let serial = s.chats.open[KEY].serial;
+            let update = Update::Standing(name.to_owned(), member);
+            s.chats.updates.send(KEY, serial, update);
+            s.poll();
+        };
+        let member = |is_moderator| {
+            Ok(Member {
+                is_moderator,
+                ..Member::default()
+            })
+        };
+        let sign_in = |s: &mut Setup, who: Option<Me>| s.chats.set_me(who.as_ref(), &mut s.state);
+        assert!(!can(&s), "signed out");
+
+        sign_in(&mut s, Some(me(7, "xQc")));
+        assert!(can(&s), "the streamer");
+
+        sign_in(&mut s, Some(me(8, "Mod")));
+        assert!(!can(&s), "nothing known yet");
+        standing(&mut s, "Mod", member(Some(true)));
+        assert!(can(&s));
+        // About who was signed in before.
+        standing(&mut s, "xQc", member(Some(false)));
+        assert!(can(&s));
+
+        sign_in(&mut s, Some(me(9, "Bob")));
+        assert!(!can(&s), "what was known was about someone else");
+        standing(&mut s, "Bob", member(Some(false)));
+        assert!(!can(&s));
+
+        sign_in(&mut s, Some(me(10, "Ann")));
+        standing(&mut s, "Ann", Err(SiteError::Refused(403)));
+        assert!(can(&s), "Kick didn't say");
+        let chat = s.state.channel_mut(KEY).unwrap();
+        chat.standing_known = true;
+        assert!(!can(&s), "a message of theirs had no badge");
+
+        sign_in(&mut s, None);
+        assert!(!can(&s));
+    }
+
+    #[test]
+    fn own_emotes_are_sent_as_kick_wants_them() {
+        let mut s = Setup::new(&[KEY]);
+        let emote = |id, name: &str, subscribers_only| SiteEmote {
+            id,
+            name: name.to_owned(),
+            subscribers_only,
+        };
+        let set = |is_channel, emotes| EmoteSet {
+            name: String::new(),
+            is_channel,
+            emotes,
+        };
+        let sets = vec![
+            set(true, vec![emote(1, "theirs", false)]),
+            set(
+                false,
+                vec![emote(37226, "KEKW", false), emote(2, "paid", true)],
+            ),
+        ];
+        s.chats.set_emotes(sets, &mut s.state);
+        let text = |text: &str| s.chats.with_emotes(text);
+        assert_eq!(text("so KEKW  KEKW!"), "so [emote:37226:KEKW] KEKW!");
+        assert_eq!(text("theirs paid kekw"), "theirs paid kekw");
+        let chat = s.state.channel(KEY).unwrap();
+        assert!(chat.site_emotes.contains_key("KEKW"));
+        assert_eq!(chat.site_emotes.len(), 1);
     }
 }

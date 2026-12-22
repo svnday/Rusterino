@@ -10,6 +10,7 @@
 
 mod channel;
 mod chat_settings;
+mod kick;
 mod misc;
 mod moderation;
 mod participation;
@@ -27,6 +28,7 @@ use chatterino_core::layout::SplitId;
 use chatterino_settings::keys;
 
 use crate::Session;
+pub(crate) use site::check_no_command;
 
 /// The renderer a built-in runs in: the session every command works on,
 /// and the few things only a UI can do. A hook the renderer has no UI for

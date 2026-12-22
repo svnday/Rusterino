@@ -306,6 +306,9 @@ pub struct Channel {
     pub personal_emotes: personal_emotes::SharedPersonalEmotes,
     /// The account's own Twitch emotes; every channel shares them.
     pub own_twitch_emotes: own_emotes::SharedOwnEmotes,
+    /// On other sites than Twitch: the site's own emotes that the user can
+    /// send here.
+    pub site_emotes: Arc<chatterino_providers::EmoteMap>,
     /// The channel's follower emotes, while the account follows it and
     /// isn't subscribed (`TwitchChannel::localTwitchEmotes`).
     pub follower_emotes: chatterino_providers::EmoteMap,
@@ -380,6 +383,9 @@ pub struct MessageLog {
     pub popped: u64,
     /// Messages appended at the back since the last structure change.
     pub pushed: u64,
+    /// Bumped when messages were greyed out where they are, which isn't a
+    /// structure change.
+    pub greyed_out: u64,
     /// The numbers of the channel's cold messages ([`cold::ColdLog`]):
     /// `cold_first..cold_end`. Neither ever goes down. While the channel
     /// uses cold storage, every message dropped from the front of the
@@ -396,6 +402,7 @@ impl MessageLog {
             structure: 0,
             popped: 0,
             pushed: 0,
+            greyed_out: 0,
             cold_first: 0,
             cold_end: 0,
         }
@@ -437,6 +444,7 @@ impl Channel {
             ffz_badges: FfzChannelBadges::default(),
             personal_emotes: Default::default(),
             own_twitch_emotes: Default::default(),
+            site_emotes: Arc::default(),
             follower_emotes: Default::default(),
             cheers: Default::default(),
             stack_bits: false,
@@ -704,6 +712,12 @@ impl Channel {
             cold_end: cold.end,
             ..self.log
         }
+    }
+
+    /// Notes that some messages were greyed out, for splits that merge
+    /// this chat with others.
+    pub(crate) fn messages_greyed_out(&mut self) {
+        self.log.greyed_out += 1;
     }
 
     /// Notes a change other than appending or dropping from the front.

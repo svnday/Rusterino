@@ -8,6 +8,7 @@ use chatterino_core::Message;
 use chatterino_core::completion::{CompletionSources, TabCompletion};
 use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
+use chatterino_core::platform;
 use chatterino_session::commands;
 use chatterino_settings::keys;
 use gpui::{
@@ -47,9 +48,9 @@ pub(super) struct ThreadDialog {
 impl ThreadDialog {
     pub(super) fn title(&self) -> String {
         format!(
-            "Reply Thread - @{} in #{}",
+            "Reply Thread - @{} in {}",
             self.root.sender.login.as_deref().unwrap_or_default(),
-            self.channel
+            platform::tag(&self.channel)
         )
     }
 
