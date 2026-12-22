@@ -142,6 +142,9 @@ settings! {
     SHOW_MESSAGE_LENGTH: bool = "/appearance/messages/showMessageLength", false;
     /// C++ `showSendWaitTimer`.
     SHOW_SEND_WAIT_TIMER: bool = "/appearance/messages/showSendWaitTimer", false;
+    /// Rusterino: while we're timed out or banned in a channel, its empty
+    /// input box says so, with the time left.
+    SHOW_TIMEOUT_IN_INPUT: bool = "/appearance/messages/showTimeoutInInput", true;
     /// C++ `messageOverflow`.
     MESSAGE_OVERFLOW: MessageOverflow = "/appearance/messages/messageOverflow", MessageOverflow::Highlight;
     /// C++ `wrapAsciiArt`.

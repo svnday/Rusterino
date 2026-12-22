@@ -307,6 +307,9 @@ pub struct Channel {
     /// `TwitchChannel::sendWaitEnd_`: when slow mode or a timeout lets us
     /// chat again.
     pub send_wait_until: Option<std::time::Instant>,
+    /// Rusterino: a mod timed us out or banned us here, so the input box
+    /// can say so. Twitch doesn't tell chat apps the reason.
+    pub chat_block: Option<ChatBlock>,
     /// The shared chat session this channel is in.
     pub shared_chat: shared_chat::SharedChat,
     /// How many of our own messages arrived live (for
@@ -419,6 +422,7 @@ impl Channel {
             user_colors: std::collections::HashMap::new(),
             membership: None,
             send_wait_until: None,
+            chat_block: None,
             shared_chat: shared_chat::SharedChat::default(),
             own_messages: 0,
             find_all_usernames: false,
@@ -874,6 +878,34 @@ impl Channel {
         (left > 0).then(|| format_duration_parts(left, 2))
     }
 
+    /// Rusterino: what the input box says while a timeout or ban stops
+    /// us from chatting here ("Timed out in xqc: 9m 12s left"), or `None`.
+    pub fn chat_block_text(&self, now: std::time::Instant) -> Option<String> {
+        let name = self.name.as_str();
+        match self.chat_block? {
+            ChatBlock::Banned => Some(format!("Banned from {name}")),
+            ChatBlock::TimedOut { until } => {
+                let left = until.checked_duration_since(now)?;
+                // Round up, so the last second reads "1s", not nothing.
+                let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+                (secs > 0).then(|| {
+                    format!(
+                        "Timed out in {name}: {} left",
+                        format_duration_parts(secs, 2)
+                    )
+                })
+            }
+        }
+    }
+
+    /// We were timed out for `secs` more seconds.
+    fn timed_out(&mut self, secs: u64) {
+        self.set_send_wait(secs);
+        self.chat_block = Some(ChatBlock::TimedOut {
+            until: std::time::Instant::now() + std::time::Duration::from_secs(secs),
+        });
+    }
+
     /// `parsePrivMessageInto` for our own messages: the badges tell our
     /// standing, and slow mode starts counting.
     fn own_message_seen(&mut self, m: &chatterino_twitch::ChatMessage, login: &str) {
@@ -882,6 +914,8 @@ impl Channel {
         self.is_vip = has("vip");
         self.is_staff = has("staff");
         self.set_send_wait(0);
+        // Our message got through, so any timeout or ban is over.
+        self.chat_block = None;
         if !self.has_high_rate_limit(login)
             && let Some(slow) = self.room_state.slow.filter(|&s| s > 0)
         {
@@ -1245,6 +1279,17 @@ impl Channel {
                 text,
                 msg_id,
             } if *c == self.name => {
+                // Sending was refused: we're timed out (also from before
+                // the app started) or banned.
+                match msg_id.as_deref() {
+                    Some("msg_timedout") => {
+                        if let Some(secs) = moderation::timed_out_seconds(text) {
+                            self.timed_out(secs);
+                        }
+                    }
+                    Some("msg_banned") => self.chat_block = Some(ChatBlock::Banned),
+                    _ => {}
+                }
                 // Our own login is only needed for channel-less notices.
                 if let Some(text) = moderation::notice_text(text, msg_id.as_deref(), None) {
                     self.push(Message::system(&text));
@@ -1270,6 +1315,7 @@ impl Channel {
                 // Mods and VIPs aren't held back by slow mode or timeouts.
                 if self.is_mod || self.is_vip || self.is_broadcaster {
                     self.set_send_wait(0);
+                    self.chat_block = None;
                 }
                 return false;
             }
@@ -1290,12 +1336,15 @@ impl Channel {
                 // IrcMessageHandler::handleClearChatMessage
                 let style = highlighter.moderation.stack_style;
                 let now = chrono::Local::now();
-                // We were timed out: wait it out (`setSendWait`).
-                if let (Some(user), Some(me), Some(secs)) =
-                    (target_login, highlighter.login, *duration_secs)
+                // We were timed out: wait it out (`setSendWait`). No
+                // length means a ban.
+                if let (Some(user), Some(me)) = (target_login, highlighter.login)
                     && user.eq_ignore_ascii_case(me)
                 {
-                    self.set_send_wait(secs);
+                    match *duration_secs {
+                        Some(secs) => self.timed_out(secs),
+                        None => self.chat_block = Some(ChatBlock::Banned),
+                    }
                 }
                 match target_login {
                     Some(user) => self.add_or_replace_timeout(
@@ -1346,6 +1395,15 @@ pub fn format_duration_parts(secs: u64, components: usize) -> String {
         .take(components)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Rusterino: why we can't chat in a channel right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatBlock {
+    /// Timed out until then.
+    TimedOut { until: std::time::Instant },
+    /// Banned until a mod unbans us (Twitch doesn't tell us when).
+    Banned,
 }
 
 /// Formats a timeout length the way Chatterino does: `10m`, `1h 30m`, `7d`.
@@ -2548,6 +2606,60 @@ mod tests {
         assert!(channel.is_mod && !channel.is_vip);
         channel.apply(&event("@badges=;mod=0 :tmi.twitch.tv USERSTATE #chan"));
         assert!(!channel.has_high_rate_limit("me"));
+    }
+
+    /// Our own timeouts and bans show in the input box: from CLEARCHAT
+    /// live, and from the notice when a send is refused.
+    #[test]
+    fn chat_block_follows_our_timeouts_and_bans() {
+        let mut state = ChatState::default();
+        state.set_login(Some("me"));
+        state.open("chan");
+        let feed = |state: &mut ChatState, line: &str| {
+            state.apply(&ClientEvent::Event(event(line)));
+        };
+        let now = std::time::Instant::now();
+        let text = |state: &ChatState| state.channels[0].chat_block_text(now);
+        feed(
+            &mut state,
+            "@ban-duration=600 :tmi.twitch.tv CLEARCHAT #chan :other",
+        );
+        assert_eq!(text(&state), None, "someone else's timeout");
+        feed(
+            &mut state,
+            "@ban-duration=600 :tmi.twitch.tv CLEARCHAT #chan :Me",
+        );
+        assert!(
+            text(&state).is_some_and(|t| t.starts_with("Timed out in chan: ")),
+            "{:?}",
+            text(&state)
+        );
+        let later = now + std::time::Duration::from_secs(601);
+        assert_eq!(state.channels[0].chat_block_text(later), None, "expired");
+        feed(&mut state, ":me!me@me PRIVMSG #chan :hi");
+        assert_eq!(text(&state), None, "our message got through");
+        feed(&mut state, ":tmi.twitch.tv CLEARCHAT #chan :me");
+        assert_eq!(text(&state).as_deref(), Some("Banned from chan"));
+        feed(
+            &mut state,
+            "@badges=moderator/1;mod=1 :tmi.twitch.tv USERSTATE #chan",
+        );
+        assert_eq!(text(&state), None, "modded");
+        feed(&mut state, "@badges=;mod=0 :tmi.twitch.tv USERSTATE #chan");
+        feed(
+            &mut state,
+            "@msg-id=msg_timedout :tmi.twitch.tv NOTICE #chan :You are timed out for 90 more seconds.",
+        );
+        let t = state.channels[0]
+            .chat_block_text(std::time::Instant::now())
+            .unwrap();
+        assert_eq!(t, "Timed out in chan: 1m 30s left");
+        assert!(state.channels[0].send_wait_until.is_some());
+        feed(
+            &mut state,
+            "@msg-id=msg_banned :tmi.twitch.tv NOTICE #chan :You are permanently banned from talking in chan.",
+        );
+        assert_eq!(text(&state).as_deref(), Some("Banned from chan"));
     }
 
     /// `setSendWait`: slow mode counts from our own message, timeouts

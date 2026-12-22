@@ -42,18 +42,36 @@ impl ChatWindow {
 
     /// `Split::updateInputPlaceholder`, with Technorino's channel name:
     /// shown over the empty box.
-    pub(super) fn input_placeholder(&self, split: &Split, cx: &Context<Self>) -> Option<Div> {
+    /// Rusterino: while we're timed out or banned, that and the time left
+    /// take its place.
+    pub(super) fn input_placeholder(&self, split: &Split, cx: &mut Context<Self>) -> Option<Div> {
         let name = split_channel_name(split)?;
-        if name.starts_with('/')
-            || !self
-                .session
-                .settings
-                .get(&keys::SHOW_TEXT_INPUT_PLACEHOLDER)
-            || !self.input_text(split, cx).is_empty()
+        if name.starts_with('/') || !self.input_text(split, cx).is_empty() {
+            return None;
+        }
+        let channel = (split.kind != "multi"
+            && self.session.settings.get(&keys::SHOW_TIMEOUT_IN_INPUT))
+        .then(|| self.session.state.channel(&name))
+        .flatten();
+        let blocked = channel.and_then(|c| c.chat_block_text(std::time::Instant::now()));
+        if blocked.is_some() {
+            // Count the timeout down.
+            if matches!(
+                channel.and_then(|c| c.chat_block),
+                Some(chatterino_core::ChatBlock::TimedOut { .. })
+            ) {
+                self.redraw_in_a_second(cx);
+            }
+        } else if !self
+            .session
+            .settings
+            .get(&keys::SHOW_TEXT_INPUT_PLACEHOLDER)
         {
             return None;
         }
-        let text = if split.kind == "multi" {
+        let text = if let Some(blocked) = blocked {
+            blocked
+        } else if split.kind == "multi" {
             format!("Send message in {name}...")
         } else if let Some(account) = &self.session.account {
             format!("Send message as {} in {name}...", account.login)
