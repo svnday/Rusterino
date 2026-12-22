@@ -7,11 +7,22 @@
 
 use serde_json::Value;
 
+/// A person's number on Kick; 0 if Kick didn't say. A channel and its chat
+/// have numbers of their own, so this has its own type: a mod action must
+/// never get one of those.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UserId(pub u64);
+
+impl std::fmt::Display for UserId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A person, as events name them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct User {
-    /// 0 if Kick didn't say.
-    pub id: u64,
+    pub id: UserId,
     /// As shown, e.g. `xQc`.
     pub name: String,
     pub slug: String,
@@ -340,7 +351,7 @@ fn parse_modes(data: &Value) -> Modes {
 
 fn parse_user(data: &Value) -> User {
     User {
-        id: number(&data["id"]).unwrap_or(0),
+        id: UserId(number(&data["id"]).unwrap_or(0)),
         name: text(&data["username"]),
         slug: text(&data["slug"]),
     }
@@ -349,7 +360,7 @@ fn parse_user(data: &Value) -> User {
 /// A user an action can be aimed at, so one with an ID and a name.
 fn parse_target(data: &Value) -> Option<User> {
     let user = parse_user(data);
-    (user.id != 0 && !user.name.is_empty()).then_some(user)
+    (user.id != UserId(0) && !user.name.is_empty()).then_some(user)
 }
 
 // ------------------------------------------------------------------ fields
@@ -463,7 +474,7 @@ mod tests {
         assert_eq!(m.id, "01a29bb1-03a0-7762-b2b3-cb688ed20bd4");
         assert_eq!(m.content, "hello [emote:37226:KEKW] world");
         assert_eq!(m.sent_at_ms, Some(1_797_908_399_000));
-        assert_eq!(m.sender.user.id, 42);
+        assert_eq!(m.sender.user.id, UserId(42));
         assert_eq!(m.sender.user.name, "Some_One");
         assert_eq!(m.sender.color, Some([0x93, 0xEB, 0xE0]));
         let titles: Vec<_> = m.sender.badges.iter().map(|b| b.title.as_str()).collect();
@@ -509,7 +520,7 @@ mod tests {
         // Everything else may be missing.
         let bare = json!({"id": "a", "sender": {"id": "42", "username": "x"}});
         let m = parse_message(&bare).unwrap();
-        assert_eq!(m.sender.user.id, 42);
+        assert_eq!(m.sender.user.id, UserId(42));
         assert_eq!(m.content, "");
     }
 
@@ -538,7 +549,7 @@ mod tests {
         };
         let timeout = ban(&data);
         assert_eq!(timeout.minutes, Some(10));
-        assert_eq!((timeout.user.id, timeout.by.id), (5, 6));
+        assert_eq!((timeout.user.id, timeout.by.id), (UserId(5), UserId(6)));
 
         // Without a duration, the end time tells. The clocks may differ a
         // little.
@@ -564,7 +575,7 @@ mod tests {
         });
         assert!(matches!(
             parse("UserUnbannedEvent", &unban),
-            Some(Event::Unbanned { user, was_permanent: true, .. }) if user.id == 5
+            Some(Event::Unbanned { user, was_permanent: true, .. }) if user.id == UserId(5)
         ));
     }
 

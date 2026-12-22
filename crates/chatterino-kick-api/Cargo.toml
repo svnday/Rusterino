@@ -1,0 +1,27 @@
+[package]
+name = "chatterino-kick-api"
+description = "Kick sign-in, sending and moderation for Chatterino"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chatterino-kick.workspace = true
+chatterino-providers.workspace = true
+chatterino-signin.workspace = true
+chatterino-twitch.workspace = true
+reqwest = { workspace = true, features = ["json", "query"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

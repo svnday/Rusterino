@@ -1,7 +1,8 @@
 //! Where client secrets and tokens are kept: the system's keychain
 //! (Windows Credential Manager, macOS Keychain, Secret Service on Linux).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, TryLockError};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
@@ -28,7 +29,13 @@ pub enum StoreError {
 #[derive(Clone)]
 enum Backend {
     Keychain { service: Arc<str> },
-    Memory(Arc<Mutex<HashMap<String, String>>>),
+    Memory(Arc<Memory>),
+}
+
+#[derive(Default)]
+struct Memory {
+    entries: Mutex<HashMap<String, String>>,
+    locked: Mutex<HashSet<String>>,
 }
 
 /// The entries of one service. Clones share the same entries, and so does
@@ -84,10 +91,8 @@ impl SecretStore {
             Backend::Keychain { service } => open(service, entry)
                 .and_then(|e| e.set_password(&json))
                 .map_err(describe),
-            Backend::Memory(map) => {
-                map.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(entry.to_owned(), json);
+            Backend::Memory(memory) => {
+                lock(&memory.entries).insert(entry.to_owned(), json);
                 Ok(())
             }
         }
@@ -102,10 +107,8 @@ impl SecretStore {
                     Err(err) => Err(describe(err)),
                 }
             }
-            Backend::Memory(map) => {
-                map.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(entry);
+            Backend::Memory(memory) => {
+                lock(&memory.entries).remove(entry);
                 Ok(())
             }
         }
@@ -120,13 +123,69 @@ impl SecretStore {
                     Err(err) => Err(describe(err)),
                 }
             }
-            Backend::Memory(map) => Ok(map
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(entry)
-                .cloned()),
+            Backend::Memory(memory) => Ok(lock(&memory.entries).get(entry).cloned()),
         }
     }
+
+    /// Locks `entry` for a change that takes several calls, such as trading
+    /// the saved token for the next one. `None` while someone else has the
+    /// lock, in this copy of the app or in another.
+    ///
+    /// It only keeps out those who ask for it too, and it ends with the
+    /// app, even if that crashes.
+    pub fn try_lock(&self, entry: &str) -> std::io::Result<Option<EntryLock>> {
+        let held = match &self.0 {
+            // The keychain has no locks of its own, so an empty file does it.
+            Backend::Keychain { service } => {
+                let name = format!("{service} {entry}.lock").replace(
+                    |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | '_'),
+                    "-",
+                );
+                let file = File::options()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(std::env::temp_dir().join(name))?;
+                #[expect(clippy::incompatible_msrv, reason = "the app is built with stable")]
+                match file.try_lock() {
+                    Ok(()) => Held::File(file),
+                    Err(TryLockError::WouldBlock) => return Ok(None),
+                    Err(TryLockError::Error(err)) => return Err(err),
+                }
+            }
+            Backend::Memory(memory) => {
+                if !lock(&memory.locked).insert(entry.to_owned()) {
+                    return Ok(None);
+                }
+                Held::Memory(memory.clone(), entry.to_owned())
+            }
+        };
+        Ok(Some(EntryLock(held)))
+    }
+}
+
+/// The lock on an entry, until it is dropped.
+/// See [`SecretStore::try_lock`].
+pub struct EntryLock(Held);
+
+enum Held {
+    File(File),
+    Memory(Arc<Memory>, String),
+}
+
+impl Drop for EntryLock {
+    fn drop(&mut self) {
+        match &self.0 {
+            // Closing it would do as well, but maybe not at once.
+            #[expect(clippy::incompatible_msrv, reason = "the app is built with stable")]
+            Held::File(file) => drop(file.unlock()),
+            Held::Memory(memory, entry) => drop(lock(&memory.locked).remove(entry)),
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The keychain entry, kept on this computer. The library's own default on
@@ -187,6 +246,24 @@ mod tests {
         store.forget("token").unwrap();
         store.forget("token").unwrap();
         assert_eq!(store.load::<Token>("token"), Ok(None));
+    }
+
+    #[test]
+    fn one_at_a_time() {
+        // Neither of them touches the keychain.
+        let service = format!("rusterino-test {}", std::process::id());
+        for store in [SecretStore::in_memory(), SecretStore::keychain(&service)] {
+            let lock = store.try_lock("token 7").unwrap();
+            assert!(lock.is_some());
+            assert!(store.clone().try_lock("token 7").unwrap().is_none());
+            assert!(store.try_lock("token 8").unwrap().is_some());
+            drop(lock);
+            assert!(store.try_lock("token 7").unwrap().is_some());
+        }
+        for entry in ["7", "8"] {
+            let file = format!("rusterino-test-{}-token-{entry}.lock", std::process::id());
+            std::fs::remove_file(std::env::temp_dir().join(file)).unwrap();
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::events::{
-    ChatMessage, Modes, flag, items, number, parse_message, required, text, time_ms,
+    ChatMessage, Modes, UserId, flag, items, number, parse_message, required, text, time_ms,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,7 +36,7 @@ pub enum SiteError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Channel {
     /// The broadcaster's user ID, which mod actions and 7TV use.
-    pub user_id: u64,
+    pub user_id: UserId,
     pub channel_id: u64,
     pub chatroom_id: u64,
     /// As in the link; may differ from the name asked for.
@@ -313,7 +313,7 @@ fn parse_channel(data: &Value) -> Result<Channel, SiteError> {
     let live = &data["livestream"];
     let is_live = live.is_object() && live["is_live"].as_bool() != Some(false);
     Ok(Channel {
-        user_id: id(&data["user_id"], "no user ID")?,
+        user_id: UserId(id(&data["user_id"], "no user ID")?),
         channel_id: id(&data["id"], "no channel ID")?,
         chatroom_id: id(&chatroom["id"], "no chatroom ID")?,
         name: required(&data["user"]["username"]).unwrap_or_else(|| slug.clone()),
@@ -408,7 +408,7 @@ mod tests {
     #[test]
     fn channels() {
         let c = parse_channel(&channel()).unwrap();
-        assert_eq!((c.user_id, c.channel_id, c.chatroom_id), (676, 668, 669));
+        assert_eq!((c.user_id.0, c.channel_id, c.chatroom_id), (676, 668, 669));
         assert_eq!((c.slug.as_str(), c.name.as_str()), ("xqc", "xQc"));
         assert_eq!(c.followers, Some(941_302));
         assert_eq!(

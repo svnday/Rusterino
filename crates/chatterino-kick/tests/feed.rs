@@ -580,7 +580,7 @@ async fn looks_up_channels() {
     let channel = kick.site.channel("some_one").await.unwrap();
     assert_eq!(channel.slug, "some-one");
     assert_eq!(channel.name, "Some_One");
-    assert_eq!((channel.room().chatroom_id, channel.user_id), (1, 3));
+    assert_eq!((channel.room().chatroom_id, channel.user_id.0), (1, 3));
     for name in ["nobody", "some-one/../guarded", ""] {
         assert_eq!(kick.site.channel(name).await, Err(SiteError::NotFound));
     }

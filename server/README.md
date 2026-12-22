@@ -55,8 +55,9 @@ redeploy.
 
 **Don't delete or rename the Vercel project while people use the app.** Someone
 else could then take the address, and every copy of the app would send its Kick
-login there. They couldn't use it without the secret, but they could make
-everyone's sign-in fail.
+login there. As long as a server with the same Kick app runs anywhere, they
+could use those logins. If the address is ever given up, make a new Kick app
+for the new server and delete the old one on Kick.
 
 ## Trying it
 

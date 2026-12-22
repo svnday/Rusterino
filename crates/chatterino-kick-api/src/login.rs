@@ -1,0 +1,443 @@
+//! A signed-in user, whose tokens are renewed as needed.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use chatterino_signin::{EntryLock, Secret, SecretStore, StoreError, random_state};
+use tokio::sync::watch;
+use tokio::time::timeout;
+
+use crate::error::{AuthError, Error, SignOutError};
+use crate::keep::{Entry, Kept, on_keychain_thread};
+use crate::oauth::{SignInServer, Tokens};
+
+/// If Kick refuses an access token this new, another one won't help.
+const NEW: Duration = Duration::from_secs(60);
+/// How long the app may take to close because of this.
+const CLOSING_PATIENCE: Duration = Duration::from_secs(5);
+
+/// A handle to a login; cheap to clone. All clones share the tokens, so
+/// they are only ever renewed once.
+///
+/// Other copies of the app may [keep](Self::keep_in) it in the same entry.
+/// Whichever renews it does so for all of them, and signing out in one signs
+/// out all of them, which the others notice when they next renew it.
+#[derive(Clone)]
+pub struct Login {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    server: SignInServer,
+    /// Only held for a moment, never while waiting for anything.
+    state: Mutex<State>,
+    /// Held while signing out, so that it is done once.
+    ending: tokio::sync::Mutex<()>,
+}
+
+struct State {
+    /// See [`Kept::sign_in`].
+    sign_in: String,
+    tokens: Tokens,
+    /// When this app got them, if that wasn't at the start.
+    got_at: Option<Instant>,
+    /// A refresh token that Kick said is no good any more, or that was ended.
+    over: Option<Secret>,
+    /// From now on no token is given out or saved.
+    signed_out: bool,
+    /// Where the login is kept, if it is.
+    entry: Option<Entry>,
+    /// What this login last had in there; `None` until it is in there.
+    saved: Option<Tokens>,
+    /// The renewal under way, for everyone who needs its result.
+    renewal: Option<watch::Receiver<Renewal>>,
+}
+
+/// `None` until it is done.
+type Renewal = Option<Result<Secret, Error>>;
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login").finish_non_exhaustive()
+    }
+}
+
+impl Login {
+    /// A login that was just made. It ends with the app unless it gets
+    /// [an entry](Self::keep_in).
+    pub fn new(server: SignInServer, tokens: Tokens) -> Self {
+        // Only has to be different each time.
+        let sign_in = random_state();
+        Self::with(server, Kept { sign_in, tokens }, None)
+    }
+
+    /// The login kept in `store` as `entry`, if there is one.
+    pub async fn restore(
+        server: SignInServer,
+        store: SecretStore,
+        entry: &str,
+    ) -> Result<Option<Self>, StoreError> {
+        let entry = Entry::new(store, entry);
+        let kept = on_keychain_thread({
+            let entry = entry.clone();
+            move || entry.load()
+        });
+        Ok(kept
+            .await?
+            .map(|kept| Self::with(server, kept, Some(entry))))
+    }
+
+    fn with(server: SignInServer, kept: Kept, entry: Option<Entry>) -> Self {
+        let state = Mutex::new(State {
+            saved: entry.is_some().then(|| kept.tokens.clone()),
+            entry,
+            sign_in: kept.sign_in,
+            tokens: kept.tokens,
+            got_at: None,
+            over: None,
+            signed_out: false,
+            renewal: None,
+        });
+        let ending = tokio::sync::Mutex::default();
+        Self {
+            inner: Arc::new(Inner {
+                server,
+                state,
+                ending,
+            }),
+        }
+    }
+
+    /// Keeps the login in `store` as `entry`, in place of what is there,
+    /// from now until [`Self::sign_out`]. If this fails, it is tried again
+    /// with every renewal and by [`Self::settle`].
+    ///
+    /// The entry must be for this user alone. It is only ever removed by
+    /// signing out.
+    pub async fn keep_in(&self, store: SecretStore, entry: &str) -> Result<(), StoreError> {
+        {
+            let mut state = self.inner.state();
+            state.entry = Some(Entry::new(store, entry));
+            state.saved = None;
+        }
+        let _lock = self.inner.lock().await;
+        self.inner.save().await
+    }
+
+    /// Whether the user allowed this scope.
+    pub fn allows(&self, scope: &str) -> bool {
+        self.inner.state().tokens.allows(scope)
+    }
+
+    /// Whether it was signed out, here or in another copy of the app.
+    pub fn is_signed_out(&self) -> bool {
+        self.inner.state().signed_out
+    }
+
+    /// Whether it makes sense to ask for another access token than this one,
+    /// which Kick just answered 401 to.
+    pub(crate) fn can_replace(&self, refused: &Secret) -> bool {
+        let state = self.inner.state();
+        *refused != state.tokens.access || state.got_at.is_none_or(|at| at.elapsed() >= NEW)
+    }
+
+    /// The access token to use. `refused` is one that Kick just answered
+    /// 401 to, which is replaced even if it should still be good.
+    pub(crate) async fn access(&self, refused: Option<&Secret>) -> Result<Secret, Error> {
+        let mut renewal = {
+            let mut state = self.inner.state();
+            if state.signed_out {
+                return Err(Error::SignedOut);
+            }
+            if refused != Some(&state.tokens.access) && !state.tokens.is_expired() {
+                let access = state.tokens.access.clone();
+                if state.tokens.is_stale() {
+                    // Still good, so there is no need to wait.
+                    self.inner.renewal(&mut state, None);
+                }
+                return Ok(access);
+            }
+            self.inner.renewal(&mut state, refused)
+        };
+        // Everyone waiting shares the result, a failure too: a pile of mod
+        // actions must not each try again.
+        let result = match renewal.wait_for(Option::is_some).await {
+            Ok(done) => done.clone().unwrap_or(Err(Error::SignedOut)),
+            Err(_) => Err(AuthError::Interrupted.into()),
+        };
+        if self.inner.state().signed_out {
+            return Err(Error::SignedOut);
+        }
+        result
+    }
+
+    /// Finishes what is under way, for a moment before the app closes: a
+    /// renewal, whose new tokens would be lost, or signing out. So this is
+    /// for a login that was just signed out too. Takes 5 seconds at most.
+    pub async fn settle(&self) {
+        let inner = &self.inner;
+        let work = async {
+            inner.renewed().await;
+            if inner.state().is_unsaved() {
+                let _lock = inner.lock().await;
+                inner.save().await.map_err(SignOutError::Keychain)?;
+            }
+            if inner.state().signed_out {
+                inner.clone().end().await?;
+            }
+            Ok::<_, SignOutError>(())
+        };
+        match timeout(CLOSING_PATIENCE, work).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!("Couldn't finish with the Kick login: {err}"),
+            Err(_) => tracing::warn!("Couldn't finish with the Kick login in time"),
+        }
+    }
+
+    /// Signs out. As soon as this is called, nothing new is done with this
+    /// login; the future then removes it from the keychain and ends it on
+    /// Kick's side.
+    pub fn sign_out(&self) -> impl Future<Output = Result<(), SignOutError>> + Send + use<> {
+        let inner = self.inner.clone();
+        inner.state().signed_out = true;
+        async move {
+            // In its own task, so that it is done to the end.
+            let ending = tokio::spawn(inner.end());
+            let broke = SignOutError::Kick(AuthError::Interrupted);
+            ending.await.unwrap_or(Err(broke))
+        }
+    }
+}
+
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps other copies of the app from changing the entry meanwhile.
+    async fn lock(&self) -> Option<EntryLock> {
+        let entry = self.state().entry.clone()?;
+        entry.lock().await
+    }
+
+    /// The renewal under way, or a new one.
+    fn renewal(
+        self: &Arc<Self>,
+        state: &mut State,
+        refused: Option<&Secret>,
+    ) -> watch::Receiver<Renewal> {
+        // One that broke off has hung up.
+        if let Some(renewal) = &state.renewal
+            && renewal.has_changed().is_ok()
+        {
+            return renewal.clone();
+        }
+        let (done, renewal) = watch::channel(None);
+        state.renewal = Some(renewal.clone());
+        let (inner, refused) = (self.clone(), refused.cloned());
+        // In its own task: if whoever asked gave up halfway, Kick would have
+        // replaced the tokens and the new ones would be lost.
+        tokio::spawn(async move {
+            let result = inner.renew(refused).await;
+            inner.state().renewal = None;
+            done.send_replace(Some(result));
+        });
+        renewal
+    }
+
+    /// Waits for the renewal under way, if there is one.
+    async fn renewed(&self) {
+        let renewal = self.state().renewal.clone();
+        if let Some(mut renewal) = renewal {
+            let _ = renewal.wait_for(Option::is_some).await;
+        }
+    }
+
+    async fn renew(self: &Arc<Self>, refused: Option<Secret>) -> Result<Secret, Error> {
+        // To the end, so that two copies of the app never use the same
+        // refresh token: it is only good once.
+        let _lock = self.lock().await;
+        if let Err(err) = self.look().await {
+            // Ours is as good as any, then.
+            tracing::warn!("Couldn't read the Kick login: {err}");
+        }
+        let old = {
+            let state = self.state();
+            if state.signed_out {
+                None
+            } else if refused.as_ref() != Some(&state.tokens.access) && !state.tokens.is_stale() {
+                // Another copy did it.
+                return Ok(state.tokens.access.clone());
+            } else if state.over.as_ref() == Some(&state.tokens.refresh) {
+                return Err(AuthError::Expired.into());
+            } else {
+                Some(state.tokens.clone())
+            }
+        };
+        if let Some(old) = old {
+            match self.server.refresh(&old.refresh).await {
+                Ok(mut new) => {
+                    if new.scopes.is_empty() {
+                        new.scopes = old.scopes;
+                    }
+                    let mut state = self.state();
+                    state.tokens = new;
+                    state.got_at = Some(Instant::now());
+                }
+                Err(err) => {
+                    if err == AuthError::Expired {
+                        self.state().over = Some(old.refresh);
+                    }
+                    return Err(err.into());
+                }
+            }
+            if let Err(err) = self.save().await {
+                tracing::warn!("Couldn't save the renewed Kick login: {err}");
+            }
+        }
+        let state = self.state();
+        if state.signed_out {
+            // Maybe in another copy, and then nobody else ends these tokens.
+            tokio::spawn(self.clone().end());
+            return Err(Error::SignedOut);
+        }
+        Ok(state.tokens.access.clone())
+    }
+
+    /// Takes over what other copies of the app did with the login since.
+    async fn look(self: &Arc<Self>) -> Result<(), StoreError> {
+        let inner = self.clone();
+        on_keychain_thread(move || {
+            let Some(entry) = inner.state().entry.clone() else {
+                return Ok(());
+            };
+            let theirs = entry.load()?;
+            inner.state().catch_up(theirs);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Saves the tokens if they aren't yet.
+    async fn save(self: &Arc<Self>) -> Result<(), StoreError> {
+        let inner = self.clone();
+        on_keychain_thread(move || {
+            let (entry, was_kept) = {
+                let state = inner.state();
+                let Some(entry) = state.entry.clone().filter(|_| state.is_unsaved()) else {
+                    return Ok(());
+                };
+                (entry, state.saved.is_some())
+            };
+            if was_kept {
+                // Never bring back a login that was signed out elsewhere.
+                let theirs = entry.load()?;
+                inner.state().catch_up(theirs);
+            }
+            let kept = {
+                let state = inner.state();
+                if !state.is_unsaved() {
+                    return Ok(());
+                }
+                Kept {
+                    sign_in: state.sign_in.clone(),
+                    tokens: state.tokens.clone(),
+                }
+            };
+            entry.save(&kept)?;
+            inner.state().saved = Some(kept.tokens);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Removes the login from the keychain. One that someone signed in to
+    /// since stays.
+    async fn forget(self: &Arc<Self>) -> Result<(), StoreError> {
+        let inner = self.clone();
+        on_keychain_thread(move || {
+            let Some(entry) = inner.state().entry.clone() else {
+                return Ok(());
+            };
+            match entry.load() {
+                Ok(theirs) => inner.state().catch_up(theirs),
+                // Whatever it is, nobody can use it.
+                Err(StoreError::Unreadable) => {}
+                Err(err) => return Err(err),
+            }
+            if inner.state().saved.is_some() {
+                entry.forget()?;
+            }
+            inner.state().leave();
+            Ok(())
+        })
+        .await
+    }
+
+    /// The part of signing out that takes a while. Does what is still to be
+    /// done of it.
+    async fn end(self: Arc<Self>) -> Result<(), SignOutError> {
+        let _once = self.ending.lock().await;
+        // It may bring new tokens, which are then the ones to end.
+        self.renewed().await;
+        let forgotten = {
+            let _lock = self.lock().await;
+            self.forget().await
+        };
+        let refresh = {
+            let state = self.state();
+            let refresh = state.tokens.refresh.clone();
+            (state.over.as_ref() != Some(&refresh)).then_some(refresh)
+        };
+        let ended = match refresh {
+            Some(refresh) => {
+                let ended = self.server.revoke(&refresh).await;
+                if ended.is_ok() {
+                    self.state().over = Some(refresh);
+                }
+                ended
+            }
+            None => Ok(()),
+        };
+        match (forgotten, ended) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Ok(()), Err(kick)) => Err(SignOutError::Kick(kick)),
+            (Err(keychain), Ok(())) => Err(SignOutError::Keychain(keychain)),
+            (Err(keychain), Err(kick)) => Err(SignOutError::Both(keychain, kick)),
+        }
+    }
+}
+
+impl State {
+    fn is_unsaved(&self) -> bool {
+        self.entry.is_some() && !self.signed_out && self.saved.as_ref() != Some(&self.tokens)
+    }
+
+    /// Takes over what the entry has now, if another copy of the app
+    /// changed it: it renewed the login, signed in anew or signed out.
+    fn catch_up(&mut self, theirs: Option<Kept>) {
+        let Some(saved) = &self.saved else {
+            // It is about someone else's login, to be replaced by this one.
+            return;
+        };
+        // After signing out, a new one is none of this login's business.
+        let theirs = theirs.filter(|new| !self.signed_out || new.sign_in == self.sign_in);
+        let Some(theirs) = theirs else {
+            self.signed_out = true;
+            self.leave();
+            return;
+        };
+        if theirs.tokens != *saved {
+            self.sign_in = theirs.sign_in;
+            self.tokens = theirs.tokens.clone();
+            self.got_at = Some(Instant::now());
+        }
+        self.saved = Some(theirs.tokens);
+    }
+
+    /// The entry isn't this login's any more.
+    fn leave(&mut self) {
+        self.entry = None;
+        self.saved = None;
+    }
+}
