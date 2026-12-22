@@ -7,6 +7,8 @@
 //! (`youtube:@handle`, `kick:name`), so the same streamer's chats on two
 //! sites never mix. Twitch logins can't contain a `:`.
 
+use chatterino_providers::{ImageSet, site_badges};
+
 /// A site whose chat a split can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Platform {
@@ -79,6 +81,16 @@ impl Platform {
             Self::YouTube => include_bytes!("../../../resources/platforms/youtube.svg"),
             Self::Kick => include_bytes!("../../../resources/platforms/kick.svg"),
         }
+    }
+
+    /// The same logo as an image to go among a message's badges.
+    pub fn logo_image(self) -> ImageSet {
+        let url = match self {
+            Self::Twitch => site_badges::TWITCH,
+            Self::YouTube => site_badges::YOUTUBE,
+            Self::Kick => site_badges::KICK,
+        };
+        ImageSet::fitted(url.to_owned(), 18.0)
     }
 
     /// The key of the chat named `id` on this site.

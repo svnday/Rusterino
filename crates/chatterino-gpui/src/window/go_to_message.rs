@@ -20,6 +20,16 @@ impl ChatWindow {
         message_id: &str,
         cx: &mut Context<Self>,
     ) {
+        // A multi-channel split scrolls itself: it has the message too.
+        if self
+            .split_by_id(from)
+            .and_then(|split| self.merged.of(split))
+            .is_some_and(|merged| merged.find_message(message_id).is_some())
+        {
+            self.scroll_to_message(from, message_id);
+            cx.notify();
+            return;
+        }
         if self
             .session
             .state
@@ -50,13 +60,13 @@ impl ChatWindow {
             });
         }
         self.select_window(window);
-        self.scroll_to_message(split, channel, message_id);
+        self.scroll_to_message(split, message_id);
         cx.notify();
     }
 
     /// Puts the message at the top of `split`'s view.
-    fn scroll_to_message(&mut self, split: SplitId, channel: &str, message_id: &str) {
-        let Some(channel) = self.session.state.channel(channel) else {
+    fn scroll_to_message(&mut self, split: SplitId, message_id: &str) {
+        let Some(channel) = self.shown_channel(split) else {
             return;
         };
         let Some(view) = self.splits.get(&split) else {

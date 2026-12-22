@@ -6,6 +6,6 @@ version = 1
 [[annotations]]
 # The sites' own logos, only used to say which site a chat is on. The
 # trademarks are their owners'.
-path = "*.svg"
+path = ["*.svg", "*.png"]
 SPDX-FileCopyrightText = "Simple Icons contributors <https://simpleicons.org>"
 SPDX-License-Identifier = "CC0-1.0"

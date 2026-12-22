@@ -14,7 +14,7 @@ use std::rc::Rc;
 use chatterino_core::layout::SplitId;
 use gpui::{Bounds, ClipboardItem, Context, Pixels, Point};
 
-use super::{ChatWindow, split_channel_name};
+use super::{ChatWindow, shown_channel_name};
 use crate::message::{Assets, OnLayout, row_texts};
 
 /// Before item `item` of message `seq`'s row.
@@ -331,7 +331,7 @@ impl ChatWindow {
         let Some(selection) = &self.selection else {
             return;
         };
-        let channel = self.split_channel(selection.split).map(|c| c.name.as_str());
+        let channel = self.shown_channel(selection.split).map(|c| c.name.as_str());
         let span = self
             .splits
             .get(&selection.split)
@@ -362,7 +362,7 @@ impl ChatWindow {
         clicks: usize,
         cx: &mut Context<Self>,
     ) {
-        let channel = self.split_channel(split).map(|c| c.name.clone());
+        let channel = self.shown_channel(split).map(|c| c.name.clone());
         let picked = click_places(&self.layouts, split, point, clicks);
         let ends = picked.or_else(|| self.place_in(split, point).map(|p| (p, p)));
         self.selection = ends
@@ -461,7 +461,7 @@ impl ChatWindow {
             .flat_map(|window| &window.tabs)
             .flat_map(|tab| tab.splits.splits())
             .find(|s| s.id == split)
-            .and_then(split_channel_name)?;
+            .and_then(shown_channel_name)?;
         let on_action = Self::on_action(split, cx);
         // The same items the split draws, moderation buttons included.
         let moderation = self.split_moderation(split);
@@ -473,7 +473,7 @@ impl ChatWindow {
         .for_channel(live);
         let style = &*style;
         let view = self.splits.get(&split)?;
-        let channel = self.session.state.channel(&channel_name)?;
+        let channel = self.merged.channel(&self.session.state, &channel_name)?;
         let mut lines = Vec::new();
         for index in span.from.0..=span.to.0.min(view.index.len().saturating_sub(1)) {
             let Some(message) = view.index.message(channel, index) else {
@@ -490,6 +490,7 @@ impl ChatWindow {
                 images: &mut self.images,
                 badges: &self.session.emotes.badges,
                 channel: &channel_name,
+                marks: view.marks,
             };
             let texts = row_texts(&message, style, &mut assets);
             let end = range.end.min(texts.len());

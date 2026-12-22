@@ -16,7 +16,7 @@ use chatterino_session::{commands, link_info, message_menu};
 
 use super::manage::PromptKind;
 
-use super::{ChatWindow, split_channel_name};
+use super::{ChatWindow, merged, shown_channel_name, split_channel_name};
 use crate::message::{ChatAction, OnAction, theme_color};
 
 /// The open right-click menu.
@@ -152,7 +152,19 @@ impl ChatWindow {
             .any(|s| s.id == split && s.moderation_mode)
     }
 
-    /// The channel `split` shows.
+    /// The channel whose messages `split` shows: the merged one of a
+    /// multi-channel split.
+    pub(super) fn shown_channel(&self, split: SplitId) -> Option<&Channel> {
+        let name = shown_channel_name(self.split_by_id(split)?)?;
+        self.merged.channel(&self.session.state, &name)
+    }
+
+    /// The chat an action on message `id` of `split` is about.
+    pub(super) fn message_channel(&self, split: SplitId, id: &str) -> Option<String> {
+        merged::message_channel(self.split_by_id(split)?, &self.session.state, id)
+    }
+
+    /// The channel `split` is about: the context of a multi-channel split.
     pub(super) fn split_channel(&self, split: SplitId) -> Option<&Channel> {
         let name = self
             .session
@@ -167,7 +179,7 @@ impl ChatWindow {
     }
 
     fn split_message(&self, split: SplitId, seq: u64) -> Option<std::sync::Arc<Message>> {
-        let channel = self.split_channel(split)?;
+        let channel = self.shown_channel(split)?;
         let view = self.splits.get(&split)?;
         view.index.message(channel, view.index.find(seq)?)
     }
@@ -176,10 +188,15 @@ impl ChatWindow {
     /// is possible (`ChannelView::canReplyToMessages`).
     fn reply_items(&self, split: SplitId, msg: &Message) -> Vec<(SharedString, Item, bool)> {
         let mut items = Vec::new();
-        let Some(channel) = self.split_channel(split) else {
+        // In a multi-channel split, the chat that holds the message.
+        let own = match &msg.id {
+            Some(id) => self.message_channel(split, &id.text()),
+            None => self.split_channel_name(split),
+        };
+        let Some(channel) = own.and_then(|name| self.session.state.channel(&name)) else {
             return items;
         };
-        if channel.is_special() && !channel.name.starts_with("/multi:") {
+        if channel.is_special() {
             return items;
         }
         let root = channel.thread_of(msg).map(|t| &*t.root);
@@ -242,7 +259,7 @@ impl ChatWindow {
             ChatAction::OpenLink(url) => open_url(&link_info::open_url(&url)),
             ChatAction::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             ChatAction::AutoMod { allow, id } => {
-                let Some(channel) = self.split_channel(split).map(|c| c.name.clone()) else {
+                let Some(channel) = self.message_channel(split, &id) else {
                     return;
                 };
                 let Some(user_id) = self.session.account.as_ref().map(|a| a.user_id.clone()) else {
@@ -267,7 +284,7 @@ impl ChatWindow {
                 text,
             } => {
                 use chatterino_core::commands::{Command, MessageVars, exec_custom_command};
-                let Some(channel) = self.split_channel(split).map(|c| c.name.clone()) else {
+                let Some(channel) = self.message_channel(split, &message_id) else {
                     return;
                 };
                 let mut env = commands::command_env(&self.session, &channel);
@@ -283,7 +300,7 @@ impl ChatWindow {
             }
             ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::GoToMessage { message_id } => {
-                if let Some(channel) = self.split_channel_name(split) {
+                if let Some(channel) = self.message_channel(split, &message_id) {
                     self.go_to_message(split, &channel, &message_id, cx);
                 }
             }
@@ -310,8 +327,10 @@ impl ChatWindow {
             ChatAction::Reply { message_id } => {
                 self.set_input_reply(split, &message_id, window, cx);
             }
-            ChatAction::UserCard { login } => {
-                let channel = self.split_channel_name(split).unwrap_or_default();
+            ChatAction::UserCard { login, mut channel } => {
+                if channel.is_empty() {
+                    channel = self.split_channel_name(split).unwrap_or_default();
+                }
                 self.open_user_card(split, &login, &channel, cx);
             }
             ChatAction::ViewThread { root_id } => self.open_reply_thread(split, &root_id, cx),

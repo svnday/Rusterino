@@ -193,11 +193,7 @@ impl ChatterinoApp {
             }
             SplitCommand::ChatterList => self.open_chatter_list(id),
             SplitCommand::ClearMessages => {
-                let merged = (split.kind == "multi")
-                    .then(|| self.multi.get(&id))
-                    .flatten()
-                    .map(|m| &m.channel);
-                let shown = merged.or_else(|| {
+                let shown = self.multi.of(split).or_else(|| {
                     split_channel_name(split)
                         .as_deref()
                         .and_then(|n| self.session.state.channel(n))

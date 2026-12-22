@@ -93,7 +93,7 @@ impl ChatWindow {
         let highlights = !settings.get(&keys::HIDE_SCROLLBAR_HIGHLIGHTS);
         let marker = self.paint.last_read_color();
         // No marks in special channels (mentions and the like).
-        let channel = self.session.state.channel(channel)?;
+        let channel = self.merged.channel(&self.session.state, channel)?;
         let ignore = channel.is_special() && !channel.name.starts_with("/multi:");
         let view = self.splits.get(&split)?;
         if highlights && !ignore {
