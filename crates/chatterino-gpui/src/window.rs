@@ -908,6 +908,7 @@ impl ChatWindow {
                     tracing::error!("could not restart: {err}");
                     return;
                 }
+                self.app_quits();
                 cx.quit();
             }
             Err(err) => tracing::error!("could not find the app to restart: {err}"),
