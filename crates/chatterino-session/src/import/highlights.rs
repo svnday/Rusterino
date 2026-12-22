@@ -442,7 +442,7 @@ impl Channels {
     /// `pattern`. `None` when there is no channel left it could work in, or
     /// the pattern isn't valid here.
     fn filter(&self, what: &str, pattern: &str, case_sensitive: bool) -> Option<Kind> {
-        if !is_valid(pattern) {
+        if !is_valid(pattern, case_sensitive) {
             return None;
         }
         let condition = format!("{what} match {}", regex_literal(pattern, case_sensitive));
@@ -466,11 +466,11 @@ const OTHERS_TEXT: &str = "!author.self && message.content";
 
 /// Whether `pattern` works as a regex here. In a filter one that doesn't
 /// just never matches.
-fn is_valid(pattern: &str) -> bool {
+fn is_valid(pattern: &str, case_sensitive: bool) -> bool {
     Highlight::user_defined(Kind::Message {
         pattern: pattern.to_owned(),
         regex: Some(true),
-        case_sensitive: Some(true),
+        case_sensitive: Some(case_sensitive),
     })
     .can_match()
 }
@@ -483,8 +483,7 @@ fn names<'a>(targets: impl Iterator<Item = &'a str>) -> Vec<String> {
         // Saved without a site, it's the channel of that name on any.
         let (site, name) = target.split_once(':').unwrap_or(("any", target));
         let name = name.trim_start_matches(['#', '@']).to_lowercase();
-        let valid = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
-        if name.is_empty() || !name.chars().all(valid) {
+        if name.is_empty() || !name.chars().all(chatterino_youtube::is_name_char) {
             continue;
         }
         let site = site.to_lowercase();
@@ -514,9 +513,10 @@ fn word_list(entry: Entry, sounds: &Sounds, found: &mut Highlights) {
     }
     let name = entry.text("name").trim();
     let shown = if name.is_empty() { terms[0] } else { name };
+    let case_sensitive = entry.flag("case").unwrap_or(false);
     let patterns = if entry.flag("regex").unwrap_or(false) {
         let all = terms.len();
-        terms.retain(|term| is_valid(term));
+        terms.retain(|term| is_valid(term, case_sensitive));
         match all - terms.len() {
             0 => {}
             _ if terms.is_empty() => {
@@ -532,14 +532,12 @@ fn word_list(entry: Entry, sounds: &Sounds, found: &mut Highlights) {
         }
         let (own, joined): (Vec<&str>, Vec<&str>) =
             terms.into_iter().partition(|term| needs_its_groups(term));
-        let joined: Vec<_> = joined.iter().map(|term| format!("(?:{term})")).collect();
-        let joined = (!joined.is_empty()).then(|| joined.join("|"));
-        let own = own.into_iter().map(str::to_owned);
-        joined.into_iter().chain(own).collect()
+        let mut patterns = join(&joined, case_sensitive);
+        patterns.extend(own.into_iter().map(str::to_owned));
+        patterns
     } else {
         vec![words(&terms)]
     };
-    let case_sensitive = entry.flag("case").unwrap_or(false);
     let platform = entry.text("platform").to_lowercase();
     let site = if platform.is_empty() || platform == "all" {
         "any"
@@ -574,11 +572,32 @@ fn word_list(entry: Entry, sounds: &Sounds, found: &mut Highlights) {
         let outcome = outcome.clone();
         let added = found.add(kind, shown, shown, outcome, |found| &mut found.phrases);
         let Some(added) = added else {
-            // The channels are the same for all of them.
+            // There is no channel for it, and they're the same for all.
             return;
         };
         added.enabled = entry.flag("enabled").filter(|on| !on);
     }
+}
+
+/// As few regexes as possible for any of `terms`, which are valid by
+/// themselves. Joined they may not be: there is a limit to a regex's size,
+/// and a comment in one would go on into the next.
+fn join(terms: &[&str], case_sensitive: bool) -> Vec<String> {
+    let [first, rest @ ..] = terms else {
+        return Vec::new();
+    };
+    if rest.is_empty() {
+        return vec![(*first).to_owned()];
+    }
+    let grouped: Vec<_> = terms.iter().map(|term| format!("(?:{term})")).collect();
+    let joined = grouped.join("|");
+    if is_valid(&joined, case_sensitive) {
+        return vec![joined];
+    }
+    let (left, right) = terms.split_at(terms.len() / 2);
+    let mut patterns = join(left, case_sensitive);
+    patterns.extend(join(right, case_sensitive));
+    patterns
 }
 
 fn needs_its_groups(pattern: &str) -> bool {
@@ -699,6 +718,9 @@ mod tests {
             let names = names([any].into_iter());
             assert_eq!(names[..3], ["both", "kick:both", "youtube:@both"]);
         }
+        let names = names(["youtube:@한국", "youtube:l·l", "youtube:a\"b"].into_iter());
+        assert_eq!(names.len(), 6);
+        assert!(names.contains(&"youtube:@한국".to_owned()));
     }
 
     /// The highlights for one entry of `list` in Moltorino's settings.
@@ -760,6 +782,11 @@ mod tests {
         let except = &except.phrases[0];
         assert!(matches(except, "forsen", "a", "give.away"));
         assert!(!matches(except, "youtube:@some.one", "a", "give.away"));
+        let except =
+            phrase(json!({ "channelScope": "except", "channelTargets": ["youtube:한국"] }));
+        let except = &except.phrases[0];
+        assert!(matches(except, "forsen", "a", "give.away"));
+        assert!(!matches(except, "youtube:@한국", "a", "give.away"));
         let elsewhere =
             phrase(json!({ "channelScope": "only", "channelTargets": ["tiktok:forsen"] }));
         assert!(elsewhere.phrases.is_empty());
@@ -789,6 +816,20 @@ mod tests {
             assert!(sets_off("a barbaz") && sets_off("aaaaaa") && sets_off("12345"));
             assert!(!sets_off("abcde"));
             assert_eq!(found.left_out, ["1 regex of the word list \"Spam\""]);
+        }
+        // Too much for one regex, and one that doesn't end where it seems to.
+        let mut terms: Vec<_> = (0..300).map(|i| format!(r"buy\s+\w+{i}\s+now")).collect();
+        terms.push("(?x) free \\s+ nitro # scam".to_owned());
+        terms.push(r"(.)\1{4,}".to_owned());
+        let terms: Vec<_> = terms.iter().map(String::as_str).collect();
+        for channels in [&[][..], &["forsen"]] {
+            let found = list(channels, &terms);
+            assert_eq!(found.left_out, [""; 0]);
+            assert!(found.phrases.len() < 20, "{}", found.phrases.len());
+            for text in ["buy x0 now", "buy x299 now", "free  nitro", "aaaaa"] {
+                let mut all = found.phrases.iter();
+                assert!(all.any(|h| matches(h, "forsen", "a", text)), "{text}");
+            }
         }
         let none = list(&[], &["[z-a]"]);
         assert!(none.phrases.is_empty());

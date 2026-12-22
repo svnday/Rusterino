@@ -25,6 +25,8 @@ in the next stable release.
 - **Two new things for filters** (both renderers): `author.self` is true for
   your own messages, and `author.login` is the account name where `author.name`
   is the display name.
+- **Kick and YouTube chats can be muted** (both renderers): "Mute highlight
+  sounds" is in their split menu too, under More.
 - **`/completeprediction --choice`** finds the outcome in any case, and by its
   first letters when only one fits (both renderers).
 - **Center tab names** (both renderers): Settings > General > Interface has a

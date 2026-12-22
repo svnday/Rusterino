@@ -24,5 +24,5 @@ pub use chat::{Chat, Event};
 pub use client::{Client, Error};
 pub use page::{Status, Stream};
 pub use parser::{Batch, Continuation, parse_response};
-pub use source::Source;
+pub use source::{Source, is_name_char};
 pub use types::{Action, Author, Emoji, Kind, MemberBadge, Message, Run};

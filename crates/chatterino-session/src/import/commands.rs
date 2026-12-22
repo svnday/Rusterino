@@ -85,6 +85,16 @@ fn runs(names: &[String], text: &str) -> bool {
     })
 }
 
+/// Whether `text` has a placeholder that only Moltorino fills in. Here it
+/// would be sent to the chat as it is.
+fn has_unknown(text: &str) -> bool {
+    static UNKNOWN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\{(user\.(display_name|id|last_message\.(id|text))|time)(;[^}]*)?\}")
+            .expect("valid regex")
+    });
+    UNKNOWN.is_match(text)
+}
+
 impl Converter {
     pub fn new(source: &Source) -> Self {
         let mut converter = Self {
@@ -123,7 +133,7 @@ impl Converter {
         if used == Use::Button && first == "/pin" {
             return self.convert(text, used);
         }
-        if runs(&self.missing, text) {
+        if runs(&self.missing, text) || has_unknown(text) {
             return None;
         }
         if runs(&self.custom, text) {
@@ -134,12 +144,7 @@ impl Converter {
 
     /// `None` for a text that does something else here, or nothing.
     fn convert(&self, text: &str, used: Use) -> Option<String> {
-        // Filled in by Moltorino alone; here they would stay as they are.
-        static UNKNOWN: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"\{(user\.(display_name|id|last_message\.(id|text))|time)(;[^}]*)?\}")
-                .expect("valid regex")
-        });
-        if UNKNOWN.is_match(text) {
+        if has_unknown(text) {
             return None;
         }
         let text = text.trim();
@@ -332,6 +337,8 @@ mod tests {
             ("/ban id:{user.id}", None),
             ("/me {time;now}", None),
             ("/mine {msg.id}", Some("/mine {msg.id}")),
+            ("/mine {user.id}", None),
+            ("/mine {user.display_name}", None),
             ("so true {user.name}", Some("so true {user.name}")),
             // A command that doesn't come over.
             ("go {user.name}", None),
