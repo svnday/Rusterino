@@ -243,6 +243,11 @@ pub fn layout() -> Vec<Item> {
         .tooltip("What a tab group shows next to its name: its channel count, only its live count, or live out of total."),
     );
     l.add(
+        Widget::checkbox("Show tab group colors", &keys::SHOW_TAB_GROUP_COLORS).tooltip(
+            "When disabled, tab groups and their tabs look like any other tab.\nTo change one group only, right-click it and use Group Color.",
+        ),
+    );
+    l.add(
         Widget::checkbox("Extend wrapped tabs", &keys::GROW_WRAPPED_NOTEBOOK_LINES).tooltip(
             "When horizontal tabs are wrapped, extend the line for the whole width of the window.",
         ),

@@ -956,13 +956,16 @@ impl ChatWindow {
         } else {
             line_color
         };
-        // Each group has its own color: its item and its tabs carry it.
-        let line_color = match &info.group {
-            Some(name) if !(shape == TabShape::Pill && info.selected) => {
-                tab_groups::group_color(&self.session.settings.get(&keys::TAB_GROUP_COLORS), name)
-            }
-            _ => line_color,
-        };
+        // Each group has its own color, unless it is turned off: its item
+        // and its tabs carry it.
+        let settings = &self.session.settings;
+        let group_color = info
+            .group
+            .as_ref()
+            .filter(|_| !(shape == TabShape::Pill && info.selected))
+            .filter(|_| settings.get(&keys::SHOW_TAB_GROUP_COLORS))
+            .and_then(|name| tab_groups::group_color(&settings.get(&keys::TAB_GROUP_COLORS), name));
+        let line_color = group_color.unwrap_or(line_color);
         // A group holding the selected tab still shows its other tabs'
         // unread state in its text.
         let text_color = theme_color(match info.highlight {

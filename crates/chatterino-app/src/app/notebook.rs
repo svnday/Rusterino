@@ -215,8 +215,9 @@ struct MenuInfo {
     vertical: bool,
     /// The tab groups in use.
     groups: Vec<String>,
-    /// The colors chosen for tab groups (the setting's JSON).
-    group_colors: String,
+    /// The colors chosen for tab groups (the setting's JSON); `None` when
+    /// groups have no colors.
+    group_colors: Option<String>,
 }
 
 impl NotebookUi {
@@ -230,6 +231,14 @@ impl NotebookUi {
 }
 
 impl ChatterinoApp {
+    /// The colors chosen for tab groups, unless they are turned off.
+    fn group_colors(&self) -> Option<String> {
+        let settings = &self.session.settings;
+        settings
+            .get(&keys::SHOW_TAB_GROUP_COLORS)
+            .then(|| settings.get(&keys::TAB_GROUP_COLORS))
+    }
+
     /// `/appearance/tabVisibility` plus "Hide all tabs".
     fn tab_visibility(&self) -> Visibility {
         if self.notebook.tabs_hidden {
@@ -400,13 +409,13 @@ impl ChatterinoApp {
             }),
             vertical: location.is_vertical(),
             groups: tab_groups::group_names(&self.window().tabs),
-            group_colors: self.session.settings.get(&keys::TAB_GROUP_COLORS),
+            group_colors: self.group_colors(),
         };
         let style = TabStyleInfo {
             location,
             show_x: self.session.settings.get(&keys::SHOW_TAB_CLOSE_BUTTON),
             show_live: self.session.settings.get(&keys::SHOW_TAB_LIVE),
-            group_colors: self.session.settings.get(&keys::TAB_GROUP_COLORS),
+            group_colors: self.group_colors(),
             compact: self.session.settings.get(&keys::TAB_STYLE) == TabStyle::Compact,
             focused: ui.input(|i| i.viewport().focused.unwrap_or(true)),
             font: egui::TextStyle::Body.resolve(ui.style()),
@@ -1168,9 +1177,14 @@ impl ChatterinoApp {
                 colors.backgrounds.unfocused
             }),
         );
-        let line = if let Some(group) = tab.group.as_deref() {
-            // Each group has its own color.
-            tab_groups::group_color(&style.group_colors, group)
+        // Each group has its own color, unless it is turned off.
+        let group_color = tab
+            .group
+            .as_deref()
+            .zip(style.group_colors.as_deref())
+            .and_then(|(group, saved)| tab_groups::group_color(saved, group));
+        let line = if let Some(color) = group_color {
+            color
         } else if hovered {
             colors.line.hover
         } else if style.focused {
@@ -1695,8 +1709,9 @@ struct TabStyleInfo {
     compact: bool,
     focused: bool,
     font: egui::FontId,
-    /// The colors chosen for tab groups (the setting's JSON).
-    group_colors: String,
+    /// The colors chosen for tab groups (the setting's JSON); `None` when
+    /// groups have no colors.
+    group_colors: Option<String>,
 }
 
 /// The tab's right-click menu (`NotebookTab::NotebookTab`).
@@ -2309,25 +2324,12 @@ fn group_menu_ui(
         events.push(Event::Together(name.to_owned()));
         ui.close();
     }
-    ui.menu_button("Group Color", |ui| {
-        let chosen = tab_groups::chosen_color(&menu.group_colors, name);
-        if ui
-            .add_enabled(chosen.is_some(), egui::Button::new("Automatic"))
-            .clicked()
-        {
-            events.push(Event::GroupColor(name.to_owned(), None));
-            ui.close();
-        }
-        for (color, c4) in tab_groups::PALETTE {
-            let text = egui::RichText::new(color).color(rgba(c4));
-            if ui
-                .add_enabled(chosen.as_deref() != Some(color), egui::Button::new(text))
-                .clicked()
-            {
-                events.push(Event::GroupColor(name.to_owned(), Some(color)));
-                ui.close();
-            }
-        }
+    let saved = menu.group_colors.as_deref();
+    // Off in the settings: no group has a color to change.
+    ui.add_enabled_ui(saved.is_some(), |ui| {
+        ui.menu_button("Group Color", |ui| {
+            group_color_menu_ui(ui, name, saved.unwrap_or_default(), events);
+        });
     });
     if ui.button("Rename Group…").clicked() {
         events.push(Event::RenameGroup(name.to_owned()));
@@ -2343,6 +2345,25 @@ fn group_menu_ui(
     }
     ui.separator();
     notebook_menu_ui(ui, menu, events);
+}
+
+/// The "Group Color" submenu; `saved` is the setting's JSON.
+fn group_color_menu_ui(ui: &mut egui::Ui, name: &str, saved: &str, events: &mut Vec<Event>) {
+    let chosen = tab_groups::chosen_color(saved, name);
+    let mut entry = |text: egui::RichText, color: Option<&'static str>| {
+        if ui
+            .add_enabled(chosen.as_deref() != color, egui::Button::new(text))
+            .clicked()
+        {
+            events.push(Event::GroupColor(name.to_owned(), color));
+            ui.close();
+        }
+    };
+    entry("Automatic".into(), None);
+    entry(tab_groups::NO_COLOR.into(), Some(tab_groups::NO_COLOR));
+    for (color, c4) in tab_groups::PALETTE {
+        entry(egui::RichText::new(color).color(rgba(c4)), Some(color));
+    }
 }
 
 /// "Move to Group" in the tab menu.

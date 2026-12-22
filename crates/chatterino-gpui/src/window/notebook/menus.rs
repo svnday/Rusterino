@@ -320,7 +320,8 @@ impl ChatWindow {
             })
             .checked(chosen.is_none()),
         ];
-        for (color, _) in tab_groups::PALETTE {
+        let names = tab_groups::PALETTE.iter().map(|(color, _)| *color);
+        for color in std::iter::once(tab_groups::NO_COLOR).chain(names) {
             let n = name.to_owned();
             colors.push(
                 MenuEntry::item(color, move |this, cx| {
@@ -336,7 +337,9 @@ impl ChatWindow {
         vec![
             expand,
             together,
-            MenuEntry::submenu("Group Color", colors),
+            // Off in the settings: no group has a color to change.
+            MenuEntry::submenu("Group Color", colors)
+                .enabled(self.session.settings.get(&keys::SHOW_TAB_GROUP_COLORS)),
             MenuEntry::item("Rename Group…", move |this, cx| {
                 this.open_prompt(PromptKind::RenameGroup(group), cx);
             }),
