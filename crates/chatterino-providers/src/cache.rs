@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
-use crate::{FetchError, resolve_url};
+use crate::{FetchError, resolve_url, site_badges};
 
 /// `clearCache`: files whose last change is older than this are deleted.
 pub const MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
@@ -57,12 +57,16 @@ impl DiskCache {
     }
 
     /// `loadCached`: the cached body if there is one, otherwise a download
-    /// that is then written to the cache.
+    /// that is then written to the cache. The app's own [`site_badges`]
+    /// aren't downloaded.
     pub async fn get(
         &self,
         client: &reqwest::Client,
         url: &str,
     ) -> Result<(Vec<u8>, Source), FetchError> {
+        if let Some(bytes) = site_badges::image(url) {
+            return Ok((bytes.to_vec(), Source::Disk));
+        }
         let key = cache_key(url);
         let paths: Vec<PathBuf> = std::iter::once(&self.dir)
             .chain(&self.fallback)

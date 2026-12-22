@@ -7,6 +7,7 @@
 use chatterino_core::channel_pick::{self, ChannelPick};
 use chatterino_core::layout::{Direction, Split, SplitId};
 use chatterino_core::multi_channel::IndicatorMode;
+use chatterino_session::add_chat;
 use gpui::{
     Context, Div, Entity, Focusable, MouseButton, SharedString, Subscription, Window, div,
     prelude::*, px, rgba,
@@ -27,7 +28,7 @@ pub(super) enum Target {
 pub(super) struct ChannelPicker {
     target: Target,
     pick: ChannelPick,
-    /// The Twitch page's channel field and the Multi page's.
+    /// The sites' pages' field and the Multi page's.
     text: Entity<ChatInput>,
     multi_text: Entity<ChatInput>,
     /// Which field gets the keys next frame.
@@ -75,8 +76,10 @@ impl ChatWindow {
                 && let Some(picker) = &mut this.dialogs.picker
             {
                 picker.pick.text = input.read(cx).text().to_owned();
-                // Typing a channel picks the Twitch page.
-                picker.pick.kind = "twitch";
+                // A pasted link says which site it is for.
+                if let Some(site) = add_chat::linked_site(&picker.pick.text) {
+                    picker.pick.set_site(site);
+                }
                 cx.notify();
             }
         });
@@ -103,6 +106,23 @@ impl ChatWindow {
         let Some(mut picker) = self.dialogs.picker.take() else {
             return;
         };
+        let target = match picker.pick.site() {
+            Some(site) if ok => {
+                let target = self.session.add_chat_target(site, &picker.pick.text);
+                if target.is_none() && !picker.pick.text.trim().is_empty() {
+                    // The line under the field says what is wrong. Enter
+                    // emptied the field.
+                    picker.text.update(cx, |input, cx| {
+                        input.set_text_and_cursor(&picker.pick.text, usize::MAX, cx);
+                    });
+                    self.dialogs.picker = Some(picker);
+                    cx.notify();
+                    return;
+                }
+                target
+            }
+            _ => None,
+        };
         self.focus_input = true;
         // Afterwards typing goes to the split the picker was about.
         match picker.target {
@@ -122,7 +142,7 @@ impl ChatWindow {
             Target::NewSplit(relative) => {
                 let id = self.session.ids.next_id();
                 let mut split = Split::chat(id, "");
-                if picker.pick.apply(&mut split) {
+                if picker.pick.apply(&mut split, target.as_ref()) {
                     self.focus_split = Some(id);
                     let selected = self.selected_tab();
                     if let Some(tab) = self.window_mut().tabs.get_mut(selected) {
@@ -140,7 +160,7 @@ impl ChatWindow {
                     .find_map(|tab| tab.splits.split_mut(id));
                 if let Some(split) = split {
                     let before = split.clone();
-                    if picker.pick.apply(split) && *split != before {
+                    if picker.pick.apply(split, target.as_ref()) && *split != before {
                         // The view starts over with the new channel's messages.
                         self.splits.remove(&id);
                     }
@@ -167,16 +187,22 @@ impl ChatWindow {
             window.focus(&field.focus_handle(cx), cx);
             self.focus_input = false;
         }
+        let line = match picker.pick.site() {
+            Some(site) => self.session.add_chat_line(site, &picker.pick.text),
+            None => None,
+        };
+        let line = self.add_chat_line(line).ml(px(22.0));
+        let mut line = Some(line);
         let picker = self.dialogs.picker.as_ref()?;
         let pick = &picker.pick;
         let splits = &self.theme.splits;
         let border = theme_color(splits.header.border);
         let weak = theme_color(self.theme.messages.text_colors.system);
         let field_bg = theme_color(splits.input.background);
-        let field = |input: &Entity<ChatInput>, enabled: bool, placeholder: bool| {
+        let field = |input: &Entity<ChatInput>, placeholder: Option<&'static str>| {
             div()
                 .relative()
-                .w(px(220.0))
+                .w(px(250.0))
                 .ml(px(22.0))
                 .px(px(6.0))
                 .py(px(4.0))
@@ -185,16 +211,15 @@ impl ChatWindow {
                 .font_family(self.style.font.clone())
                 .text_size(self.style.font_size)
                 .line_height(self.style.font_size * 1.3)
-                .when(!enabled, |d| d.opacity(0.5))
                 .child(input.clone())
-                .when(placeholder, |d| {
+                .when_some(placeholder, |d, placeholder| {
                     d.child(
                         div()
                             .absolute()
                             .left(px(6.0))
                             .top(px(4.0))
                             .text_color(weak)
-                            .child("channel name"),
+                            .child(placeholder),
                     )
                 })
         };
@@ -239,21 +264,21 @@ impl ChatWindow {
                     if let Some(picker) = &mut this.dialogs.picker {
                         picker.pick.kind = kind;
                         picker.focus = match kind {
-                            "twitch" => Some(false),
                             "multi" => Some(true),
-                            _ => None,
+                            _ => picker.pick.site().map(|_| false),
                         };
                         cx.notify();
                     }
                 }))
                 .when(!tip.is_empty(), |radio| radio.tooltip(self.tip(tip)));
             panel = panel.child(radio);
-            if kind == "twitch" {
-                panel = panel.child(field(
-                    &picker.text,
-                    pick.kind == "twitch",
-                    pick.text.is_empty(),
-                ));
+            // The picked site's page is a field, with what the typed name
+            // turns out to be under it.
+            if let Some(site) = pick.site().filter(|site| kind == site.id()) {
+                let placeholder = pick.text.is_empty().then(|| add_chat::placeholder(site));
+                panel = panel
+                    .child(field(&picker.text, placeholder))
+                    .children(line.take());
             }
         }
         if pick.kind == "multi" {

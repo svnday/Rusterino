@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 use crate::client::{Client, Error};
 use crate::page::{Status, Stream};
@@ -27,6 +27,9 @@ struct Pace {
     look_again: Duration,
     /// The same for a single stream that isn't on.
     look_again_video: Duration,
+    /// How often, while the chat of a scheduled stream is open, whether it
+    /// has started.
+    started: Duration,
     /// How soon after a stream ended: it may only have dropped.
     after_end: Duration,
     /// Between questions while people are chatting…
@@ -44,6 +47,7 @@ struct Pace {
 const PACE: Pace = Pace {
     look_again: Duration::from_secs(90),
     look_again_video: Duration::from_secs(300),
+    started: Duration::from_secs(60),
     after_end: Duration::from_secs(20),
     busy: Duration::from_secs(1),
     quiet: Duration::from_secs(3),
@@ -63,7 +67,8 @@ const PACE: Pace = Pace {
 pub enum Event {
     /// Not live (any more); it is watched and joined once it is.
     Waiting(Stream),
-    /// The chat is open. For a scheduled stream that is before it starts.
+    /// The chat is open. For a scheduled stream that is before it starts,
+    /// and this comes a second time once it is live.
     Joined(Stream),
     /// New messages and deletions. `history` for the ones from before we
     /// joined.
@@ -229,7 +234,20 @@ impl Follower {
         let mut pause = self.pace.busy;
         let mut tries = 0;
         let mut answers = 0;
+        let mut scheduled = stream.status == Status::Upcoming;
+        let mut checked = Instant::now();
         loop {
+            if scheduled && answers > 0 && checked.elapsed() >= self.pace.started {
+                checked = Instant::now();
+                // Only a detail: the chat goes on if this fails.
+                if let Ok(now) = self.client.look_up(&self.source).await
+                    && now.status == Status::Live
+                    && now.video_id.as_deref() == Some(video_id)
+                {
+                    scheduled = false;
+                    (self.on_event)(Event::Joined(now));
+                }
+            }
             let batch = match self.client.messages(video_id, &page, &continuation).await {
                 Ok(batch) => batch,
                 Err(err) => {
@@ -255,7 +273,12 @@ impl Follower {
                 self.told = Some(joined);
                 (self.on_event)(Event::Joined(stream.clone()));
             }
-            let actions = self.seen.only_new(batch.actions);
+            let actions = if answers == 1 {
+                without_old_timeouts(batch.actions)
+            } else {
+                batch.actions
+            };
+            let actions = self.seen.only_new(actions);
             let quiet = actions.is_empty();
             if !quiet {
                 (self.on_event)(Event::Chat { actions, history });
@@ -277,6 +300,29 @@ impl Follower {
             continuation = next;
         }
     }
+}
+
+/// The first answer tells what happened before. Someone who was timed out
+/// then and has written since loses only what they wrote before: the
+/// listener may have their newer messages already.
+fn without_old_timeouts(actions: Vec<Action>) -> Vec<Action> {
+    let by = |action: &Action, author: &str| match action {
+        Action::Add(m) if m.author.channel_id == author => Some(m.id.clone()),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(actions.len());
+    for (at, action) in actions.iter().enumerate() {
+        match action {
+            Action::DeleteAuthor { channel_id }
+                if actions[at..].iter().any(|a| by(a, channel_id).is_some()) =>
+            {
+                let before = actions[..at].iter().filter_map(|a| by(a, channel_id));
+                out.extend(before.map(|id| Action::Delete { id }));
+            }
+            action => out.push(action.clone()),
+        }
+    }
+    out
 }
 
 /// The messages already passed on: joining again brings the last ones
@@ -360,6 +406,7 @@ mod tests {
         Pace {
             look_again: ms,
             look_again_video: ms,
+            started: ms,
             after_end: ms,
             busy: ms,
             quiet: ms,
@@ -539,6 +586,56 @@ mod tests {
         ] {
             assert_eq!(next(&mut events).await, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn says_when_a_scheduled_stream_starts() {
+        let looks = Mutex::new(0);
+        let base = serve(move |path, _| {
+            if path.starts_with("/live/") {
+                let mut looks = looks.lock().unwrap();
+                *looks += 1;
+                let mut page = stream_page(*looks > 2);
+                if *looks <= 2 {
+                    page = page.replace("\"isLive\":false", "\"isUpcoming\":true");
+                }
+                return (200, page);
+            }
+            if path.starts_with("/live_chat?") {
+                return (200, popup());
+            }
+            (200, answer(&["a"], Some("1")))
+        })
+        .await;
+        let (_chat, mut events) = follow(&base, &format!("youtu.be/{VIDEO}"));
+        for expected in ["joined jfKfPfyJRdk", "history a", "joined jfKfPfyJRdk"] {
+            assert_eq!(next(&mut events).await, expected);
+        }
+    }
+
+    #[test]
+    fn an_old_timeout_spares_what_was_written_since() {
+        let add = |id: &str, author: &str| {
+            let mut batch = crate::parse_response(&json!({"continuationContents": {
+                "liveChatContinuation": {"actions": [{"addChatItemAction": {"item": {
+                    "liveChatTextMessageRenderer": {"id": id, "authorExternalChannelId": author,
+                        "message": {"runs": [{"text": id}]}}}}}]}}}));
+            batch.actions.remove(0)
+        };
+        let timeout = |author: &str| Action::DeleteAuthor {
+            channel_id: author.to_owned(),
+        };
+        let (a, b, c) = (add("a", "X"), add("b", "Y"), add("c", "X"));
+        assert_eq!(
+            without_old_timeouts(vec![
+                a.clone(),
+                b.clone(),
+                timeout("X"),
+                timeout("Y"),
+                c.clone()
+            ]),
+            [a, b, Action::Delete { id: "a".to_owned() }, timeout("Y"), c]
+        );
     }
 
     #[tokio::test]

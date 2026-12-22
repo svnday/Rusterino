@@ -56,6 +56,15 @@ const CHAT_WAKE: Duration = Duration::from_millis(50);
 /// highlight sounds from those channels are at most this late.
 const HIDDEN_CHAT_WAKE: Duration = Duration::from_secs(1);
 
+/// How long an event in the chat `key` may wait before it is drawn.
+pub(crate) fn chat_wake(repaint: &Repaint, key: &str) -> Duration {
+    if repaint.shows_channel(key) {
+        CHAT_WAKE
+    } else {
+        HIDDEN_CHAT_WAKE
+    }
+}
+
 /// The channel of an event that only matters to that channel's own chat,
 /// and so can wait while the channel is hidden. Anything else (whispers,
 /// notices, connection changes) is handled without that wait.
@@ -126,6 +135,8 @@ pub struct Session {
     /// Where `layout` is saved, and what was last written there.
     layout_path: Option<PathBuf>,
     saved_layout: String,
+    /// Reads the open YouTube chats.
+    pub youtube: crate::youtube::YouTubeChats,
     /// The browser extension: docked splits arrive as events.
     pub browser: crate::browser::BrowserExtension,
 }
@@ -174,6 +185,8 @@ impl Session {
         emotes.init_providers(crate::emotes::EmoteProviders::from_settings(&settings));
         emotes.load_globals();
 
+        let youtube =
+            crate::youtube::YouTubeChats::new(runtime.clone(), http.clone(), repaint.clone());
         let mut services = TwitchServices::new(
             runtime.clone(),
             http,
@@ -237,6 +250,7 @@ impl Session {
                 .unwrap_or_default(),
             layout_path,
             saved_layout: String::new(),
+            youtube,
             browser,
         }
     }
@@ -308,6 +322,7 @@ impl Session {
                 }
             }
         }
+        self.youtube.sync(&mut self.state);
     }
 
     /// `Split::updateInputPlaceholder`: what the empty input box of the
@@ -596,6 +611,7 @@ impl Session {
                 .on_event(&event, &mut self.state, &self.settings);
             self.state.apply(&event);
         }
+        pumped.events += self.youtube.poll(&mut self.state, &self.settings);
         self.services
             .poll(&mut self.state, &moderation_options(&self.settings));
         if let Some(wait) = self.state.flush_membership(Instant::now()) {
@@ -824,8 +840,7 @@ fn start_client(
             // Not at once: a frame per message would draw busy channels
             // as fast as the display allows. And what happens in a tab
             // that isn't shown changes little on screen (a tab's color).
-            let hidden = hidden_tab_channel(&event).is_some_and(|c| !repaint.shows_channel(c));
-            let wait = if hidden { HIDDEN_CHAT_WAKE } else { CHAT_WAKE };
+            let wait = hidden_tab_channel(&event).map_or(CHAT_WAKE, |c| chat_wake(&repaint, c));
             if tx.send(event).is_err() {
                 break;
             }

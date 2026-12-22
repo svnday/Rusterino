@@ -4,6 +4,7 @@
 //! come from `chatterino_core::quick_switcher`, as in egui.
 
 use chatterino_core::quick_switcher::{Item, TabEntry, suggestions};
+use chatterino_session::add_chat::typed_chat;
 use chatterino_session::user_card::CardAction;
 use gpui::{
     Context, Div, Entity, Focusable, MouseButton, SharedString, Subscription, Window, div,
@@ -11,7 +12,6 @@ use gpui::{
 };
 
 use super::ChatWindow;
-use super::manage::normalize_channel;
 use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::theme_color;
 
@@ -122,15 +122,13 @@ impl ChatWindow {
                 }
             }
             Item::NewTab(name) => {
-                let channel = normalize_channel(&name);
-                if !channel.is_empty() {
+                if let Some(channel) = typed_chat(&name) {
                     self.card_action(CardAction::OpenChannelInTab(channel), cx);
                 }
             }
             Item::MoveToGroup { tab, group } => self.set_tab_group(tab, Some(group), cx),
             Item::NewPopup(name) => {
-                let channel = normalize_channel(&name);
-                if !channel.is_empty() {
+                if let Some(channel) = typed_chat(&name) {
                     self.card_action(CardAction::OpenChannelInPopup(channel), cx);
                 }
             }

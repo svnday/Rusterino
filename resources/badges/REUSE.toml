@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 svnday
+# SPDX-License-Identifier: CC0-1.0
+
+version = 1
+
+[[annotations]]
+# Drawn for this app.
+path = "site-*.png"
+SPDX-FileCopyrightText = "2026 svnday"
+SPDX-License-Identifier = "CC0-1.0"

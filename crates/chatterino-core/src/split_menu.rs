@@ -83,6 +83,8 @@ pub struct MenuContext<'a> {
     /// The selected channel is a Twitch channel
     /// (`dynamic_cast<TwitchChannel *>(getSelectedChannel())`).
     pub is_twitch: bool,
+    /// The selected channel is another site's chat.
+    pub other_site: bool,
     pub has_mod_rights: bool,
     /// The channel is live ("Create a clip" shows only then).
     pub live: bool,
@@ -181,6 +183,8 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
         if ctx.has_mod_rights {
             menu.push(item("Open mod view in browser", A::OpenModView, shortcut));
         }
+    } else if ctx.other_site {
+        menu.push(item("Open stream in browser", A::OpenInBrowser, shortcut));
     }
     menu.push(item("Followed channels", A::FollowedChannels, shortcut));
     menu.push(MenuEntry::Separator);
@@ -200,7 +204,7 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
     }
 
     // Channel::canReconnect: Twitch and multi-channel splits.
-    if ctx.is_twitch || ctx.kind == "multi" {
+    if ctx.is_twitch || ctx.other_site || ctx.kind == "multi" {
         menu.push(item("Reconnect", A::Reconnect, shortcut));
     }
     if ctx.is_twitch && ctx.can_reload_emotes {
@@ -443,6 +447,7 @@ mod tests {
         MenuContext {
             kind,
             is_twitch: kind == "twitch",
+            other_site: kind == "youtube",
             has_mod_rights: false,
             live: false,
             has_custom_player: false,

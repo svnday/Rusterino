@@ -10,11 +10,17 @@ in the next stable release.
 
 ## Unreleased
 
-- **Groundwork for YouTube and Kick chat** (both renderers): splits, tabs and
-  saved layouts can now belong to another site than Twitch. Reading those
-  chats comes next. New setting: "Show platform logo on tabs" (Settings >
-  General > Interface, off by default) puts the Twitch logo beside a tab's
-  name, and YouTube's or Kick's once their chats can be added.
+- **YouTube live chat** (both renderers): add a YouTube chat with the "+"
+  button or the split picker by typing an @handle or pasting a channel or
+  stream link. The line under the field says whether it's live. Reading needs
+  no Google account. A tab for a channel waits for the next stream and joins
+  its chat by itself. Shown are members' badges and emotes, streamer and
+  moderator badges, Super Chats, Super Stickers, memberships and gifts, and
+  what moderators remove. Highlights, ignores, filters and logs work as they
+  do for Twitch. Sending messages and moderating come next.
+- **Platform logo on tabs** (both renderers): "Show platform logo on tabs"
+  (Settings > General > Interface, off by default) puts the Twitch or YouTube
+  logo beside a tab's name.
 
 ## 0.3.0
 

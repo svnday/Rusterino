@@ -67,11 +67,13 @@ pub fn format_title(
             .collect();
         title.push_str(&format!(" (live with {})", names.join(", ")));
     }
-    if settings.uptime {
+    // Without the start time, the viewers aren't known either.
+    let known = !status.uptime.is_empty();
+    if settings.uptime && known {
         title.push_str(" - ");
         title.push_str(&status.uptime);
     }
-    if settings.viewer_count {
+    if settings.viewer_count && known {
         title.push_str(" - ");
         title.push_str(&localize_number(status.viewer_count));
     }
@@ -100,6 +102,8 @@ pub fn format_tooltip(status: &StreamStatus, hide_stats: bool) -> String {
     }
     if hide_stats {
         lines.push("<Streamer Mode>".to_owned());
+    } else if status.uptime.is_empty() {
+        lines.push("Live".to_owned());
     } else {
         lines.push(format!(
             "{} for {} with {} viewers",
