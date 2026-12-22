@@ -69,9 +69,10 @@ impl NameMargins {
     }
 
     /// The least a tab adds to its name's width so that the name fits in
-    /// the exact middle ("Center tab names").
-    pub fn centered_extra(self) -> f32 {
-        2.0 * self.left.max(self.right)
+    /// the exact middle ("Center tab names"), without touching the close
+    /// button.
+    pub fn centered_extra(self, scale: f32) -> f32 {
+        2.0 * (self.left.max(self.right) + 3.0 * scale)
     }
 
     /// The left margin that puts a name `name` wide in the exact middle of
@@ -445,7 +446,7 @@ mod tests {
         }
         let start = |tab, name| start_of(m, tab, name);
         // Any tab at least as wide as asked for has it in the middle.
-        for tab in [50.0 + m.centered_extra(), 100.0, 150.0] {
+        for tab in [50.0 + m.centered_extra(1.0), 100.0, 150.0] {
             assert_eq!(start(tab, 50.0), (tab - 50.0) / 2.0);
         }
         // Too long for that: it ends where the close button starts.

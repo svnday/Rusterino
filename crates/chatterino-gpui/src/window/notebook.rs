@@ -160,16 +160,13 @@ impl TabInfo {
                 .mr(z(TAB_LOGO_GAP))
                 .into_any_element()
         });
-        let title = SharedString::from(self.title.clone());
-        let title = if self.logos.is_empty() {
-            title.into_any_element()
-        } else {
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .child(title)
-                .into_any_element()
-        };
+        // In a box that can shrink: centered text that is too long would lose
+        // its start as well as its end.
+        let title = div()
+            .min_w_0()
+            .overflow_hidden()
+            .child(SharedString::from(self.title.clone()))
+            .into_any_element();
         logos.chain([title]).collect::<Vec<_>>().into_iter()
     }
 }
@@ -458,7 +455,8 @@ impl ChatWindow {
                 let x = show_x && !info.is_group;
                 let mut extra: f32 = if x { 32.0 } else { 16.0 } * zoom / divider;
                 if center {
-                    extra = extra.max(NameMargins::new(compact, x, zoom).centered_extra());
+                    let margins = NameMargins::new(compact, x, zoom);
+                    extra = extra.max(margins.centered_extra(zoom));
                 }
                 (name + extra)
                     .floor()
@@ -1112,7 +1110,8 @@ impl ChatWindow {
                     .id(("close-tab", uid))
                     .absolute()
                     .text_size(z(TAB_FONT_SIZE))
-                    .right(z(4.0))
+                    // `getCompactReducer`.
+                    .right(z(if view.compact { 1.0 } else { 4.0 }))
                     .top(px((rect.h - 16.0 * zoom) / 2.0 - zoom + offset))
                     .size(z(16.0))
                     .flex()

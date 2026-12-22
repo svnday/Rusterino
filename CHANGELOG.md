@@ -13,6 +13,9 @@ in the next stable release.
 - **Center tab names** (both renderers): Settings > General > Interface has a
   new switch that puts each name in the exact middle of its tab. Without it,
   names sit a little to the left to leave room for the close button.
+- **Long tab names** (GPUI): a name too long for its tab lost its start as well
+  as its end. Now only the end is cut. With the compact tab style, the close
+  button no longer touches the name.
 - **Tabs follow the zoom setting** (GPUI): Settings > General > Zoom and
   Ctrl +/- only changed the size of the chat. Now the tabs grow and shrink with
   it too (their text, close button, live dot and platform logos, and the chats

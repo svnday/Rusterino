@@ -471,7 +471,7 @@ impl ChatterinoApp {
                 let mut extra: f32 = if x { 32.0 } else { 16.0 } / divider;
                 if style.center_names {
                     let margins = NameMargins::new(style.compact, x, 1.0);
-                    extra = extra.max(margins.centered_extra());
+                    extra = extra.max(margins.centered_extra(1.0));
                 }
                 (g.size().x + logos_width(&info.logos) + extra)
                     .floor()
