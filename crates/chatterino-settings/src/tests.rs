@@ -432,3 +432,69 @@ fn snapshot_leaves_accounts_alone_and_remove_works() {
     s.remove_raw("/accounts");
     assert!(s.object_keys("/accounts").is_empty());
 }
+
+#[test]
+fn values_are_checked_by_the_type_of_their_setting() {
+    let normalized = keys::normalized;
+    // pajlada reads the int 1 as true.
+    assert_eq!(
+        normalized("/appearance/messages/showTimestamps", &json!(1)),
+        Some(json!(true))
+    );
+    assert_eq!(
+        normalized("/appearance/messages/showTimestamps", &json!("yes")),
+        None
+    );
+    assert_eq!(
+        normalized("/timeouts/timeoutButtons", &json!([["m", 10], ["d", 3]])),
+        Some(json!([["m", 10], ["d", 3]]))
+    );
+    // An enum value this app doesn't have.
+    assert_eq!(normalized("/appearance/tabDirection", &json!(99)), None);
+    assert_eq!(
+        normalized("/appearance/tabDirection", &json!(1)),
+        Some(json!(1))
+    );
+    assert_eq!(normalized("/moltorino/auth/accounts", &json!("x")), None);
+    for path in keys::ALL_PATHS {
+        let default = keys::default_value(path).unwrap();
+        assert_eq!(normalized(path, &default), Some(default), "{path}");
+    }
+    assert_eq!(keys::default_value("/moltorino/auth/accounts"), None);
+}
+
+#[test]
+fn foreign_settings_are_never_written() {
+    let dir = temp_dir("foreign");
+    let path = dir.join(FILE_NAME);
+    fs::write(&path, r#"{"behaviour": {"showJoins": true}}"#).unwrap();
+    let mut s = Settings::read_foreign(&path).unwrap();
+    assert!(s.get(&keys::SHOW_JOINS));
+    s.set(&keys::SHOW_JOINS, false);
+    assert_eq!(s.save(), SaveResult::Skipped);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        r#"{"behaviour": {"showJoins": true}}"#
+    );
+    assert!(matches!(
+        Settings::read_foreign(&dir.join("nope.json")),
+        Err(LoadError::Io(_))
+    ));
+}
+
+#[test]
+fn cancel_keeps_what_was_changed_for_good() {
+    let mut s = Settings::in_memory();
+    s.set(&keys::SHOW_JOINS, false);
+    s.save_snapshot();
+    s.set(&keys::SHOW_JOINS, true);
+    s.change_for_good(|s| s.set(&keys::SHOW_PARTS, true));
+    assert!(s.get(&keys::SHOW_JOINS) && s.get(&keys::SHOW_PARTS));
+    s.restore_snapshot();
+    assert!(!s.get(&keys::SHOW_JOINS), "Cancel undoes the edit");
+    assert!(s.get(&keys::SHOW_PARTS), "but not the import");
+
+    let copy = s.scratch_copy();
+    assert_eq!(copy.get_raw("/behaviour"), s.get_raw("/behaviour"));
+    assert!(copy.file().is_none());
+}

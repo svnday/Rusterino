@@ -3439,6 +3439,7 @@ impl ChatterinoApp {
         } else {
             None
         };
+        self.import_settings();
         // The Commands page edits the controller's list live
         // (`CommandController::items`); Ok writes `commands.json`.
         if let Some(edited) = self.settings_dialog.take_changed_commands() {
@@ -3535,6 +3536,29 @@ impl eframe::App for ChatterinoApp {
 }
 
 impl ChatterinoApp {
+    /// Does what the settings dialog's "Import from Chatterino" asks for.
+    fn import_settings(&mut self) {
+        if let Some(folder) = self.settings_dialog.take_import_request() {
+            let found = self.session.find_import(folder.as_deref(), &self.commands);
+            self.settings_dialog.offer_import(found);
+            self.ctx.request_repaint();
+        }
+        let Some((import, report)) = self.settings_dialog.take_accepted_import() else {
+            return;
+        };
+        // `save` writes this copy; it may be newer than what's saved.
+        self.session
+            .settings
+            .set(&keys::FAVOURITE_EMOTES, self.favourite_emotes.clone());
+        self.session.import(&import, &mut self.commands);
+        self.favourite_emotes = self.session.settings.get(&keys::FAVOURITE_EMOTES);
+        self.command_items = commands::completion_items(&self.commands);
+        let custom = self.commands.custom_commands().to_vec();
+        self.settings_dialog.set_commands(custom);
+        self.settings_dialog.imported(import.app(), &report);
+        self.ctx.request_repaint();
+    }
+
     /// The work that doesn't draw anything: reads what arrived from Twitch
     /// and the background services, and acts on it.
     fn background(&mut self) {

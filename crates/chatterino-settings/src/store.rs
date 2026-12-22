@@ -127,6 +127,33 @@ impl Settings {
         (settings, err)
     }
 
+    /// Another app's `settings.json`, to copy values from. It has no file
+    /// to save to, so nothing done with it can change that app's file.
+    pub fn read_foreign(path: &Path) -> Result<Self, LoadError> {
+        let mut settings = Self::in_memory();
+        settings.doc = read_document(path)?;
+        Ok(settings)
+    }
+
+    /// Every value, unsaved and without a file: to try a change out.
+    pub fn scratch_copy(&self) -> Self {
+        let mut copy = Self::in_memory();
+        copy.doc = self.doc.clone();
+        copy
+    }
+
+    /// Makes a change that the settings dialog's Cancel doesn't undo: it is
+    /// made to the values Cancel puts back too.
+    pub fn change_for_good<T>(&mut self, change: impl Fn(&mut Self) -> T) -> T {
+        if let Some(snapshot) = self.snapshot.take() {
+            let mut before = Self::in_memory();
+            before.doc = snapshot;
+            change(&mut before);
+            self.snapshot = Some(before.doc);
+        }
+        change(self)
+    }
+
     /// Reads the settings file again, replacing every value.
     pub fn reload(&mut self) -> Result<(), LoadError> {
         let Some(path) = self.file.clone() else {

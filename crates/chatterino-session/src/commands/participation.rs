@@ -407,18 +407,28 @@ pub fn find_winner(prediction: &Prediction, winner: &Winner) -> Result<String, S
                     format!("Specified index ({index}) exceeds the number of outcomes ({max})")
                 })
         }
-        Winner::Choice(name) => outcomes
-            .iter()
-            .find(|o| &o.title == name)
-            .map(|o| o.id.clone())
-            .ok_or_else(|| {
-                let options: Vec<String> =
-                    outcomes.iter().map(|o| format!("'{}'", o.title)).collect();
-                format!(
-                    "Could not find the desired winner. Options include: {}",
-                    options.join(", ")
-                )
-            }),
+        Winner::Choice(name) => {
+            // As it's written, else in another case, else the one outcome
+            // that starts with it.
+            let wanted = name.to_lowercase();
+            let only = |fits: &dyn Fn(&str) -> bool| {
+                let mut fitting = outcomes.iter().filter(|o| fits(&o.title.to_lowercase()));
+                fitting.next().filter(|_| fitting.next().is_none())
+            };
+            let exact = outcomes.iter().find(|o| &o.title == name);
+            exact
+                .or_else(|| only(&|title| title == wanted))
+                .or_else(|| only(&|title| !wanted.is_empty() && title.starts_with(&wanted)))
+                .map(|o| o.id.clone())
+                .ok_or_else(|| {
+                    let options: Vec<String> =
+                        outcomes.iter().map(|o| format!("'{}'", o.title)).collect();
+                    format!(
+                        "Could not find the desired winner. Options include: {}",
+                        options.join(", ")
+                    )
+                })
+        }
     }
 }
 
@@ -626,6 +636,14 @@ mod tests {
             find_winner(&p, &Winner::Choice("Maybe".to_owned())),
             Err("Could not find the desired winner. Options include: 'Yes', 'No'".to_owned())
         );
+        let choose = |p: &Prediction, name: &str| find_winner(p, &Winner::Choice(name.to_owned()));
+        assert_eq!(choose(&p, "yes"), Ok("a".to_owned()));
+        assert_eq!(choose(&p, "n"), Ok("b".to_owned()));
+        assert!(choose(&p, "").is_err());
+        let mut close = prediction();
+        close.outcomes[1].title = "Yesterday".to_owned();
+        assert_eq!(choose(&close, "yes"), Ok("a".to_owned()));
+        assert!(choose(&close, "ye").is_err(), "it could be either");
         let mut dup = prediction();
         dup.outcomes[1].title = "Yes".to_owned();
         assert_eq!(

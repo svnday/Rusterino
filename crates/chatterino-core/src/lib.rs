@@ -241,18 +241,20 @@ impl Highlighter<'_> {
     ) {
         msg.traits = traits;
         let login = msg.sender.login.clone().unwrap_or_default();
+        let own = self.login.is_some_and(|me| me.eq_ignore_ascii_case(&login));
         let filter_msg = msg.clone();
         let filter_context = filters::MessageContext {
             message: &filter_msg,
             channel_live,
             watching: None,
+            own,
         };
         let Some(result) = self.controller.check(&CheckParams {
             sender_login: &login,
             text,
             badges: &msg.badges,
             traits,
-            is_self: self.login.is_some_and(|me| me.eq_ignore_ascii_case(&login)),
+            is_self: own,
             subscription_color,
             filter_context: Some(&filter_context),
         }) else {

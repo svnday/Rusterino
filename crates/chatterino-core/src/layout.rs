@@ -884,13 +884,23 @@ impl WindowLayout {
                 (Some(x), Some(y), Some(w), Some(h)) => Some([x, y, w, h]),
                 _ => None,
             };
+            let groups = moltorino_groups(obj);
             let tabs = obj
                 .get("tabs")
                 .and_then(Value::as_array)
-                .map(|tabs| tabs.iter().map(|t| parse_tab(t, ids)).collect())
+                .map(|tabs| tabs.iter().map(|t| parse_tab(t, &groups, ids)).collect())
                 .unwrap_or_default();
             let mut extra = obj.clone();
-            for key in ["type", "state", "x", "y", "width", "height", "tabs"] {
+            for key in [
+                "type",
+                "state",
+                "x",
+                "y",
+                "width",
+                "height",
+                "tabs",
+                "tabGroups",
+            ] {
                 extra.remove(key);
             }
             layout.windows.push(Window {
@@ -984,9 +994,94 @@ impl WindowLayout {
     }
 }
 
-fn parse_tab(value: &Value, ids: &mut Ids) -> Tab {
+/// A tab group of Moltorino's `window-layout.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoltorinoGroup {
+    /// What its tabs have as their `groupId`.
+    pub id: String,
+    /// Its name here, where groups are told apart by name: one without a
+    /// name, or with another group's, gets a name of its own.
+    pub name: String,
+    /// The color picked for it.
+    pub color: Option<[u8; 4]>,
+    /// Its tabs don't light up, and their channels make no sound.
+    pub muted: bool,
+}
+
+/// The tab groups Moltorino saved with a window.
+pub fn moltorino_groups(window: &Map<String, Value>) -> Vec<MoltorinoGroup> {
+    let saved = window
+        .get("tabGroups")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let text = |group: &Value, key: &str| {
+        let text = group.get(key).and_then(Value::as_str).unwrap_or_default();
+        text.chars().take(64).collect::<String>().trim().to_owned()
+    };
+    let mut names: Vec<String> = saved.iter().map(|g| text(g, "name")).collect();
+    let mut groups: Vec<MoltorinoGroup> = Vec::new();
+    for (i, group) in saved.iter().enumerate() {
+        let id = text(group, "id");
+        if id.is_empty() || groups.iter().any(|g| g.id == id) {
+            continue;
+        }
+        let name = std::mem::take(&mut names[i]);
+        let taken = |name: &String| names.contains(name) || groups.iter().any(|g| g.name == *name);
+        let name = if name.is_empty() {
+            (1..).map(|n| format!("Group {n}")).find(|n| !taken(n))
+        } else if groups.iter().any(|g| g.name == name) {
+            (2..).map(|n| format!("{name} {n}")).find(|n| !taken(n))
+        } else {
+            Some(name)
+        };
+        let color = text(group, "color");
+        let custom = !matches!(&*text(group, "colorMode"), "theme" | "none");
+        groups.push(MoltorinoGroup {
+            id,
+            name: name.unwrap_or_default(),
+            color: custom.then(|| crate::theme::parse_color(&color)).flatten(),
+            muted: (group.get("muted").and_then(Value::as_bool)).unwrap_or(false),
+        });
+    }
+    groups
+}
+
+/// The channels that are only open in tab groups muted in Moltorino.
+pub fn moltorino_muted_channels(windows: &[Value]) -> Vec<String> {
+    let (mut muted, mut heard) = (Vec::new(), Vec::new());
+    for window in windows.iter().filter_map(Value::as_object) {
+        let groups = moltorino_groups(window);
+        let tabs = window.get("tabs").and_then(Value::as_array);
+        for value in tabs.into_iter().flatten() {
+            let tab = parse_tab(value, &groups, &mut Ids::default());
+            let group = groups.iter().find(|g| Some(&g.name) == tab.group.as_ref());
+            let list = match group {
+                Some(group) if group.muted => &mut muted,
+                _ => &mut heard,
+            };
+            for split in tab.splits.splits() {
+                match &split.multi {
+                    Some(multi) => list.extend(multi.children.iter().cloned()),
+                    None => list.extend(split.chat_channel().map(str::to_owned)),
+                }
+            }
+        }
+    }
+    let mut seen = Vec::new();
+    muted.retain(|channel| {
+        let key = normalize_key(channel);
+        let is_new = !seen.contains(&key) && heard.iter().all(|c| normalize_key(c) != key);
+        seen.push(key);
+        is_new && !channel.is_empty()
+    });
+    muted
+}
+
+fn parse_tab(value: &Value, groups: &[MoltorinoGroup], ids: &mut Ids) -> Tab {
     let obj = value.as_object();
     let get = |k: &str| obj.and_then(|o| o.get(k));
+    let group_id = get("groupId").and_then(Value::as_str).unwrap_or_default();
+    let moltorino_group = groups.iter().find(|g| g.id == group_id.trim());
     let root = get("splits2")
         .and_then(Value::as_object)
         .filter(|o| !o.is_empty())
@@ -999,16 +1094,26 @@ fn parse_tab(value: &Value, ids: &mut Ids) -> Tab {
         .filter(|n| !matches!(n, Node::Container(c) if c.items.is_empty()));
     Tab {
         uid: TabUid::next(),
-        custom_title: get("title").and_then(Value::as_str).map(str::to_owned),
+        custom_title: get("title")
+            .and_then(Value::as_str)
+            // `NotebookTab::setCustomTitle`: an empty one is none.
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned),
         selected: get("selected").and_then(Value::as_bool).unwrap_or(false),
         highlights_enabled: get("highlightsEnabled")
             .and_then(Value::as_bool)
-            .unwrap_or(true),
-        always_show: get("alwaysShow").and_then(Value::as_bool).unwrap_or(false),
+            .unwrap_or(true)
+            && !moltorino_group.is_some_and(|g| g.muted),
+        always_show: get("alwaysShow")
+            // Moltorino's name for it.
+            .or_else(|| get("alwaysVisible"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         group: get("group")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|g| !g.is_empty())
+            .or(moltorino_group.map(|g| g.name.as_str()))
             .map(str::to_owned),
         pinned: get("pinned").and_then(Value::as_bool).unwrap_or(false),
         splits: SplitTree { root },
@@ -1036,7 +1141,7 @@ fn parse_split(obj: &Map<String, Value>, ids: &mut Ids) -> Split {
     // Saved without the site, which is the `type`.
     let channel = match Platform::from_id(&kind) {
         Some(platform) if platform != Platform::Twitch && !channel.trim().is_empty() => {
-            platform.key(&channel)
+            saved_key(platform, &channel)
         }
         _ => channel,
     };
@@ -1066,23 +1171,46 @@ fn parse_split(obj: &Map<String, Value>, ids: &mut Ids) -> Split {
     }
 }
 
+/// A saved channel's key. Moltorino writes a YouTube chat's name with what
+/// it is in front: `handle:@name`, `channel:UC...` or `video:ID`.
+fn saved_key(platform: Platform, name: &str) -> String {
+    if platform == Platform::YouTube
+        && let Some((what, id)) = name.trim().split_once(':')
+    {
+        match what {
+            "handle" => return platform.key(&format!("@{}", id.trim_start_matches('@'))),
+            "channel" => return platform.key(&format!("channel/{id}")),
+            "video" => return platform.key(&format!("watch/{id}")),
+            _ => {}
+        }
+    }
+    platform.key(name)
+}
+
 /// `SplitDescriptor::loadFromJSON`'s `multi` part.
 fn parse_multi(data: Option<&Map<String, Value>>) -> MultiSpec {
     let get = |k: &str| data.and_then(|d| d.get(k));
-    let children = get("children")
+    let saved = get("children")
         .and_then(Value::as_array)
-        .map(|children| {
-            children
-                .iter()
-                .filter_map(|c| {
-                    let get = |k: &str| c.get(k).and_then(Value::as_str);
-                    let platform = Platform::from_name(get("platform")?)?;
-                    let key = platform.key(get("channel")?);
-                    (!short_name(&key).is_empty()).then_some(key)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+        .map_or(&[][..], Vec::as_slice);
+    let active = get("activeIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let mut children: Vec<String> = Vec::with_capacity(saved.len());
+    let mut new_active = 0;
+    for (i, child) in saved.iter().enumerate() {
+        let get = |k: &str| child.get(k).and_then(Value::as_str);
+        // A site that isn't supported here, such as Moltorino's TikTok.
+        let Some(platform) = get("platform").and_then(Platform::from_name) else {
+            continue;
+        };
+        let key = saved_key(platform, get("channel").unwrap_or_default());
+        if short_name(&key).is_empty() {
+            continue;
+        }
+        if i == active {
+            new_active = children.len();
+        }
+        children.push(key);
+    }
     MultiSpec {
         children,
         indicator: IndicatorMode::from_name(
@@ -1090,7 +1218,7 @@ fn parse_multi(data: Option<&Map<String, Value>>) -> MultiSpec {
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         ),
-        active: get("activeIndex").and_then(Value::as_u64).unwrap_or(0) as usize,
+        active: new_active,
     }
 }
 
@@ -1725,5 +1853,75 @@ mod tests {
         let widths = other.layout(AREA, 1.0).splits;
         let widths: Vec<_> = widths.iter().map(|(_, r)| r.w).collect();
         assert_eq!(widths, [199.0; 3]);
+    }
+
+    #[test]
+    fn reads_what_moltorino_saves_its_own_way() {
+        let text = r##"{"windows":[{"type":"main","tabGroups":[
+            {"id":"a","name":" Friends ","colorMode":"custom","color":"#ff4cc478"},
+            {"id":"b","name":"Friends","colorMode":"theme","color":"#ff4cc478","muted":true},
+            {"id":"c","name":""},
+            {"id":"c","name":"the same id again"},
+            {"id":"d","name":"Group 1"},
+            {"id":"","name":"no id"}],
+          "tabs":[
+            {"title":"","groupId":"a","alwaysVisible":true,"splits2":
+                {"type":"split","data":{"type":"twitch","name":"both"}}},
+            {"title":"1","groupId":"b","splits2":{"type":"horizontal","items":[
+                {"type":"split","data":{"type":"twitch","name":"Both"}},
+                {"type":"split","data":{"type":"kick","name":"Quiet"}},
+                {"type":"split","data":{"type":"mentions"}}]}},
+            {"title":"2","groupId":"c","splits2":{}},
+            {"title":"3","groupId":"d","splits2":{}},
+            {"title":"4","groupId":"gone","splits2":{}},
+            {"title":"5","splits2":{"type":"horizontal","items":[
+                {"type":"split","data":{"type":"youtube","name":"handle:@Early"}},
+                {"type":"split","data":{"type":"youtube","name":"channel:UCabcDEF"}},
+                {"type":"split","data":{"type":"youtube","name":"video:aB-c_9"}},
+                {"type":"split","data":{"type":"multi","activeIndex":2,"children":[
+                    {"platform":"TikTok","channel":"t"},
+                    {"platform":"Twitch","channel":"a"},
+                    {"platform":"YouTube","channel":"handle:early"}]}}]}}]}]}"##;
+        let layout = WindowLayout::parse(text, &mut Ids::default()).unwrap();
+        let tabs = &layout.windows[0].tabs;
+        let groups: Vec<_> = tabs.iter().map(|t| t.group.as_deref()).collect();
+        let expected = [
+            Some("Friends"),
+            Some("Friends 2"),
+            Some("Group 2"),
+            Some("Group 1"),
+            None,
+            None,
+        ];
+        assert_eq!(groups, expected);
+        assert!(tabs[0].always_show && !tabs[1].always_show);
+        assert!(tabs[0].highlights_enabled && !tabs[1].highlights_enabled);
+        assert_eq!(tabs[0].custom_title, None);
+        let splits = tabs[5].splits.splits();
+        let channels: Vec<_> = splits.iter().map(|s| s.channel.as_str()).collect();
+        assert_eq!(
+            channels[..3],
+            [
+                "youtube:@early",
+                "youtube:channel/UCabcDEF",
+                "youtube:watch/aB-c_9"
+            ]
+        );
+        let multi = splits[3].multi.as_ref().unwrap();
+        assert_eq!(multi.children, ["a", "youtube:@early"]);
+        assert_eq!(multi.active, 1, "still the YouTube chat");
+
+        // Saved the way this app does it.
+        let saved = layout.to_json();
+        assert!(!saved.contains("tabGroups") && saved.contains("Friends 2"));
+        let again = WindowLayout::parse(&saved, &mut Ids::default()).unwrap();
+        assert_eq!(again.windows[0].tabs[1].group.as_deref(), Some("Friends 2"));
+
+        let window: Value = serde_json::from_str(text).unwrap();
+        let groups = moltorino_groups(window["windows"][0].as_object().unwrap());
+        assert_eq!(groups[0].color, Some([0x4c, 0xc4, 0x78, 0xff]));
+        assert!(groups[1..].iter().all(|g| g.color.is_none()));
+        let muted = moltorino_muted_channels(window["windows"].as_array().unwrap());
+        assert_eq!(muted, ["kick:quiet"], "the other one is open elsewhere too");
     }
 }

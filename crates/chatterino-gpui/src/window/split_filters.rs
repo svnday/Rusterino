@@ -30,6 +30,11 @@ impl SplitFilters {
     pub(super) fn records(&self) -> &[FilterRecord] {
         &self.records
     }
+
+    /// Whether the "Select filters" box is open.
+    pub(super) fn picking(&self) -> bool {
+        self.picker.is_some()
+    }
 }
 
 impl ChatWindow {

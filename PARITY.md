@@ -176,7 +176,8 @@ and `controllers/commands/builtin/**`: ⬜ unless noted. The dispatcher
 Settings dialog pages, ported from `widgets/dialogs/SettingsDialog.cpp` and
 `widgets/settingspages/*`. The full list of ~240 settings and their
 defaults is in `singletons/Settings.hpp`; the Rust settings must use the
-same keys so a C++ `settings.json` can be imported.
+same keys, and `import/` in `chatterino-session` brings over the settings of
+another Chatterino (or Moltorino) on the first start and from the General page.
 
 The store is the `chatterino-settings` crate: every typed setting of
 `Settings.hpp` (plus theme and current account) with its C++ path and

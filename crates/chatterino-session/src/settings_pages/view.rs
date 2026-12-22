@@ -42,6 +42,10 @@ pub enum Action {
     OpenFontDialog,
     ImportImageUploader,
     ExportImageUploader,
+    /// Adds what's set up in another Chatterino and not here.
+    ImportSettings,
+    /// The same, from a folder the user picks.
+    ImportSettingsFrom,
     /// Shows the performance log file in the file manager.
     ShowPerformanceLog,
 }

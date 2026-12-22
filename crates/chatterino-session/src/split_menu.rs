@@ -11,6 +11,8 @@ use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, 
 use chatterino_settings::hotkeys::{Category, Hotkeys};
 use chatterino_settings::keys;
 
+use crate::commands::command_env;
+use crate::hotkeys::command_line;
 use crate::notifications::toggle_muted_channel;
 use crate::room_modes::room_modes_text;
 use crate::{NOTIFIED_CHANNELS, Session};
@@ -40,7 +42,8 @@ pub enum SplitCommand {
     ClearMessages,
     /// `Split::setModerationMode`.
     SetModerationMode(bool),
-    /// Run this command line in the split's channel (`/clip`).
+    /// Run this line in the split's channel as if it was typed (`/clip`,
+    /// a `runCommand` hotkey).
     Run {
         channel: String,
         line: String,
@@ -336,12 +339,14 @@ impl Session {
     }
 
     /// A split hotkey (`Split::addShortcuts`) for the focused split. The
-    /// notification and mute hotkeys take `on`, `off` or `toggle`.
+    /// notification and mute hotkeys take `on`, `off` or `toggle`; `input`
+    /// is what's in the split's input box.
     pub fn split_hotkey(
         &mut self,
         split: &Split,
         name: &str,
         args: &[String],
+        input: &str,
     ) -> Option<SplitCommand> {
         let is_whispers = split.kind == "whispers";
         let twitch_name = twitch_name(split);
@@ -360,6 +365,12 @@ impl Session {
             "popupOverlay" => MenuAction::PopupOverlay,
             "toggleOverlayInertia" => {
                 return Some(SplitCommand::ToggleOverlayInertia(args.first().cloned()));
+            }
+            "runCommand" => {
+                let channel = split_channel_name(split)?;
+                let env = command_env(self, &channel);
+                let line = command_line(args, &env, input)?;
+                return Some(SplitCommand::Run { channel, line });
             }
             "clearMessages" => MenuAction::ClearMessages,
             "openModView" => MenuAction::OpenModView,

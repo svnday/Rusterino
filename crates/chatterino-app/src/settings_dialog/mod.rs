@@ -26,7 +26,7 @@ pub mod youtube;
 
 pub use chatterino_session::settings_pages::{dev, external_tools, general, gpui};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, image_uploader, keys};
@@ -35,6 +35,7 @@ use eframe::egui;
 use view::{Action, Item, PageContext, PageView};
 
 use crate::images::ImageStore;
+use chatterino_session::import::{Import, OpenError, Report};
 use chatterino_session::kick_account::KickAccount;
 use chatterino_session::settings_pages::tabs::{Gap, TABS, TabEntry};
 pub use chatterino_session::settings_pages::tabs::{Preference, Tab};
@@ -108,6 +109,13 @@ pub struct SettingsDialog {
     message: Option<(String, String)>,
     /// Image uploader settings waiting for "Continue?" before import.
     confirm_import: Option<serde_json::Map<String, serde_json::Value>>,
+    /// An import from another Chatterino was asked for, from this folder
+    /// or from the usual one.
+    import_from: Option<Option<PathBuf>>,
+    /// The import that was found, waiting for a yes.
+    offered_import: Option<(Import, Report)>,
+    /// The import that got one.
+    accepted_import: Option<(Import, Report)>,
     external: Vec<view::Item>,
     external_view: PageView,
     gpui: Vec<view::Item>,
@@ -152,6 +160,9 @@ impl Default for SettingsDialog {
             font: FontDialog::default(),
             message: None,
             confirm_import: None,
+            import_from: None,
+            offered_import: None,
+            accepted_import: None,
             external: external_tools::layout(),
             external_view: PageView::default(),
             gpui: gpui::layout(),
@@ -186,6 +197,48 @@ impl SettingsDialog {
     /// call: the settings are saved and the app should restart.
     pub fn take_restart_request(&mut self) -> bool {
         std::mem::take(&mut self.restart_requested)
+    }
+
+    /// The folder to look in for another Chatterino's settings, or `None`
+    /// for the usual one, once after that was asked for.
+    pub fn take_import_request(&mut self) -> Option<Option<PathBuf>> {
+        self.import_from.take()
+    }
+
+    /// Asks whether to import what was found, or says why nothing was.
+    pub fn offer_import(&mut self, found: Result<(Import, Report), OpenError>) {
+        let text = match found {
+            Ok((import, report)) if report.is_empty() => report.text(import.app()),
+            Ok(found) => {
+                self.offered_import = Some(found);
+                return;
+            }
+            Err(err) => err.to_string(),
+        };
+        self.message = Some(("Import from Chatterino".to_owned(), text));
+    }
+
+    /// The import the user agreed to, once.
+    pub fn take_accepted_import(&mut self) -> Option<(Import, Report)> {
+        self.accepted_import.take()
+    }
+
+    /// Shows the settings as they are now, after an import changed them.
+    pub fn imported(&mut self, app: &str, report: &Report) {
+        self.general = None;
+        // It shows the font from before.
+        self.font.open = false;
+        self.nicknames_table = table::EditableTable::default();
+        self.highlights = highlights::HighlightsPage::default();
+        self.ignores = ignores::IgnoresPage::default();
+        self.filters = filters::FiltersPage::default();
+        self.notifications = notifications::NotificationsPage::default();
+        self.moderation = moderation::ModerationPage::default();
+        self.hotkeys = hotkeys::HotkeysPage::default();
+        self.message = Some((
+            format!("Import from {app}"),
+            format!("Added {}.", report.added_text()),
+        ));
     }
 
     /// Gives the Commands page the app's custom commands; call when the
@@ -307,6 +360,8 @@ impl SettingsDialog {
         self.open = false;
         self.font.open = false;
         self.confirm_clear_cache = false;
+        self.offered_import = None;
+        self.message = None;
     }
 
     fn contents(
@@ -538,6 +593,12 @@ impl SettingsDialog {
                     settings.set(&keys::CACHE_PATH, dir.display().to_string());
                 }
             }
+            Action::ImportSettings => self.import_from = Some(None),
+            Action::ImportSettingsFrom => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.import_from = Some(Some(dir));
+                }
+            }
             Action::ResetCachePath => settings.set(&keys::CACHE_PATH, String::new()),
             Action::ClearCache => self.confirm_clear_cache = true,
             Action::ImportImageUploader => {
@@ -750,6 +811,29 @@ impl SettingsDialog {
                         "No valid image uploader settings found in the JSON.".to_owned(),
                     )
                 });
+            }
+        }
+
+        if let Some((import, report)) = &self.offered_import {
+            let mut answer = None;
+            let modal = egui::Modal::new(egui::Id::unique("import-settings")).show(ctx, |ui| {
+                ui.set_max_width(480.0);
+                ui.heading(format!("Import from {}", import.app()));
+                ui.label(report.text(import.app()));
+                ui.horizontal(|ui| {
+                    if ui.button("Import").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if modal.should_close() {
+                answer = answer.or(Some(false));
+            }
+            if let Some(yes) = answer {
+                self.accepted_import = self.offered_import.take().filter(|_| yes);
             }
         }
 
