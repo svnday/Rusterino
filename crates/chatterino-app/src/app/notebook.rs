@@ -470,7 +470,7 @@ impl ChatterinoApp {
                 let x = style.show_x && !info.is_group;
                 let mut extra: f32 = if x { 32.0 } else { 16.0 } / divider;
                 if style.center_names {
-                    let margins = NameMargins::new(style.compact, x);
+                    let margins = NameMargins::new(style.compact, x, 1.0);
                     extra = extra.max(margins.centered_extra());
                 }
                 (g.size().x + logos_width(&info.logos) + extra)
@@ -519,6 +519,8 @@ impl ChatterinoApp {
             location,
             width: area.width(),
             height: area.height(),
+            // egui zooms the whole window itself.
+            scale: 1.0,
             tab_widths: &widths,
             buttons: &buttons,
             show_tabs: !self.notebook.tabs_hidden,
@@ -1209,7 +1211,7 @@ impl ChatterinoApp {
         // The title: centered, or left-aligned and cut when too long.
         let logos = logos_width(&tab.logos);
         let content = galley.size().x + logos;
-        let mut margins = NameMargins::new(style.compact, draw_x);
+        let mut margins = NameMargins::new(style.compact, draw_x, 1.0);
         if style.center_names {
             margins.left = margins.centered_left(rect.width(), content);
         }

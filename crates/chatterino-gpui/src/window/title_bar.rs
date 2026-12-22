@@ -74,7 +74,7 @@ impl ChatWindow {
             .collect();
         // The main window's own buttons sit left of the system ones, as
         // in egui (`addTitleBarButton`).
-        let (window_buttons, account) = self.window_buttons(window, cx);
+        let (window_buttons, account) = self.window_buttons(1.0, window, cx);
         let mut right = width - 3.0 * button_width;
         let mut placed = Vec::with_capacity(window_buttons.len());
         for (i, (w, element)) in window_buttons.into_iter().enumerate().rev() {
