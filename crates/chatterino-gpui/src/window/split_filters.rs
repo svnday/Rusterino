@@ -1,10 +1,9 @@
-//! Split filters (`FilterSet`) and "hide similar messages" in the chat,
-//! and the split menu's "Set filters" picker (`SelectChannelFiltersDialog`).
+//! The saved filters of the splits (`FilterSet`), and the split menu's
+//! "Set filters" picker (`SelectChannelFiltersDialog`).
 
 use chatterino_core::filters::{FilterRecord, records_from_json};
-use chatterino_core::layout::{Split, SplitId};
-use chatterino_session::split_filters::SplitFilter;
-use chatterino_settings::{Settings, keys};
+use chatterino_core::layout::SplitId;
+use chatterino_settings::keys;
 use gpui::{Context, Div, SharedString, Subscription, div, prelude::*, px, rgba};
 
 use super::ChatWindow;
@@ -27,26 +26,9 @@ struct Picker {
     _keys: Subscription,
 }
 
-/// What `split` filters with. A free function so the caller can keep
-/// other fields of the window borrowed mutably.
-pub(super) fn split_filter<'a>(
-    filters: &'a SplitFilters,
-    settings: &Settings,
-    me: Option<&'a str>,
-    settings_generation: u64,
-    split: &'a Split,
-    live: bool,
-    connection: chatterino_core::connection_messages::ConnectionHiding,
-) -> SplitFilter<'a> {
-    SplitFilter {
-        records: &filters.records,
-        filters: &split.filters,
-        exclude_self: settings.get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER),
-        me,
-        live,
-        hide_similar: settings.get(&keys::HIDE_SIMILAR),
-        settings_generation,
-        connection,
+impl SplitFilters {
+    pub(super) fn records(&self) -> &[FilterRecord] {
+        &self.records
     }
 }
 

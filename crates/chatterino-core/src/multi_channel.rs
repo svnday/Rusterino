@@ -275,13 +275,26 @@ impl MultiChannel {
                 self.channel.push_shared(msg);
             }
         }
-        if !remerge {
-            for (child, seen) in children.iter().zip(&self.seen) {
-                if let (Some(child), Some(seen)) = (child, seen)
-                    && child.message_log().greyed_out != seen.greyed_out
-                {
-                    grey_out(&mut self.channel, child);
-                }
+        for (child, seen) in children.iter().zip(&self.seen) {
+            let (Some(child), Some(seen)) = (child, seen) else {
+                continue;
+            };
+            let log = child.message_log();
+            if log.channel != seen.channel {
+                continue;
+            }
+            for (seq, by) in child.removed_since(seen.removed) {
+                self.channel.message_removed(seq, by);
+            }
+            if log.greyed_out == seen.greyed_out {
+                continue;
+            }
+            if !remerge {
+                share_greyed_out(&mut self.channel, child);
+            }
+            for change in child.greyed_out_since(seen.greyed_out) {
+                let change = change.clone().within(&child.name);
+                self.channel.messages_greyed_out(change);
             }
         }
         self.seen = children
@@ -291,21 +304,20 @@ impl MultiChannel {
     }
 }
 
-/// Greys out the messages in `merged` that are greyed out in `child`, by
+/// Greys out the messages in `channel` that are greyed out in `source`, by
 /// sharing those again: changing a shared message makes a new one.
-fn grey_out(merged: &mut Channel, child: &Channel) {
-    let greyed_out: HashMap<u64, &Arc<Message>> = child
+pub(crate) fn share_greyed_out(channel: &mut Channel, source: &Channel) {
+    let greyed_out: HashMap<u64, &Arc<Message>> = source
         .messages
         .iter()
         .filter(|m| m.disabled)
         .map(|m| (m.seq, m))
         .collect();
-    for msg in &mut merged.messages {
+    for msg in &mut channel.messages {
         if let Some(&new) = greyed_out.get(&msg.seq) {
             *msg = Arc::clone(new);
         }
     }
-    merged.messages_greyed_out();
 }
 
 /// `Channel::mergeFrom`: takes the newest message of all sources until

@@ -216,7 +216,7 @@ window. If no channel argument is specified, open the currently selected split i
 
 /// Clears the split's view, leaving the channel and other splits alone.
 pub fn clearmessages(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
-    app.clear_messages(ctx.split, &ctx.channel);
+    app.clear_messages(ctx.split);
     String::new()
 }
 

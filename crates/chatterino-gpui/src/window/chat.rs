@@ -17,7 +17,7 @@ use chatterino_session::{commands, link_info, message_menu};
 
 use super::manage::PromptKind;
 
-use super::{ChatWindow, merged, shown_channel_name, split_channel_name};
+use super::{ChatWindow, merged, split_channel_name};
 use crate::message::{ChatAction, OnAction, theme_color};
 
 /// The open right-click menu.
@@ -48,10 +48,7 @@ enum Item {
         new_tab: bool,
     },
     Streamlink(String),
-    GoToMessage {
-        channel: String,
-        id: String,
-    },
+    GoToMessage(String),
     ViewThread(String),
     /// "Hide alerts from …" or "Hide all …" on an activity feed line.
     HideActivity(chatterino_session::activity::Hide),
@@ -161,15 +158,16 @@ impl ChatWindow {
     }
 
     /// The channel whose messages `split` shows: the merged one of a
-    /// multi-channel split.
+    /// multi-channel split, or what passed the split's filters.
     pub(super) fn shown_channel(&self, split: SplitId) -> Option<&Channel> {
-        let name = shown_channel_name(self.split_by_id(split)?)?;
-        self.merged.channel(&self.session.state, &name)
+        self.merged
+            .shown(self.split_by_id(split)?, &self.session.state)
     }
 
     /// The chat an action on message `id` of `split` is about.
     pub(super) fn message_channel(&self, split: SplitId, id: &str) -> Option<String> {
-        merged::message_channel(self.split_by_id(split)?, &self.session.state, id)
+        self.merged
+            .message_channel(self.split_by_id(split)?, &self.session.state, id)
     }
 
     /// The channel `split` is about: the context of a multi-channel split.
@@ -207,7 +205,11 @@ impl ChatWindow {
         if channel.is_special() {
             return items;
         }
-        let root = channel.thread_of(msg).map(|t| &*t.root);
+        let root = msg.reply.as_ref().and_then(|r| {
+            let id = r.thread.as_deref()?;
+            self.merged.thread_root(split, channel, id)
+        });
+        let root = root.as_deref();
         let status = threads::reply_status(msg, root);
         // Shown greyed out where the message can't be answered.
         let id = |msg: &Message| msg.id.as_ref().map(ToString::to_string);
@@ -228,7 +230,7 @@ impl ChatWindow {
             ));
         }
         if let Some(root_id) = msg.reply.as_ref().and_then(|r| r.thread.clone())
-            && channel.thread_of(msg).is_some()
+            && root.is_some()
         {
             items.push((
                 "View thread".into(),
@@ -248,6 +250,10 @@ impl ChatWindow {
     ) {
         // The click that ends a drag selects and does nothing else.
         if self.has_selection() && !matches!(action, ChatAction::Menu { .. }) {
+            return;
+        }
+        if let ChatAction::GoToMessage { message_id } = &action {
+            self.go_to_message(split, message_id, true, cx);
             return;
         }
         self.run_chat_action(split, action, window, cx);
@@ -313,9 +319,7 @@ impl ChatWindow {
             }
             ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::GoToMessage { message_id } => {
-                if let Some(channel) = self.message_channel(split, &message_id) {
-                    self.go_to_message(split, &channel, &message_id, cx);
-                }
+                self.go_to_message(split, &message_id, false, cx);
             }
             ChatAction::Mention(user) => {
                 if let Some(entry) = self.inputs.get(&split) {
@@ -500,18 +504,9 @@ impl ChatWindow {
                 || channel_name == chatterino_core::AUTOMOD_CHANNEL
                 || channel_name == chatterino_core::ACTIVITY_CHANNEL;
             if go_to && let Some(id) = msg.id.as_ref().map(ToString::to_string) {
-                let item = Item::GoToMessage {
-                    channel: source.to_owned(),
-                    id,
-                };
-                items.push(("Go to message".into(), item, true));
+                items.push(("Go to message".into(), Item::GoToMessage(id), true));
             }
-            if let Some(channel) = self
-                .session
-                .state
-                .channel(&channel_name)
-                .filter(|_| !in_dialog)
-            {
+            if let Some(channel) = self.shown_channel(split).filter(|_| !in_dialog) {
                 for (label, hide) in chatterino_session::activity::menu_entries(channel, seq, msg) {
                     items.push((label.into(), Item::HideActivity(hide), true));
                 }
@@ -730,9 +725,9 @@ impl ChatWindow {
                                 Item::Streamlink(name) => {
                                     chatterino_session::streamlink::request(name);
                                 }
-                                Item::GoToMessage { channel, id } => {
+                                Item::GoToMessage(id) => {
                                     if let Some(split) = split {
-                                        this.go_to_message(split, channel, id, cx);
+                                        this.go_to_message(split, id, false, cx);
                                     }
                                 }
                                 Item::ViewThread(root) => {

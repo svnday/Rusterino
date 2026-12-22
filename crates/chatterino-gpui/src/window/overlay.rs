@@ -24,7 +24,7 @@ use gpui::{
 };
 
 use super::confirm::cancel;
-use super::{ChatWindow, SplitView, merged, shown_channel_name, split_channel_name};
+use super::{ChatWindow, HiddenEverywhere, SplitView, merged, shown_channel_name};
 use crate::message::{Assets, OnAction, message_row, theme_color};
 
 /// How long the outline and close button stay after the mouse stopped
@@ -293,22 +293,11 @@ impl ChatWindow {
         if let Some(name) = shown_channel_name(&split_now) {
             self.overlays.open[index].channel = name;
         }
-        let channel = self.overlays.open[index].channel.clone();
-        if let Some(state) = self.merged.channel(&self.session.state, &channel) {
-            let live = split_channel_name(&split_now).is_some_and(|name| self.channel_live(&name));
-            // The split's filters apply to its overlay too.
-            let me = self.session.account.as_ref().map(|a| a.login.as_str());
-            let filter = super::split_filters::split_filter(
-                &self.split_filters,
-                &self.session.settings,
-                me,
-                self.applied.unwrap_or(0),
-                &split_now,
-                live,
-                self.session.connection_hiding(),
-            );
+        if let Some(state) = self.merged.shown(&split_now, &self.session.state) {
+            let hidden =
+                HiddenEverywhere::new(&self.session.settings, self.session.connection_hiding());
             let view = &mut self.overlays.open[index].view;
-            view.sync(state, Some(&filter));
+            view.sync(state, hidden);
             view.set_marks(merged::marks(&split_now));
         }
         let overlay = &self.overlays.open[index];
@@ -402,7 +391,7 @@ impl ChatWindow {
         };
         let channel = overlay.channel.clone();
         let marks = overlay.view.marks;
-        let shown = self.merged.channel(&self.session.state, &channel);
+        let shown = self.shown_channel(split);
         let message = shown.and_then(|state| {
             Some((
                 overlay.view.index.seq(index),

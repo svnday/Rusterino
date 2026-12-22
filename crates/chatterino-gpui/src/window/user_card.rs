@@ -141,7 +141,10 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) {
         let id = self.dialogs.next_id();
-        let info = self.session.new_card(id, user, channel, split);
+        let shown = self
+            .split_by_id(split)
+            .and_then(|s| self.merged.shown(s, &self.session.state));
+        let info = self.session.new_card(id, user, channel, split, shown);
         let loader = self.card_loader.get_or_insert_with(|| {
             CardLoader::new(
                 self.session.runtime.clone(),
@@ -231,7 +234,7 @@ impl ChatWindow {
             CardAction::OpenChannelInTab(name) => {
                 let id = self.session.ids.next_id();
                 super::manage::add_tab(self.window_mut(), id, &name);
-                self.session.sync_channels(std::iter::empty());
+                self.session.sync_channels(self.moving.split().into_iter());
                 self.session.save_layout();
                 self.focus_input = true;
                 self.sync_views(cx);

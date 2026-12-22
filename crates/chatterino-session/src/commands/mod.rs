@@ -82,9 +82,9 @@ pub trait CommandHost {
     /// Puts `text` on the clipboard (`crossPlatformCopy`).
     fn copy_text(&mut self, _text: String) {}
 
-    /// Hides the messages `split` shows of `channel` now; new ones still
-    /// appear (`ChannelView::clearMessages`).
-    fn clear_messages(&mut self, _split: SplitId, _channel: &str) {}
+    /// Hides the messages `split` shows now; new ones still appear
+    /// (`ChannelView::clearMessages`).
+    fn clear_messages(&mut self, _split: SplitId) {}
 }
 
 /// What a built-in gets, like the C++ `CommandContext`.

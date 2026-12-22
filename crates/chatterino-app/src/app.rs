@@ -34,7 +34,7 @@ use crate::fonts::{self, FontSettings};
 use crate::images::ImageStore;
 use crate::quick_switcher::{self, QuickSwitcher};
 use crate::reply_thread_popup::{PopupContext, PopupEvent, ReplyThreadPopups};
-use crate::search_popup::{SearchPopups, Source, SourceMessages};
+use crate::search_popup::SearchPopups;
 use crate::settings_dialog::{Preference, SettingsDialog};
 use crate::split_input::{
     CompletionInput, InputAction, InputStyle, ReplyTarget, SplitInput, plain_hint,
@@ -45,6 +45,7 @@ use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
 use chatterino_session::merged::{self, MergedChats};
+use chatterino_session::split_filters::{FilterRules, HiddenEverywhere};
 use chatterino_session::youtube::Tone;
 use chatterino_session::{Legacy, Session, TokenNotice, add_chat, message_limit};
 use commands::Commands;
@@ -1188,27 +1189,20 @@ impl ChatterinoApp {
     }
 
     /// "Go to message" (`ChannelView::scrollToMessage`): scrolls the split
-    /// the view belongs to when it shows the message's channel, else the
-    /// first split in any window that does (`WindowManager::scrollToMessage`
-    /// skips mentions and AutoMod splits), selecting its tab and window.
-    fn go_to_message(&mut self, from: SplitId, channel: &str, message_id: &str) {
-        // A multi-channel split shows the message itself.
-        let merged = self
-            .find_split(from)
-            .and_then(|split| self.multi.of(split))
-            .is_some_and(|merged| merged.find_message(message_id).is_some());
-        if !merged
-            && self
-                .session
-                .state
-                .channel(channel)
-                .and_then(|c| c.find_message(message_id))
-                .is_none()
-        {
-            return;
-        }
-        let shows = |s: &Split| s.shows_chat(channel);
-        let own = (merged || self.find_split(from).is_some_and(shows)).then_some(from);
+    /// the view belongs to when it shows the message, else the first split
+    /// in any window that does (`WindowManager::scrollToMessage` skips
+    /// mentions and AutoMod splits), selecting its tab and window. A link in
+    /// the split's own lines (`own_link`) doesn't lead out of a chat.
+    fn go_to_message(&mut self, from: SplitId, message_id: &str, own_link: bool) {
+        let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
+        let splits = tabs.flat_map(|tab| tab.splits.splits());
+        let state = &self.session.state;
+        let target = if own_link {
+            self.multi.split_of_link(from, splits, state, message_id)
+        } else {
+            self.multi
+                .split_with_message(from, splits, state, message_id)
+        };
         let found = self
             .session
             .layout
@@ -1220,7 +1214,7 @@ impl ChatterinoApp {
                 tab.splits
                     .splits()
                     .into_iter()
-                    .find(|s| own.map_or(shows(s), |own| s.id == own))
+                    .find(|s| Some(s.id) == target)
                     .map(|s| (w, window, tab.uid.0, s.id))
             });
         let Some((w, window, tab, split)) = found else {
@@ -1512,10 +1506,17 @@ impl ChatterinoApp {
             }
             _ => None,
         };
+        let mut changed = false;
         let applied = ok
-            && self
-                .split_mut(dialog.split)
-                .is_some_and(|split| dialog.pick.apply(split, target.as_ref()));
+            && self.split_mut(dialog.split).is_some_and(|split| {
+                let before = split.clone();
+                let applied = dialog.pick.apply(split, target.as_ref());
+                changed = applied && *split != before;
+                applied
+            });
+        if changed {
+            self.chat_view.start_over(dialog.split);
+        }
         if applied {
             self.sync_channels();
         } else if dialog.new_split {
@@ -1605,48 +1606,10 @@ impl ChatterinoApp {
                 .collect(),
         };
         let mut popups = std::mem::take(&mut self.search_popups);
-        let records = &self.filter_records;
-        let exclude_self = self
-            .session
-            .settings
-            .get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
-        let me = self.session.account.as_ref().map(|a| a.login.as_str());
-        let sources: Vec<Source<'_>> = ids
-            .iter()
-            .filter_map(|id| self.find_split(*id))
-            // Every chat of a multi-channel split.
-            .flat_map(|split| {
-                let names = split_channel_names(split);
-                names.into_iter().map(move |name| (split, name))
-            })
-            .filter_map(|(split, name)| {
-                let channel = self.session.state.channel(&name)?;
-                let live = channel.live.status.live;
-                Some(Source {
-                    split: split.id,
-                    channel: &channel.name,
-                    messages: if split.filters.is_empty() {
-                        SourceMessages::Whole(channel)
-                    } else {
-                        let mut passing = Vec::new();
-                        channel.for_each_message(&mut |m| {
-                            if chatterino_session::split_filters::passes(
-                                records,
-                                &split.filters,
-                                exclude_self,
-                                me,
-                                live,
-                                m,
-                            ) {
-                                passing.push(m.clone());
-                            }
-                        });
-                        SourceMessages::Some(passing)
-                    },
-                })
-            })
-            .collect();
-        popups.open(&sources, "");
+        let splits = ids.iter().filter_map(|id| self.find_split(*id));
+        if let Some(searched) = self.multi.searched(splits, &self.session.state) {
+            popups.open(&searched, "");
+        }
         self.search_popups = popups;
     }
 
@@ -1858,7 +1821,8 @@ impl ChatterinoApp {
         self.find_split(split).and_then(split_channel_name)
     }
 
-    /// Keeps the merged messages of multi-channel splits up to date.
+    /// Keeps the messages of multi-channel splits and of those with filters
+    /// up to date.
     fn sync_multi_channels(&mut self) {
         let splits = self
             .session
@@ -1867,8 +1831,12 @@ impl ChatterinoApp {
             .iter()
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
+            // In no tab until it is dropped.
+            .chain(self.split_drag.as_ref().map(|d| &d.split))
             .chain(self.overlays.splits());
-        self.multi.sync(splits, &self.session.state);
+        let me = self.session.account.as_ref().map(|a| a.login.as_str());
+        let rules = FilterRules::new(&self.filter_records, &self.session.settings, me);
+        self.multi.sync(splits, &self.session.state, rules);
     }
 
     /// The `reloadEmotes` split action (`Split::actions`).
@@ -1894,7 +1862,8 @@ impl ChatterinoApp {
     /// multi-channel split, the channel holding message `id`
     /// (`ChannelView::inferChannel`).
     fn split_channel_with(&self, split: SplitId, id: &str) -> Option<String> {
-        merged::message_channel(self.find_split(split)?, &self.session.state, id)
+        self.multi
+            .message_channel(self.find_split(split)?, &self.session.state, id)
     }
 
     /// `ChannelView::setInputReply`: the split's box replies to the
@@ -1908,12 +1877,9 @@ impl ChatterinoApp {
         if let Some(split) = self.split_mut(split) {
             merged::set_context(split, &name);
         }
-        let Some(channel) = self.session.state.channel(&name) else {
-            return;
-        };
-        let message = channel
-            .find_message(id)
-            .or_else(|| channel.threads.get(id).map(|t| t.root.clone()));
+        let message = self
+            .find_split(split)
+            .and_then(|split| self.multi.message(split, &self.session.state, id));
         let Some(target) = message.as_deref().and_then(ReplyTarget::new) else {
             return;
         };
@@ -1925,19 +1891,16 @@ impl ChatterinoApp {
     /// `selectReplyTarget`: Ctrl+Up / Ctrl+Down walk the replyable
     /// messages (`ChannelView::navigateReplyTarget`).
     fn navigate_reply_target(&mut self, split: SplitId, older: bool) {
-        let Some(name) = self.split_channel(split) else {
+        let Some((messages, channel)) = self
+            .find_split(split)
+            .and_then(|split| self.multi.repliable(split, &self.session.state))
+        else {
             return;
         };
-        let Some(channel) = self.session.state.channel(&name) else {
-            return;
-        };
-        if channel.is_special() {
-            return;
-        }
         let input = self.inputs.entry(split).or_default();
         let current = input.reply_target().map(|r| r.id.clone());
         let target = chatterino_core::threads::find_reply_target(
-            channel.messages.iter().map(|m| &**m),
+            messages.into_iter(),
             current.as_deref(),
             older,
             |m| channel.thread_of(m).map(|t| &*t.root),
@@ -1958,9 +1921,8 @@ impl ChatterinoApp {
         let Some(channel) = self.session.state.channel(&name) else {
             return;
         };
-        if let Some(thread) = channel.threads.get(root_id) {
-            self.thread_popups
-                .open(&self.ctx, split, &name, &thread.root);
+        if let Some(root) = self.multi.thread_root(split, channel, root_id) {
+            self.thread_popups.open(&self.ctx, split, &name, &root);
         }
     }
 
@@ -1970,11 +1932,16 @@ impl ChatterinoApp {
             .set_input_style(input_style(&self.session.settings, &self.theme));
         let state = &self.session.state;
         let channel_of = |name: &str| state.channel(name);
+        let merged = &self.multi;
+        let messages = |split, channel: &Channel, root: &_, root_id: &str| {
+            merged.thread_messages(split, channel, root, root_id)
+        };
         let placeholder = |name: &str| self.session.reply_placeholder(name);
         let events = self.thread_popups.show(
             ctx,
             PopupContext {
                 channel_of: &channel_of,
+                messages: &messages,
                 commands: &self.command_items,
                 completion: chatterino_session::completion_settings(&self.session.settings),
                 images: &mut self.images,
@@ -2020,7 +1987,11 @@ impl ChatterinoApp {
 
     /// Opens a user card (`UserInfoPopup::setData`).
     pub(crate) fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
-        self.user_cards.open(user, channel, split, &self.session);
+        let shown = self
+            .find_split(split)
+            .and_then(|s| self.multi.shown(s, &self.session.state));
+        self.user_cards
+            .open(user, channel, split, shown, &self.session);
     }
 
     /// A click in a split's messages, or in a popup (user card, search…)
@@ -2056,10 +2027,7 @@ impl ChatterinoApp {
             ChatAction::JumpToChannel(name) => {
                 self.in_main_window(|app| app.jump_to_channel(&name))
             }
-            ChatAction::GoToMessage {
-                channel,
-                message_id,
-            } => self.go_to_message(split, &channel, &message_id),
+            ChatAction::GoToMessage { message_id } => self.go_to_message(split, &message_id, false),
             ChatAction::ExecuteCommand {
                 name,
                 channel,
@@ -2459,6 +2427,9 @@ impl ChatterinoApp {
                 SplitAction::AddSibling(id) => self.append_new_split(Some(id)),
                 SplitAction::Insert(id, direction) => self.insert_new_split(Some((id, direction))),
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
+                SplitAction::Chat(id, ChatAction::GoToMessage { message_id }) => {
+                    self.go_to_message(id, &message_id, true);
+                }
                 SplitAction::Chat(id, chat) => self.chat_action(id, chat),
             }
         }
@@ -3023,64 +2994,22 @@ impl ChatterinoApp {
             egui::pos2(rect.min.x, body_top),
             egui::pos2(rect.max.x, rect.max.y - input_height),
         );
-        let shown = self
-            .multi
-            .of(&split)
-            .or_else(|| self.session.state.channel(&name));
-        if let Some(channel) = shown {
+        if let Some(channel) = self.multi.shown(&split, &self.session.state) {
             let mut chat_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(chat_rect)
                     .id_salt(("split-chat", id)),
             );
             chat_ui.set_clip_rect(chat_rect);
-            // ChannelView::shouldIncludeMessage
-            let records = &self.filter_records;
-            let exclude_self = self
-                .session
-                .settings
-                .get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
-            let me = self.session.account.as_ref().map(|a| a.login.clone());
-            // A multi-channel split filters with its context channel's
-            // live status.
-            let live = self
-                .session
-                .state
-                .channel(&name)
-                .unwrap_or(channel)
-                .live
-                .status
-                .live;
-            // MessageLayout: `hideSimilar` skips similar messages.
-            let hide_similar = self.session.settings.get(&keys::HIDE_SIMILAR);
-            let connection = self.session.connection_hiding();
-            let include = |m: &chatterino_core::Message| {
-                !(hide_similar && m.similar)
-                    && !connection.hides(m)
-                    && chatterino_session::split_filters::passes(
-                        records,
-                        &split.filters,
-                        exclude_self,
-                        me.as_deref(),
-                        live,
-                        m,
-                    )
-            };
-            let generation = {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                split.filters.hash(&mut h);
-                self.applied_settings_generation.hash(&mut h);
-                me.hash(&mut h);
-                hide_similar.hash(&mut h);
-                connection.generation_key().hash(&mut h);
-                h.finish()
-            };
-            let filter: Option<crate::chat_view::MessageFilter<'_>> =
-                (!split.filters.is_empty() || hide_similar || connection.active())
-                    .then_some((&include, generation));
+            let hidden =
+                HiddenEverywhere::new(&self.session.settings, self.session.connection_hiding());
+            let include = |m: &chatterino_core::Message| hidden.includes(m);
+            let filter: Option<crate::chat_view::MessageFilter<'_>> = hidden
+                .active()
+                .then(|| (&include as _, hidden.generation()));
             self.chat_view.multi = merged::marks(&split);
-            self.chat_view.multi_live = self.chat_view.multi.is_some() && live;
+            let context = self.session.state.channel(&name);
+            self.chat_view.chat_live = context.is_some_and(|c| c.live.status.live);
             // ChannelView::getFlags: ModeratorTools in moderation mode.
             self.chat_view.moderation_mode = split.moderation_mode;
             self.chat_view
@@ -3100,7 +3029,7 @@ impl ChatterinoApp {
                 filter,
             );
             self.chat_view.multi = None;
-            self.chat_view.multi_live = false;
+            self.chat_view.chat_live = false;
             self.chat_view.moderation_mode = false;
             if let Some(chat) = chat_actions.into_iter().next() {
                 action = Some(SplitAction::Chat(id, chat));
@@ -3638,6 +3567,9 @@ impl ChatterinoApp {
         self.images.poll();
         self.session.emotes.poll(&mut self.session.state);
         self.poll_uploads();
+        // Also while nothing is drawn: a filtered split picks its messages
+        // out before the chat moves on.
+        self.sync_multi_channels();
     }
 
     /// What the performance log says about the app's state.

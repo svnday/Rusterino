@@ -23,8 +23,10 @@ impl ChatWindow {
                     if let Some(index) = self.session.layout.docked_index(key) {
                         let window = &mut self.session.layout.windows[index];
                         if let Some(channel) = channel
-                            && popup_window::show_in_docked(window, &channel)
+                            && let Some(split) = popup_window::show_in_docked(window, &channel)
                         {
+                            // Its view starts over.
+                            self.splits.remove(&split);
                             self.layout_changed(cx);
                         }
                         continue;

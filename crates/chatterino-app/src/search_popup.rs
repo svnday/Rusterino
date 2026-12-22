@@ -4,9 +4,9 @@
 //! Ported from `widgets/helper/SearchPopup.cpp` and `Split::showSearch`.
 
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
 
 use chatterino_core::{Channel, Message, search};
+use chatterino_session::merged::Searched;
 use eframe::egui;
 
 use crate::chat_view::{ChatAction, ChatView};
@@ -15,24 +15,6 @@ use crate::images::ImageStore;
 
 /// View ids for popups, kept apart from splits and user cards.
 const VIEW_ID_BASE: u64 = u64::MAX / 4;
-
-/// One searched channel: the split it is shown in and its messages, with
-/// the split's channel filters already applied.
-pub struct Source<'a> {
-    pub split: u64,
-    pub channel: &'a str,
-    pub messages: SourceMessages<'a>,
-}
-
-/// The messages of a [`Source`].
-pub enum SourceMessages<'a> {
-    /// Everything the channel has. A popup on one such source shares
-    /// the channel's scrollback, including the part kept on disk, which
-    /// is then only read as the popup searches it.
-    Whole(&'a Channel),
-    /// The messages that passed the split's filters.
-    Some(Vec<Arc<Message>>),
-}
 
 struct Popup {
     id: u64,
@@ -57,31 +39,6 @@ pub struct SearchPopups {
     hide_similar: bool,
 }
 
-/// `SearchPopup::buildSnapshot`: the sources' messages, shared with their
-/// channels.
-fn build_snapshot(sources: &[Source<'_>]) -> Vec<Arc<Message>> {
-    // A whole channel's messages on disk are read for this.
-    let whole: Vec<Vec<Arc<Message>>> = sources
-        .iter()
-        .map(|s| {
-            let mut all = Vec::new();
-            if let SourceMessages::Whole(channel) = &s.messages {
-                channel.for_each_message(&mut |m| all.push(Arc::clone(m)));
-            }
-            all
-        })
-        .collect();
-    let sources: Vec<&[Arc<Message>]> = sources
-        .iter()
-        .zip(&whole)
-        .map(|(s, whole)| match &s.messages {
-            SourceMessages::Whole(_) => whole.as_slice(),
-            SourceMessages::Some(messages) => messages.as_slice(),
-        })
-        .collect();
-    search::snapshot(&sources)
-}
-
 impl SearchPopups {
     /// Whether none is open.
     pub fn is_empty(&self) -> bool {
@@ -89,36 +46,34 @@ impl SearchPopups {
     }
 
     /// `Split::showSearch`. `initial` is the selected text, if any.
-    pub fn open(&mut self, sources: &[Source<'_>], initial: &str) {
-        let Some(first) = sources.first() else {
-            return;
-        };
+    pub fn open(&mut self, searched: &Searched<'_>, initial: &str) {
         self.next_id += 1;
-        let names: Vec<String> = sources.iter().map(|s| s.channel.to_owned()).collect();
-        let multi = sources.len() > 1;
-        let mut snapshot = Channel::new(if multi { "multichannel" } else { first.channel });
-        if let [
-            Source {
-                messages: SourceMessages::Whole(channel),
-                ..
-            },
-        ] = sources
-        {
-            snapshot.share_messages_of(channel);
-        } else {
+        let one_chat = searched.one_chat();
+        let snapshot = match searched.channels.as_slice() {
+            // Shares the channel's scrollback, including the part kept on
+            // disk, which is then only read as the popup searches it.
+            [channel] if one_chat => {
+                let mut snapshot = Channel::new(&searched.names[0]);
+                snapshot.share_messages_of(channel);
+                snapshot
+            }
             // Messages from several channels aren't in the order of their
             // seqs; the view keys them by position instead
             // (`view.search`). All of them are in memory here, shared
             // with their channels except the ones those keep on disk.
-            snapshot.messages = build_snapshot(sources).into();
-        }
+            _ => {
+                let mut snapshot = Channel::new("multichannel");
+                snapshot.messages = searched.snapshot().into();
+                snapshot
+            }
+        };
         let mut view = ChatView::default();
-        view.search = Some(multi);
+        view.search = Some(!one_chat);
         let query = initial.trim().to_owned();
         self.popups.push(Popup {
             id: self.next_id,
-            title: search::window_title(&names),
-            split: first.split,
+            title: search::window_title(&searched.names),
+            split: searched.split,
             snapshot,
             view,
             predicates: search::parse_predicates(&query),
@@ -250,6 +205,8 @@ impl SearchPopups {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn msg(channel: &str, id: &str, secs: i64) -> Arc<Message> {
@@ -260,45 +217,25 @@ mod tests {
         Arc::new(m)
     }
 
-    #[test]
-    fn snapshots_dedupe_and_sort() {
-        let (a1, a2, b1) = (msg("a", "1", 10), msg("a", "2", 30), msg("b", "3", 20));
-        let sources = [
-            Source {
-                split: 1,
-                channel: "a",
-                messages: SourceMessages::Some(vec![a1.clone(), a2.clone()]),
-            },
-            Source {
-                split: 2,
-                channel: "b",
-                messages: SourceMessages::Some(vec![b1.clone()]),
-            },
-            Source {
-                split: 3,
-                channel: "a",
-                messages: SourceMessages::Some(vec![a1.clone(), a2.clone()]),
-            },
-        ];
-        let ids: Vec<_> = build_snapshot(&sources)
-            .into_iter()
-            .map(|m| m.id.clone().unwrap().to_string())
-            .collect();
-        assert_eq!(ids, ["1", "3", "2"]);
+    fn channel(name: &str, messages: &[&Arc<Message>]) -> Channel {
+        let mut channel = Channel::new(name);
+        channel.messages = messages.iter().map(|m| Arc::clone(m)).collect();
+        channel
+    }
+
+    fn searched<'a>(channels: &[&'a Channel]) -> Searched<'a> {
+        Searched {
+            split: 1,
+            names: channels.iter().map(|c| c.name.clone()).collect(),
+            channels: channels.to_vec(),
+        }
     }
 
     #[test]
     fn opens_with_a_title_and_query() {
         let a1 = msg("forsen", "1", 10);
         let mut popups = SearchPopups::default();
-        popups.open(
-            &[Source {
-                split: 1,
-                channel: "forsen",
-                messages: SourceMessages::Some(vec![a1.clone()]),
-            }],
-            "  from:x ",
-        );
+        popups.open(&searched(&[&channel("forsen", &[&a1])]), "  from:x ");
         let p = &popups.popups[0];
         assert_eq!(p.title, "Searching in forsen's history");
         assert_eq!(p.query, "from:x");
@@ -310,21 +247,8 @@ mod tests {
     fn several_channels_share_their_messages() {
         let (a1, a2, b1) = (msg("a", "1", 10), msg("a", "2", 30), msg("b", "3", 20));
         let mut popups = SearchPopups::default();
-        popups.open(
-            &[
-                Source {
-                    split: 1,
-                    channel: "a",
-                    messages: SourceMessages::Some(vec![a1.clone(), a2.clone()]),
-                },
-                Source {
-                    split: 2,
-                    channel: "b",
-                    messages: SourceMessages::Some(vec![b1.clone()]),
-                },
-            ],
-            "",
-        );
+        let (a, b) = (channel("a", &[&a1, &a2]), channel("b", &[&b1]));
+        popups.open(&searched(&[&a, &b]), "");
         let p = &popups.popups[0];
         assert_eq!(p.view.search, Some(true));
         let shown: Vec<_> = p.snapshot.messages.iter().collect();

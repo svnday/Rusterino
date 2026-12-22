@@ -21,6 +21,7 @@ pub mod connection_messages;
 pub mod emoji;
 pub mod emote_popup;
 pub mod eventsub;
+pub mod filtered_channel;
 pub mod filters;
 pub mod followed_channels;
 pub mod format_time;
@@ -106,6 +107,12 @@ static PREV_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// The number for a message added at the end or in place of another.
 pub(crate) fn next_seq() -> u64 {
     NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A number above that of every message there is, wherever it is shown:
+/// what [`message_view::MessageIndex::hide_before`] takes to clear a view.
+pub fn number_after_all() -> u64 {
+    NEXT_SEQ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The number for history added at the start.
@@ -364,6 +371,11 @@ pub struct Channel {
     /// How the message list changed, for views that follow it
     /// incrementally ([`message_view::MessageIndex`]).
     log: MessageLog,
+    /// What `log.greyed_out` counted last, newest last.
+    greyed_out: VecDeque<moderation::GreyedOut>,
+    /// What `log.removed` counted last, newest last: the number of the
+    /// message, and that of the one in its place.
+    removed: VecDeque<(u64, Option<u64>)>,
     /// Writes new messages to the chat logs (`Channel::addMessage` with
     /// `MessageContext::Original`). Only the channels the app joins have
     /// one.
@@ -385,6 +397,9 @@ pub struct MessageLog {
     pub popped: u64,
     /// Messages appended at the back since the last structure change.
     pub pushed: u64,
+    /// Messages that were replaced or removed, ever. One that is gone
+    /// without that made room for newer ones.
+    pub removed: u64,
     /// Bumped when messages were greyed out where they are, which isn't a
     /// structure change.
     pub greyed_out: u64,
@@ -396,6 +411,10 @@ pub struct MessageLog {
     pub cold_end: u64,
 }
 
+/// How many of the messages that were replaced or removed a channel
+/// remembers. Those who ask do so many times a second.
+const REMOVED_KEPT: usize = 256;
+
 impl MessageLog {
     fn new() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -404,6 +423,7 @@ impl MessageLog {
             structure: 0,
             popped: 0,
             pushed: 0,
+            removed: 0,
             greyed_out: 0,
             cold_first: 0,
             cold_end: 0,
@@ -471,6 +491,8 @@ impl Channel {
             waiting_redemptions: Vec::new(),
             limit: limit.max(1),
             log: MessageLog::new(),
+            greyed_out: VecDeque::new(),
+            removed: VecDeque::new(),
             logger: None,
         }
     }
@@ -573,6 +595,27 @@ impl Channel {
         self.messages = messages.into_iter().skip(skip).collect();
         self.trim();
         self.structure_changed();
+    }
+
+    /// Replaces the messages in memory with ones another channel holds.
+    /// Those at the start that stay as they are don't count as a change.
+    pub(crate) fn replace_shared(&mut self, messages: Vec<Arc<Message>>) {
+        let same = self
+            .messages
+            .iter()
+            .zip(&messages)
+            .take_while(|(old, new)| Arc::ptr_eq(old, new))
+            .count();
+        let changed = same < self.messages.len();
+        self.messages.truncate(same);
+        let new = messages.into_iter().skip(same);
+        if changed {
+            self.messages.extend(new);
+            self.trim();
+            self.structure_changed();
+        } else {
+            new.for_each(|m| self.push_shared(m));
+        }
     }
 
     /// How many messages the channel keeps.
@@ -707,6 +750,25 @@ impl Channel {
         }
     }
 
+    /// Notes that the message numbered `seq` was removed, or replaced with
+    /// the one numbered `by`, for splits that keep what left the channel.
+    pub(crate) fn message_removed(&mut self, seq: u64, by: Option<u64>) {
+        if self.removed.len() == REMOVED_KEPT {
+            self.removed.pop_front();
+        }
+        self.removed.push_back((seq, by));
+        self.log.removed += 1;
+    }
+
+    /// What [`Self::message_removed`] noted since [`MessageLog::removed`]
+    /// was `seen`.
+    pub(crate) fn removed_since(&self, seen: u64) -> impl Iterator<Item = (u64, Option<u64>)> {
+        let new = self.log.removed.saturating_sub(seen);
+        let known = self.removed.len();
+        let new = usize::try_from(new).unwrap_or(known).min(known);
+        self.removed.range(known - new..).copied()
+    }
+
     /// How the message list changed; see [`MessageLog`].
     pub fn message_log(&self) -> MessageLog {
         let cold = self.cold.range();
@@ -715,12 +777,6 @@ impl Channel {
             cold_end: cold.end,
             ..self.log
         }
-    }
-
-    /// Notes that some messages were greyed out, for splits that merge
-    /// this chat with others.
-    pub(crate) fn messages_greyed_out(&mut self) {
-        self.log.greyed_out += 1;
     }
 
     /// Notes a change other than appending or dropping from the front.

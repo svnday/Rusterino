@@ -66,6 +66,12 @@ in the next stable release.
   Rusterino's, which passes it on and doesn't keep it. Your sign-in is kept in
   Windows Credential Manager. Reading Kick chats still needs no account. Kick
   support is experimental, and the page says so.
+- **Filtered chats keep their messages** (both renderers): a chat with a
+  filter now keeps up to as many messages that match as other chats keep in
+  all, as in Chatterino. Before, it only showed those among the chat's newest
+  1,000 messages, so in a busy chat they were gone soon. This also goes for
+  tabs in the background. In the GPUI renderer, searching a filtered chat now
+  finds only what it shows.
 
 ## 0.3.0
 

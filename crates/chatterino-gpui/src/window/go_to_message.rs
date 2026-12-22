@@ -9,40 +9,32 @@ use gpui::{Context, ListOffset, px};
 use super::ChatWindow;
 
 impl ChatWindow {
-    /// Scrolls the split `from` when it shows `channel`, else the first
-    /// split in any window that does, selecting its tab, so the message
-    /// with `message_id` is at the top. Nothing when no split shows the
-    /// channel or the message is gone.
+    /// Scrolls the split `from` when it shows the message, else the first
+    /// split in any window that does, selecting its tab, so the message is
+    /// at the top. Nothing when no chat's split shows it (any more). A link
+    /// in the split's own lines (`own_link`) doesn't lead out of a chat.
     pub(super) fn go_to_message(
         &mut self,
         from: SplitId,
-        channel: &str,
         message_id: &str,
+        own_link: bool,
         cx: &mut Context<Self>,
     ) {
-        // A multi-channel split shows the message itself.
-        let merged = self
-            .split_by_id(from)
-            .and_then(|split| self.merged.of(split))
-            .is_some_and(|merged| merged.find_message(message_id).is_some());
-        if !merged
-            && self
-                .session
-                .state
-                .channel(channel)
-                .and_then(|c| c.find_message(message_id))
-                .is_none()
-        {
-            return;
-        }
-        let shows = |s: &chatterino_core::layout::Split| s.shows_chat(channel);
-        let own = (merged || self.find_split(from).is_some_and(shows)).then_some(from);
+        let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
+        let splits = tabs.flat_map(|tab| tab.splits.splits());
+        let state = &self.session.state;
+        let target = if own_link {
+            self.merged.split_of_link(from, splits, state, message_id)
+        } else {
+            self.merged
+                .split_with_message(from, splits, state, message_id)
+        };
         let found = self.session.layout.windows.iter().find_map(|window| {
             window.tabs.iter().enumerate().find_map(|(index, tab)| {
                 tab.splits
                     .splits()
                     .into_iter()
-                    .find(|s| own.map_or(shows(s), |own| s.id == own))
+                    .find(|s| Some(s.id) == target)
                     .map(|s| (window.uid.0, index, tab.selected, s.id))
             })
         });

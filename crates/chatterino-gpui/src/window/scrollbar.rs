@@ -85,7 +85,7 @@ fn drag_to(list: &ListState, bounds: Bounds<Pixels>, y: Pixels) {
 
 impl ChatWindow {
     /// The bar over the right edge of `split`'s chat, if it shows.
-    pub(super) fn scrollbar(&self, split: SplitId, channel: &str) -> Option<gpui::AnyElement> {
+    pub(super) fn scrollbar(&self, split: SplitId) -> Option<gpui::AnyElement> {
         let settings = &self.session.settings;
         if settings.get(&keys::HIDE_SCROLLBAR_THUMB) {
             return None;
@@ -93,7 +93,7 @@ impl ChatWindow {
         let highlights = !settings.get(&keys::HIDE_SCROLLBAR_HIGHLIGHTS);
         let marker = self.paint.last_read_color();
         // No marks in special channels (mentions and the like).
-        let channel = self.merged.channel(&self.session.state, channel)?;
+        let channel = self.shown_channel(split)?;
         let ignore = channel.is_special() && !channel.name.starts_with("/multi:");
         let view = self.splits.get(&split)?;
         if highlights && !ignore {

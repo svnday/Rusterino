@@ -519,12 +519,9 @@ impl ChatWindow {
             self.session.save_layout();
             self.sync_views(cx);
         }
-        let Some(channel) = name.and_then(|name| self.session.state.channel(&name)) else {
-            return;
-        };
-        let message = channel
-            .find_message(message_id)
-            .or_else(|| channel.threads.get(message_id).map(|t| t.root.clone()));
+        let message = self
+            .split_by_id(split)
+            .and_then(|split| self.merged.message(split, &self.session.state, message_id));
         let Some(message) = message else {
             return;
         };
@@ -582,14 +579,14 @@ impl ChatWindow {
             .get(&split)
             .and_then(|entry| entry.reply.as_ref())
             .map(|reply| reply.id.clone());
-        let Some(channel) = self.split_channel(split) else {
+        let Some((messages, channel)) = self
+            .split_by_id(split)
+            .and_then(|split| self.merged.repliable(split, &self.session.state))
+        else {
             return;
         };
-        if channel.is_special() {
-            return;
-        }
         let target = chatterino_core::threads::find_reply_target(
-            channel.messages.iter().map(|m| &**m),
+            messages.into_iter(),
             current.as_deref(),
             older,
             |m| channel.thread_of(m).map(|t| &*t.root),

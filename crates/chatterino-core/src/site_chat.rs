@@ -464,7 +464,9 @@ impl ChatState {
         };
         if position(channel, &message.id).is_some_and(|other| other != at) {
             // It is there already: only the old one has to go.
-            channel.messages.remove(at);
+            if let Some(old) = channel.messages.remove(at) {
+                channel.message_removed(old.seq, None);
+            }
             channel.structure_changed();
             return true;
         }
@@ -655,8 +657,8 @@ impl ChatState {
             m.timeout_key() == Some(&*user) && !m.moderation_action && !m.disabled
         };
         let Some(sender) = channel.messages.iter().rev().find(theirs) else {
-            // There may still be old ones on disk.
-            channel.cold.disable_user(&user);
+            // There may still be old ones on disk, or in a filtered split.
+            channel.disable_user(&user);
             return false;
         };
         let sender = sender.sender.clone();
@@ -820,6 +822,7 @@ mod tests {
     use chatterino_providers::badges::{BadgeSource, SiteBadge};
 
     use super::*;
+    use crate::filtered_channel::{FilteredChannel, Rules};
     use crate::highlights::{HighlightSettings, Kind};
     use crate::ignores::{IgnorePhrase, IgnoreSettings};
     use crate::tab_highlight::{HighlightState, request_for};
@@ -1411,6 +1414,31 @@ mod tests {
         assert_eq!(disabled, [true, false, true, false]);
         assert_eq!(&*messages[3].text, "All messages from Bob were removed.");
         assert!(messages[3].moderation_action);
+    }
+
+    #[test]
+    fn a_filtered_split_hears_of_a_removed_user_too() {
+        let mut state = state();
+        state.channel_mut(KEY).unwrap().set_limit(2);
+        let mut filtered = FilteredChannel::default();
+        let mut sync = |state: &ChatState| {
+            let rules = Rules {
+                includes: &|m| &*m.sender.display_name == "Bob",
+                generation: 0,
+                thread: &|_| None,
+            };
+            filtered.sync(kick(state), &rules);
+            let shown = &filtered.channel.messages;
+            shown.iter().map(|m| m.disabled).collect::<Vec<_>>()
+        };
+        state.add_site_message(KEY, &message("1", "Bob", "one"));
+        assert_eq!(sync(&state), [false]);
+        for i in 2..4 {
+            state.add_site_message(KEY, &message(&i.to_string(), "Alice", "hi"));
+        }
+        assert_eq!(sync(&state), [false]);
+        assert!(!state.delete_site_author(KEY, "3"), "nothing here any more");
+        assert_eq!(sync(&state), [true]);
     }
 
     #[test]

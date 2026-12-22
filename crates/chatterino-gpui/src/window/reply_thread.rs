@@ -87,13 +87,12 @@ impl ChatWindow {
         let Some(name) = self.message_channel(split, root_id) else {
             return;
         };
-        let Some(root) = self
+        let root = self
             .session
             .state
             .channel(&name)
-            .and_then(|c| c.threads.get(root_id))
-            .map(|t| Arc::clone(&t.root))
-        else {
+            .and_then(|channel| self.merged.thread_root(split, channel, root_id));
+        let Some(root) = root else {
             return;
         };
         let id = self.dialogs.next_id();
@@ -255,7 +254,9 @@ impl ChatWindow {
         };
         let live = channel.threads.get(&thread.root_id);
         let root = live.map_or(&thread.root, |t| &t.root);
-        let messages = channel.thread_messages(root, &thread.root_id);
+        let messages = self
+            .merged
+            .thread_messages(thread.split, channel, root, &thread.root_id);
         let subscribed = live.is_some_and(|t| t.subscribed());
         let writable = !channel.is_special();
         let Some(Dialog::Thread(thread)) = self.dialogs.get_mut(id) else {

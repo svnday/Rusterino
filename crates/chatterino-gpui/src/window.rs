@@ -68,7 +68,7 @@ use chatterino_core::theme::{self, Theme, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_session::commands::{self, CommandHost, Commands};
 use chatterino_session::merged::{self, MergedChats, shown_channel_name};
-use chatterino_session::split_filters::SplitFilter;
+use chatterino_session::split_filters::{FilterRules, HiddenEverywhere};
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
@@ -155,19 +155,26 @@ impl SplitView {
         }
     }
 
+    /// Hides what it shows so far; new messages still appear
+    /// (`ChannelView::clearMessages`).
+    fn clear(&mut self) {
+        self.index.hide_before(chatterino_core::number_after_all());
+        // The list starts over at the next sync.
+        self.seen = None;
+    }
+
     /// Catches up with the channel and tells the list what changed:
     /// messages only ever leave at the front and arrive at the back,
     /// unless the channel says its structure changed.
-    fn sync(&mut self, channel: &Channel, filter: Option<&SplitFilter<'_>>) {
+    fn sync(&mut self, channel: &Channel, hidden: HiddenEverywhere) {
         // Where a scrolled-up view is, to stay there if the list has to
         // start over.
         let top = (!self.list.is_following_tail())
             .then(|| self.list.logical_scroll_top())
             .filter(|top| top.item_ix < self.index.len())
             .map(|top| (self.index.seq(top.item_ix), top.offset_in_item));
-        let filter = filter.filter(|f| f.active());
-        let generation = filter.map(SplitFilter::generation);
-        let include = |m: &chatterino_core::Message| filter.is_none_or(|f| f.includes(m));
+        let generation = hidden.active().then(|| hidden.generation());
+        let include = |m: &chatterino_core::Message| hidden.includes(m);
         self.index.sync(
             channel,
             generation.map(|g| (&include as &dyn Fn(&chatterino_core::Message) -> bool, g)),
@@ -703,40 +710,31 @@ impl ChatWindow {
         self.watch_last_read_tabs();
         self.watch_input_pulses(cx);
         let all = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
-        self.merged
-            .sync(all.flat_map(|t| t.splits.splits()), &self.session.state);
+        let me = self.session.account.as_ref().map(|a| a.login.as_str());
+        let all = all.flat_map(|t| t.splits.splits());
+        self.merged.sync(
+            all.chain(self.moving.split()),
+            &self.session.state,
+            FilterRules::new(self.split_filters.records(), &self.session.settings, me),
+        );
         let shown = self.session.layout.windows.iter().filter_map(|window| {
             let tabs = &window.tabs;
             tabs.iter().find(|t| t.selected).or(tabs.first())
         });
-        let me = self.session.account.as_ref().map(|a| a.login.as_str());
-        let settings_generation = self.applied.unwrap_or(0);
-        let connection = self.session.connection_hiding();
+        let hidden =
+            HiddenEverywhere::new(&self.session.settings, self.session.connection_hiding());
         for split in shown.flat_map(|tab| tab.splits.splits()) {
-            let Some(context) =
-                split_channel_name(split).and_then(|name| self.session.state.channel(&name))
-            else {
+            let Some(channel) = self.merged.shown(split, &self.session.state) else {
                 continue;
             };
-            let channel = self.merged.of(split).unwrap_or(context);
             // A paused split keeps what it shows; new messages wait.
             if let Some(view) = self.splits.get_mut(&split.id)
                 && pause::paused(&mut view.pauses, self.pause_modifier_held)
             {
                 continue;
             }
-            let filter = split_filters::split_filter(
-                &self.split_filters,
-                &self.session.settings,
-                me,
-                settings_generation,
-                split,
-                // A merged chat filters with its context's live status.
-                context.live.status.live,
-                connection,
-            );
             let view = self.splits.entry(split.id).or_insert_with(SplitView::new);
-            view.sync(channel, Some(&filter));
+            view.sync(channel, hidden);
             view.set_marks(merged::marks(split));
             let id = split.id;
             self.chats.entry(id).or_insert_with(|| {
@@ -848,7 +846,7 @@ impl ChatWindow {
         on_layout: &OnLayout,
     ) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
-            let channel = self.merged.channel(&self.session.state, channel)?;
+            let channel = self.shown_channel(split)?;
             Some((
                 view.index.seq(index),
                 view.index.ordinal(index),
@@ -1103,7 +1101,7 @@ impl ChatWindow {
             .w_full()
             .child(chat)
             .children(self.slide_watch(split.id))
-            .children(shown_channel_name(split).and_then(|name| self.scrollbar(split.id, &name)))
+            .children(self.scrollbar(split.id))
             .children(self.wheel_scroll(split.id))
             .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
@@ -1385,22 +1383,9 @@ impl CommandHost for ChatWindow {
         self.copied = Some(text);
     }
 
-    fn clear_messages(&mut self, split: SplitId, channel: &str) {
-        let merged = self.split_by_id(split).and_then(|s| self.merged.of(s));
-        let Some(channel) = merged.or_else(|| self.session.state.channel(channel)) else {
-            return;
-        };
-        let Some(view) = self.splits.get_mut(&split) else {
-            return;
-        };
-        let next = channel
-            .messages
-            .iter()
-            .map(|m| m.seq + 1)
-            .max()
-            .unwrap_or(0);
-        view.index.hide_before(next);
-        // The list starts over at the next sync.
-        view.seen = None;
+    fn clear_messages(&mut self, split: SplitId) {
+        if let Some(view) = self.splits.get_mut(&split) {
+            view.clear();
+        }
     }
 }
