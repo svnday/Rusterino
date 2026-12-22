@@ -313,8 +313,14 @@ impl ChatWindow {
         if !state.connected && !state.status.is_empty() {
             let status = state.status.clone();
             // Capped, so a long error doesn't push the buttons over the
-            // tabs in a narrow window; the full text is its tooltip.
-            let width = (text_width(&status, zoom, window) + 16.0 * zoom).min(STATUS_MAX_WIDTH);
+            // tabs in a narrow window; the full text is its tooltip. The
+            // title bar makes its buttons fit itself.
+            let widest = if super::title_bar::custom_frame() {
+                STATUS_MAX_WIDTH * zoom
+            } else {
+                STATUS_MAX_WIDTH
+            };
+            let width = (text_width(&status, zoom, window) + 16.0 * zoom).min(widest);
             let tooltip = SharedString::from(status.clone());
             buttons.push((
                 width,
@@ -367,14 +373,16 @@ impl ChatWindow {
 
     /// Where a popup `width` wide goes under the account button.
     pub(super) fn account_popup_origin(&self, width: f32) -> Point<Pixels> {
-        match self.notebook.account_button {
-            Some(rect) => point(px((rect.x + rect.w - width).max(0.0)), px(rect.y + rect.h)),
-            // Under the bar the other buttons are in.
-            None if super::title_bar::custom_frame() => {
-                point(px(0.0), px(super::title_bar::title_height(self.style.zoom)))
-            }
-            None => point(px(0.0), px(tab_height(self.style.zoom))),
-        }
+        let button = self.notebook.account_button;
+        let left = button.map_or(0.0, |rect| (rect.x + rect.w - width).max(0.0));
+        let top = if super::title_bar::custom_frame() {
+            // The bar the button is in. It may have another height than
+            // when the button was last drawn.
+            super::title_bar::title_height(self.style.zoom)
+        } else {
+            button.map_or_else(|| tab_height(self.style.zoom), |rect| rect.y + rect.h)
+        };
+        point(px(left), px(top))
     }
 
     /// Lays out the current window's tab bar in a window this big.

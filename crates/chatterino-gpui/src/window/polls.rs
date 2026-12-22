@@ -153,6 +153,7 @@ impl ChatWindow {
             } else {
                 row.label.clone()
             };
+            let name_width = (label.chars().count() as f32 * 9.0).min(60.0);
             let fill = row.color.map_or(accent, theme_color);
             div()
                 .flex()
@@ -166,9 +167,9 @@ impl ChatWindow {
                         .child(
                             div()
                                 .flex_1()
-                                // Room for the option's name first in a
-                                // narrow split.
-                                .min_w(z(60.0))
+                                // In a narrow split the name keeps room
+                                // for about its first 7 letters.
+                                .min_w(z(name_width))
                                 .truncate()
                                 .when(row.winner, |d| d.font_weight(FontWeight::BOLD))
                                 .child(SharedString::from(label)),

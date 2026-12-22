@@ -165,8 +165,7 @@ impl ChatWindow {
                         })
                         .child(crate::WINDOW_TITLE),
                 )
-                // Cut off on the left when they don't fit all the same (a
-                // long connection status keeps its width).
+                // Cut off on the left when they don't fit even at zoom 1.
                 .child(
                     div()
                         .flex_none()
