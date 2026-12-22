@@ -404,6 +404,22 @@ impl Session {
         Placeholder { text, link: None }
     }
 
+    /// The hint in the input box of a reply thread in the chat `key`
+    /// (`ReplyThreadPopup::updateInputUI`).
+    pub fn reply_placeholder(&self, key: &str) -> String {
+        let (name, hint) = if Platform::of(key) == Platform::Kick {
+            let account = &self.kick_account;
+            (account.me().map(|me| &me.name), account.read_only_hint())
+        } else {
+            (self.account.as_ref().map(|a| &a.login), None)
+        };
+        match (hint, name) {
+            (Some(hint), _) => hint.to_owned(),
+            (None, Some(name)) => format!("Reply as {name}..."),
+            (None, None) => "Log in to send messages...".to_owned(),
+        }
+    }
+
     /// `sendMessage`, or `sendReply` when `reply_to` is a message id: the
     /// same checks, then the message goes out with `reply-parent-msg-id`.
     pub fn send_reply(&mut self, channel_name: &str, message: &str, reply_to: Option<&str>) {
@@ -685,7 +701,7 @@ impl Session {
         pumped.events += self
             .kick
             .poll(&mut self.state, &self.settings, &mut self.emotes);
-        pumped.events += self.apply_kick_failures();
+        pumped.events += self.apply_kick_outcomes();
         self.services
             .poll(&mut self.state, &moderation_options(&self.settings));
         if let Some(wait) = self.state.flush_membership(Instant::now()) {

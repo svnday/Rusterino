@@ -1,15 +1,14 @@
 //! Sends messages and does mod actions on Kick in the background. What
-//! worked shows up in the chat, which tells everyone; only failures come
-//! back here.
+//! worked shows up in the chat, which tells everyone.
 
-use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use chatterino_kick::{Site, SiteError, UserId};
 use chatterino_kick_api::{Broadcaster, Error, KickApi, MessageId, Target, TimeoutLength};
 use tokio::runtime::Handle;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::time::timeout_at;
 
 use crate::Repaint;
@@ -24,7 +23,23 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) struct Whom {
     /// `None` for a typed name nobody here is known by: Kick is asked.
     pub id: Option<UserId>,
+    /// The ID again when nothing by them is here to say it.
     pub name: String,
+}
+
+impl Whom {
+    fn has_name(&self) -> bool {
+        self.id.is_none_or(|id| self.name != id.to_string())
+    }
+
+    /// Whether they could be the same person, going by what is known.
+    fn may_be(&self, other: &Self) -> bool {
+        match (self.id, other.id) {
+            (Some(id), Some(other)) => id == other,
+            _ if self.has_name() && other.has_name() => plain(&self.name) == plain(&other.name),
+            _ => true,
+        }
+    }
 }
 
 /// Something to do in a chat.
@@ -72,27 +87,36 @@ impl From<Error> for Why {
     }
 }
 
-/// Something that didn't work.
-pub(crate) struct Failure {
+/// How something went.
+pub(crate) struct Outcome {
     /// The chat it was asked for in.
     pub key: String,
     pub api: KickApi,
     pub text: String,
-    /// What the API said, if it was asked.
+    pub worked: bool,
+    /// What the API said was wrong, if it was asked.
     pub error: Option<Error>,
+}
+
+/// Something asked for about someone.
+struct Turn {
+    /// Whose chat it is.
+    owner: UserId,
+    whom: Whom,
+    /// Closes once the API has it, or it failed.
+    waiting: watch::Receiver<()>,
 }
 
 pub(crate) struct KickActions {
     runtime: Handle,
     repaint: Repaint,
-    /// By whose chat it is and the name in lower case, what resolves when
-    /// the last thing asked for about someone is over. A ban and an unban
-    /// have to arrive in the order they were asked for, also when Kick has
-    /// to be asked first who that is.
-    turns: HashMap<(UserId, String), oneshot::Receiver<()>>,
+    /// What the API doesn't have yet. A ban and an unban have to arrive in
+    /// the order they were asked for, also when Kick has to be asked first
+    /// who that is; the API keeps those it has in order.
+    turns: Vec<Turn>,
     /// How many requests aren't over.
     running: usize,
-    done: (Sender<Option<Failure>>, Receiver<Option<Failure>>),
+    done: (Sender<Outcome>, Receiver<Outcome>),
 }
 
 impl KickActions {
@@ -100,7 +124,7 @@ impl KickActions {
         Self {
             runtime,
             repaint,
-            turns: HashMap::new(),
+            turns: Vec::new(),
             running: 0,
             done: channel(),
         }
@@ -109,7 +133,7 @@ impl KickActions {
     /// Sends a message, after those sent before it.
     pub fn send(&mut self, api: &KickApi, place: &Place, text: &str, reply_to: Option<&MessageId>) {
         let sent = api.send(Broadcaster(place.owner), text, reply_to);
-        let what = "Failed to send message".to_owned();
+        let what = ["send message", "Your message was sent."].map(str::to_owned);
         self.spawn(api, place, what, async move {
             sent.await?;
             Ok(())
@@ -119,35 +143,40 @@ impl KickActions {
     /// Does what was asked for. Check with [`Place::refusal`] first when it
     /// is known who that is.
     pub fn moderate(&mut self, api: &KickApi, site: &Site, place: &Place, ask: Ask) {
-        let (whom, verb) = match &ask {
+        let (whom, [verb, done]) = match &ask {
             Ask::Delete(id) => {
                 let (to, id) = (api.clone(), id.clone());
-                let what = "Failed to delete message".to_owned();
+                let what = ["delete message", "The message was deleted."].map(str::to_owned);
                 self.spawn(api, place, what, async move {
                     to.delete_message(&id).await?;
                     Ok(())
                 });
                 return;
             }
-            Ask::TimeOut(whom, ..) => (whom.clone(), "time out"),
-            Ask::Ban(whom, _) => (whom.clone(), "ban"),
-            Ask::Unban(whom) => (whom.clone(), "unban"),
+            Ask::TimeOut(whom, ..) => (whom.clone(), ["time out", "timed out"]),
+            Ask::Ban(whom, _) => (whom.clone(), ["ban", "banned"]),
+            Ask::Unban(whom) => (whom.clone(), ["unban", "unbanned"]),
         };
         let deadline = tokio::time::Instant::now() + PATIENCE;
-        let (over, turn) = oneshot::channel();
-        // Those that are over take no space.
-        self.turns
-            .retain(|_, turn| matches!(turn.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
-        let before = (self.turns).insert((place.owner, whom.name.to_lowercase()), turn);
-        let what = format!("Failed to {verb} {}", whom.name);
+        self.turns.retain(|turn| turn.waiting.has_changed().is_ok());
+        let before = |turn: &&Turn| turn.owner == place.owner && turn.whom.may_be(&whom);
+        let before: Vec<_> = (self.turns.iter().filter(before))
+            .map(|turn| turn.waiting.clone())
+            .collect();
+        let (has_it, waiting) = watch::channel(());
+        self.turns.push(Turn {
+            owner: place.owner,
+            whom: whom.clone(),
+            waiting,
+        });
+        let name = &whom.name;
+        let what = [format!("{verb} {name}"), format!("{name} was {done}.")];
         let (to, site, at) = (api.clone(), site.clone(), place.clone());
         self.spawn(api, place, what, async move {
-            // Dropped at the end, whatever that is.
-            let _over = over;
             let id = async {
-                if let Some(before) = before {
-                    // An error only means that the one before is over.
-                    let _ = before.await;
+                for mut turn in before {
+                    // The error says that it is closed.
+                    while turn.changed().await.is_ok() {}
                 }
                 match whom.id {
                     Some(id) => Ok(id),
@@ -167,23 +196,24 @@ impl KickActions {
                 return Err(Why::Other(why.to_owned()));
             }
             let (channel, target) = (Broadcaster(at.owner), Target(id));
-            match &ask {
+            let done: Pin<Box<dyn Future<Output = _> + Send>> = match &ask {
                 Ask::TimeOut(_, length, reason) => {
-                    to.timeout(channel, target, *length, reason).await?;
+                    Box::pin(to.timeout(channel, target, *length, reason))
                 }
-                Ask::Ban(_, reason) => to.ban(channel, target, reason).await?,
-                Ask::Unban(_) => to.unban(channel, target).await?,
-                Ask::Delete(_) => {}
-            }
-            Ok(())
+                Ask::Ban(_, reason) => Box::pin(to.ban(channel, target, reason)),
+                Ask::Unban(_) => Box::pin(to.unban(channel, target)),
+                Ask::Delete(_) => return Ok(()),
+            };
+            drop(has_it);
+            Ok(done.await?)
         });
     }
 
-    /// What failed since the last call. Call once per frame.
-    pub fn poll(&mut self) -> Vec<Failure> {
+    /// How what is over since the last call went. Call once per frame.
+    pub fn poll(&mut self) -> Vec<Outcome> {
         let done: Vec<_> = self.done.1.try_iter().collect();
         self.running = self.running.saturating_sub(done.len());
-        done.into_iter().flatten().collect()
+        done
     }
 
     /// Call when the app closes: gives what is under way a moment to finish.
@@ -199,42 +229,49 @@ impl KickActions {
         }
     }
 
-    /// `what` is how the line about a failure starts.
+    /// `what` is what the line about a failure says it failed to do, and the
+    /// one about a success.
     fn spawn(
         &mut self,
         api: &KickApi,
         place: &Place,
-        what: String,
+        [what, worked]: [String; 2],
         action: impl Future<Output = Result<(), Why>> + Send + 'static,
     ) {
         self.running += 1;
         let (done, repaint) = (self.done.0.clone(), self.repaint.clone());
         let (key, api) = (place.key.clone(), api.clone());
         self.runtime.spawn(async move {
-            let failure = action.await.err().map(|why| {
-                let (why, error) = match why {
-                    Why::Kick(error) => (error.to_string(), Some(error)),
-                    Why::Other(why) => (why, None),
-                };
-                tracing::warn!(key, "{what}: {why}");
-                Failure {
-                    text: format!("{what}: {why}"),
-                    key,
-                    api,
-                    error,
-                }
+            let why = action.await.err();
+            let (text, error) = match &why {
+                None => (worked, None),
+                Some(Why::Kick(error)) => (format!("Failed to {what}: {error}"), Some(error)),
+                Some(Why::Other(why)) => (format!("Failed to {what}: {why}"), None),
+            };
+            if why.is_some() {
+                tracing::warn!(key, "{text}");
+            }
+            let _ = done.send(Outcome {
+                text,
+                key,
+                api,
+                worked: why.is_none(),
+                error: error.cloned(),
             });
-            let _ = done.send(failure);
             repaint.request_repaint();
         });
     }
+}
+
+/// `name` as it is compared: a link can have `-` for a `_` in the name.
+fn plain(name: &str) -> String {
+    name.to_lowercase().replace('-', "_")
 }
 
 /// Who has `name` on Kick. Channels are found by the name in their link, so
 /// this checks that whoever is found is called that too.
 async fn find(site: &Site, name: &str) -> Result<UserId, Why> {
     let nobody = || Why::Other("Nobody on Kick has that name.".to_owned());
-    let plain = |name: &str| name.to_lowercase().replace('-', "_");
     match site.channel(name).await {
         Ok(channel) if plain(&channel.name) == plain(name) => Ok(channel.user_id),
         Ok(_) | Err(SiteError::NotFound) => Err(nobody()),
@@ -343,7 +380,8 @@ mod tests {
             let give_up = Instant::now() + Duration::from_secs(10);
             let mut failures = Vec::new();
             loop {
-                failures.extend(actions.poll().into_iter().map(|failure| failure.text));
+                let done = actions.poll().into_iter().filter(|done| !done.worked);
+                failures.extend(done.map(|failure| failure.text));
                 if actions.running == 0 {
                     break;
                 }
@@ -450,6 +488,39 @@ mod tests {
         assert!(requests[0].contains(r#""duration":1"#), "{}", requests[0]);
         assert_about(&requests[1], UNBANS, 5);
         assert_about(&requests[2], BANS, 5);
+    }
+
+    #[test]
+    fn who_is_meant_can_be_said_in_other_words() {
+        let test = Test::new(kick);
+        // What the user card says about someone who hasn't written here.
+        let by_id = || whom(Some(BOB), "5");
+        let (failures, requests) = test.run([
+            ban("bob"),
+            Ask::Unban(by_id()),
+            Ask::Ban(by_id(), String::new()),
+            // The name in the link, and then a click on a message.
+            ban("al-x"),
+            Ask::Unban(whom(Some(UserId(6)), "Al_X")),
+        ]);
+        assert_eq!(failures, [""; 0]);
+        let about = |user: u64| -> Vec<&str> {
+            let user = format!(r#""user_id":{user}"#);
+            let about = requests.iter().filter(|r| r.contains(&user));
+            about.map(|r| r.split(' ').next().unwrap()).collect()
+        };
+        assert_eq!(about(5), ["POST", "DELETE", "POST"], "{requests:?}");
+        assert_eq!(about(6), ["POST", "DELETE"], "{requests:?}");
+    }
+
+    #[test]
+    fn a_slow_look_up_holds_up_nobody_else() {
+        let test = Test::new(kick);
+        let al = whom(Some(UserId(6)), "Al_X");
+        let (failures, requests) = test.run([ban("bob"), Ask::Ban(al, String::new())]);
+        assert_eq!(failures, [""; 0]);
+        assert_about(&requests[0], BANS, 6);
+        assert_about(&requests[1], BANS, 5);
     }
 
     #[test]

@@ -38,7 +38,8 @@ in the next stable release.
   Settings > Kick, you can send messages and replies, with Kick's own emotes
   in the emote picker and completion. Mods can use the user card, moderation
   mode and `/timeout`, `/ban`, `/unban` and `/delete` in Kick chats. On Kick a
-  timeout lasts from 1 minute to 7 days, so shorter buttons are hidden there.
+  timeout lasts from 1 minute to 7 days, so the user card hides other lengths
+  there. A plain number in `/timeout` is seconds, as on Twitch.
   The user card shows the Kick profile, and how long someone has followed and
   subscribed. When Kick refuses something, the chat says why.
 - **Platform logo on tabs** (both renderers): "Show platform logo on tabs"

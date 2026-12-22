@@ -8,6 +8,7 @@
 //! when [`MultiChannel::sync`] runs: new messages are appended, greyed out
 //! ones (timeouts, deletions) are greyed out here too, and any other change
 //! (such as history) merges the children again.
+//! What already went to disk ([`crate::cold`]) stays as it was then.
 //! Message numbers are unique across channels, so views keep their cached
 //! layouts through a merge.
 
@@ -403,6 +404,7 @@ mod tests {
         for i in 2..5 {
             let mut m = msg("b", &format!("b{i}"), i);
             (m.kind, m.id) = (MessageKind::Chat, Some(format!("id{i}").into()));
+            m.set_sender_login(Some(if i == 4 { "bob" } else { "al" }));
             b.push(m);
         }
         let mut multi =
@@ -423,6 +425,23 @@ mod tests {
         b.disable_message("id3");
         multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
         assert_eq!(disabled(&multi), [false, true, true, false, false, false]);
+
+        let mut ban = msg("b", "bob has been banned.", 7);
+        ban.timeout = true;
+        ban.set_timeout_user(Some("bob"));
+        b.add_or_replace_timeout(ban, options.stack_style);
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        let mut expected = vec![false, true, true, true, false, false, false];
+        assert_eq!(disabled(&multi), expected);
+
+        let mut m = msg("b", "b8", 8);
+        m.kind = MessageKind::Chat;
+        b.push(m);
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        b.disable_all_messages();
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        expected.push(true);
+        assert_eq!(disabled(&multi), expected);
         assert_eq!(multi.channel.message_log().structure, structure);
     }
 

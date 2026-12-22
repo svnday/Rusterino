@@ -11,7 +11,7 @@ use chatterino_core::channel_action::parse_duration_to_seconds;
 use chatterino_core::platform::Platform;
 use chatterino_core::seen_names::plain_name;
 use chatterino_kick::UserId;
-use chatterino_kick_api::{MessageId, TimeoutLength};
+use chatterino_kick_api::{MAX_REASON_CHARS, MessageId, TimeoutLength};
 
 use super::{CommandContext, CommandHost};
 use crate::kick_actions::{Ask, Whom};
@@ -19,7 +19,7 @@ use crate::people;
 
 const TIMEOUT: &str = "Usage: \"/timeout <username> [length] [reason]\" - Keeps someone from \
     chatting for a while: 10 minutes, or a length such as 5m, 1h or 3d, from one minute up to 7 \
-    days.";
+    days. A number alone is seconds.";
 const BAN: &str = "Usage: \"/ban <username> [reason]\" - Keeps someone from chatting for good. \
     Lift it with /unban.";
 const BAN_ID: &str = "Usage: \"/banid <user ID> [reason]\" - Bans someone by their ID on Kick.";
@@ -27,7 +27,7 @@ const UNBAN: &str = "Usage: \"/unban <username>\" - Lifts a ban or timeout.";
 const DELETE: &str = "Usage: \"/delete <message ID>\" - Deletes a message.";
 
 /// The number in `text`, as `5` or as the app writes it, `kick:5`.
-fn user_id(text: &str) -> Option<UserId> {
+pub(super) fn user_id(text: &str) -> Option<UserId> {
     let number = text.strip_prefix("kick:").unwrap_or(text);
     let id = number.parse().ok().filter(|id| *id != 0)?;
     Some(UserId(id))
@@ -106,14 +106,33 @@ fn parse(channel: &Channel, words: &[String]) -> Result<Ask, String> {
     })
 }
 
+/// Whether Kick keeps less than the whole reason.
+fn is_cut(ask: &Ask) -> bool {
+    match ask {
+        Ask::TimeOut(_, _, reason) | Ask::Ban(_, reason) => {
+            reason.trim().chars().count() > MAX_REASON_CHARS
+        }
+        Ask::Unban(_) | Ask::Delete(_) => false,
+    }
+}
+
 pub(super) fn run(host: &mut dyn CommandHost, ctx: &CommandContext) {
     let Some(channel) = host.session().state.channel(&ctx.channel) else {
         return;
     };
-    let done = parse(channel, &ctx.words)
-        .and_then(|ask| host.session_mut().moderate_kick(&ctx.channel, ask));
-    if let Err(why) = done {
-        host.add_system_message(&ctx.channel, &why);
+    let done = parse(channel, &ctx.words).and_then(|ask| {
+        let is_cut = is_cut(&ask);
+        host.session_mut().moderate_kick(&ctx.channel, ask)?;
+        Ok(is_cut)
+    });
+    match done {
+        Ok(false) => {}
+        Ok(true) => {
+            let text =
+                format!("Kick only keeps the first {MAX_REASON_CHARS} characters of a reason.");
+            host.add_system_message(&ctx.channel, &text);
+        }
+        Err(why) => host.add_system_message(&ctx.channel, &why),
     }
 }
 
@@ -187,6 +206,14 @@ mod tests {
         }
         // Nobody who wrote here.
         assert_eq!(ask("/unban id:9"), Ok(Ask::Unban(whom(Some(9), "9"))));
+    }
+
+    #[test]
+    fn says_when_kick_cuts_the_reason() {
+        let ban = |chars: usize| ask(&format!("/ban bob_x {}", "é".repeat(chars))).unwrap();
+        assert!(!is_cut(&ban(100)));
+        assert!(is_cut(&ban(101)));
+        assert!(!is_cut(&ask("/unban bob_x").unwrap()));
     }
 
     #[test]

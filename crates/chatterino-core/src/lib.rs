@@ -339,6 +339,8 @@ pub struct Channel {
     pub own_messages: u64,
     /// A message of ours, new or old, has said who we are here (its badges).
     pub standing_known: bool,
+    /// The site itself said who we are here ([`Self::told_standing`]).
+    standing_told: bool,
     /// On other sites than Twitch: whose names have been seen here.
     pub names: seen_names::SeenNames,
     /// `findAllUsernames`: mention names written without an `@`.
@@ -458,6 +460,7 @@ impl Channel {
             shared_chat: shared_chat::SharedChat::default(),
             own_messages: 0,
             standing_known: false,
+            standing_told: false,
             names: seen_names::SeenNames::default(),
             find_all_usernames: false,
             channel_links: false,
@@ -982,8 +985,18 @@ impl Channel {
         self.is_broadcaster = false;
         self.own_messages = 0;
         self.standing_known = false;
+        self.standing_told = false;
         self.chat_block = None;
         self.set_send_wait(0);
+    }
+
+    /// The site was asked who we are here, and said so. That holds until a
+    /// new message of ours says otherwise.
+    pub fn told_standing(&mut self, is_mod: bool, is_broadcaster: bool) {
+        self.is_mod = is_mod;
+        self.is_broadcaster = is_broadcaster;
+        self.standing_known = true;
+        self.standing_told = true;
     }
 
     /// Our standing here, from the badges on a message of ours.

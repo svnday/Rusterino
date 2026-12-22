@@ -596,6 +596,8 @@ impl ChatWindow {
             let mut ignore = checkbox("ignore", "Ignore highlights", ignoring, enabled);
             if by_regex {
                 ignore = ignore.tooltip(self.tip("Name matched by regex"));
+            } else if let Some(hint) = info.ignore_highlights_hint() {
+                ignore = ignore.tooltip(self.tip(hint));
             }
             if enabled {
                 let user = info.user_name.clone();

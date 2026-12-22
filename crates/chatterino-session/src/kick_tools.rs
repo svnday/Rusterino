@@ -4,13 +4,13 @@
 
 use chatterino_core::platform::{Platform, split_key};
 use chatterino_core::{Channel, emoji};
-use chatterino_kick_api::{KickApi, MessageId, TimeoutLength};
+use chatterino_kick_api::{KickApi, MessageId, TimeoutLength, check_message};
 use chatterino_settings::{TimeoutButton, keys};
 
 use crate::Session;
 use crate::card_tools::CardTools;
 use crate::commands::check_no_command;
-use crate::kick_actions::{Ask, Failure, Place};
+use crate::kick_actions::{Ask, Outcome, Place};
 use crate::session::Placeholder;
 use crate::settings_pages::tabs::Preference;
 use crate::user_card::{CardInfo, timeout_seconds};
@@ -67,7 +67,15 @@ impl Session {
         let (api, place) = self.kick_place(key)?;
         let reply_to = reply_to.map(MessageId::new).transpose();
         let reply_to = reply_to.map_err(|err| format!("Failed to send message: {err}."))?;
-        let text = self.kick.with_emotes(&emoji::replace_short_codes(text));
+        let typed = emoji::replace_short_codes(text);
+        let text = self.kick.with_emotes(&typed);
+        if check_message(&text).is_err() && check_message(&typed).is_ok() {
+            return Err(
+                "Failed to send message: Each of Kick's emotes counts as about 20 \
+                 characters, which makes it longer than the 500 that Kick allows."
+                    .to_owned(),
+            );
+        }
         (self.kick_actions).send(&api, &place, &text, reply_to.as_ref());
         Ok(())
     }
@@ -139,18 +147,25 @@ impl Session {
         self.kick.set_me(me, &mut self.state);
     }
 
-    /// Shows what didn't work of what the user did.
-    pub(crate) fn apply_kick_failures(&mut self) -> usize {
-        let failures = self.kick_actions.poll();
-        let count = failures.len();
-        for failure in failures {
-            let Failure {
+    /// Shows what didn't work of what the user did, and what did if the
+    /// chat can't show it.
+    pub(crate) fn apply_kick_outcomes(&mut self) -> usize {
+        let outcomes = self.kick_actions.poll();
+        let count = outcomes.len();
+        for outcome in outcomes {
+            let Outcome {
                 key,
                 api,
                 text,
+                worked,
                 error,
-            } = failure;
-            self.say(&key, &text);
+            } = outcome;
+            if !worked {
+                self.say(&key, &text);
+            } else if !self.kick.is_joined(&key) {
+                let why = "The chat isn't connected right now, so it doesn't show here.";
+                self.say(&key, &format!("{text} {why}"));
+            }
             if let Some(error) = error {
                 self.kick_account.on_error(&api, &error);
             }

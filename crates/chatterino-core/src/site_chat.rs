@@ -261,7 +261,10 @@ impl Channel {
         }
         m = crate::process_ignores(h.ignores, &m);
         threads::strip_leading_reply_mention(h.replies, &mut m);
+        // Kick's notices don't say who someone is in the chat.
+        let says_who = site.notice.is_none() || !site.roles.is_empty();
         if let Some(me) = h.login
+            && says_who
             && m.sender_login.eq_ignore_ascii_case(me)
         {
             let broadcaster = site.roles.iter().any(|r| r == "broadcaster");
@@ -274,8 +277,9 @@ impl Channel {
                         self.set_send_wait(0);
                     }
                 }
-                // An old message says who we are until there is a new one.
-                Place::History(_) if self.own_messages == 0 => {
+                // An old message says who we are until there is a new one,
+                // unless the site itself said so.
+                Place::History(_) if self.own_messages == 0 && !self.standing_told => {
                     self.see_own_badges(&m);
                     self.is_broadcaster = broadcaster;
                 }
@@ -1043,6 +1047,44 @@ mod tests {
         m.id = "4".into();
         state.add_site_message(KEY, &m);
         assert_eq!(kick(&state).own_messages, 0);
+    }
+
+    #[test]
+    fn a_redeemed_reward_does_not_say_who_we_are() {
+        let mut state = state();
+        state.set_site_login(Platform::Kick, Some("me"));
+        let mut m = message("1", "Me", "hi");
+        m.roles = vec!["moderator".into()];
+        state.add_site_message(KEY, &m);
+        let notice = SiteNotice {
+            text: "Redeemed Hydrate".to_owned(),
+            reward: true,
+            ..SiteNotice::default()
+        };
+        let mut reward = message("2", "Me", "drink");
+        reward.notice = Some(notice);
+        assert!(state.add_site_message(KEY, &reward));
+        assert!(kick(&state).is_mod);
+        assert_eq!(kick(&state).own_messages, 1);
+    }
+
+    #[test]
+    fn what_the_site_said_about_us_beats_old_messages() {
+        let mut state = state();
+        state.set_site_login(Platform::Kick, Some("me"));
+        let mut old = message("1", "Me", "from before");
+        old.roles = vec!["moderator".into()];
+        state.add_site_history(KEY, std::slice::from_ref(&old));
+        assert!(kick(&state).is_mod);
+        state.channel_mut(KEY).unwrap().told_standing(false, false);
+        old.id = "2".into();
+        state.add_site_history(KEY, &[old]);
+        assert!(!kick(&state).is_mod);
+        // A new message knows best.
+        let mut new = message("3", "Me", "now");
+        new.roles = vec!["moderator".into()];
+        state.add_site_message(KEY, &new);
+        assert!(kick(&state).is_mod);
     }
 
     #[test]

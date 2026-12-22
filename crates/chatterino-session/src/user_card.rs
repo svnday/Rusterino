@@ -12,6 +12,7 @@ use chatterino_core::format_time::long_friendly_duration;
 use chatterino_core::highlights::BlacklistUser;
 use chatterino_core::layout::SplitId;
 use chatterino_core::platform::{self, Platform, is_twitch_name};
+use chatterino_core::words::Word;
 use chatterino_core::{Channel, ChatState, Message, MessageKind};
 use chatterino_helix::{Helix, User};
 use chatterino_kick::UserId;
@@ -230,7 +231,10 @@ impl CardInfo {
             self.name = message.display_name().to_owned();
             self.user_name = message.sender_login().unwrap_or(&self.name).to_owned();
         } else if self.user_name.is_empty() {
-            self.name = id.clone();
+            match name_in_chat(chat, id) {
+                Some((login, name)) => (self.user_name, self.name) = (login, name),
+                None => self.name.clone_from(id),
+            }
         }
         self.title = title(&self.name, &self.channel);
         // Kick's are `kick:<number>` in the app.
@@ -306,6 +310,11 @@ impl CardInfo {
             .any(|b| !b.regex && b.pattern == self.user_name);
         let by_regex = !exact && blacklist.iter().any(|b| b.is_match(&self.user_name));
         (exact, by_regex)
+    }
+
+    /// What to say about "Ignore highlights" on other sites than Twitch.
+    pub fn ignore_highlights_hint(&self) -> Option<&'static str> {
+        (!self.is_twitch_user()).then_some("Ignores everyone with this name, on every site")
     }
 
     /// The user as the card's commands name them. On other sites than
@@ -405,6 +414,8 @@ impl CardInfo {
 
     /// `onChannelFetched`: a user on Kick is their channel.
     fn apply_kick_user(&mut self, user: &chatterino_kick::Channel) {
+        // They may have been looked for by another name.
+        self.cold = ColdMatches::default();
         self.user_id = Platform::Kick.key(&user.user_id.to_string());
         self.user_name = user.name.to_lowercase();
         self.name.clone_from(&user.name);
@@ -1186,6 +1197,35 @@ fn title(name: &str, channel: &str) -> String {
     format!("{name}'s Usercard - {}", platform::tag(channel))
 }
 
+/// The login and name of the user `id` who hasn't written lately in `chat`,
+/// by the latest line that names them or message of theirs on disk.
+fn name_in_chat(chat: &Channel, id: &str) -> Option<(String, String)> {
+    let link = format!("id:{id}");
+    let in_message = |m: &Arc<Message>| {
+        if m.user_id() == Some(id) {
+            let login = m.sender_login()?.to_owned();
+            return Some((login, m.display_name().to_owned()));
+        }
+        m.words.iter().find_map(|word| match word {
+            Word::Mention(user) if user.card_user() == link => {
+                let name = user.text.trim_start_matches('@').to_owned();
+                Some((user.login.clone(), name))
+            }
+            _ => None,
+        })
+    };
+    let hot = chat.messages.iter().rev().find_map(in_message);
+    hot.or_else(|| {
+        let (cold, mut found) = (chat.cold(), None);
+        cold.for_each(cold.range(), &mut |_, m| {
+            if let Some(name) = in_message(m) {
+                found = Some(name);
+            }
+        });
+        found
+    })
+}
+
 /// Whose messages a card shows.
 #[derive(Clone, Copy)]
 struct Whose<'a> {
@@ -1324,6 +1364,72 @@ mod tests {
             panic!("{action:?}");
         };
         assert_eq!(format!("{channel}: {text}"), "kick:xqc: /ban id:kick:42");
+    }
+
+    /// A Kick chat where Modly banned Bob, who wrote something long ago.
+    fn kick_chat() -> ChatState {
+        use chatterino_core::site_chat::{SiteMessage, SiteUser};
+
+        let key = "kick:xqc";
+        let mut state = ChatState::default();
+        state.open(key);
+        let chat = state.channel_mut(key).unwrap();
+        chat.set_limit(100);
+        chat.use_cold_storage(None, 2);
+        let message = |id: &str, user_id: &str, name: &str| SiteMessage {
+            id: id.to_owned(),
+            user_id: user_id.to_owned(),
+            login: name.to_lowercase(),
+            name: name.to_owned(),
+            text: "hi".to_owned(),
+            ..SiteMessage::default()
+        };
+        // Someone else had Bob's name first.
+        state.add_site_message(key, &message("1", "6", "Bob"));
+        state.add_site_message(key, &message("2", "7", "Bob"));
+        state.add_site_message(key, &message("3", "8", "Al"));
+        let user = |id, login, name| SiteUser { id, login, name };
+        let (by, who) = (user("9", "modly", "Modly"), user("7", "bob", "Bob"));
+        state.add_site_timeout(key, by, who, None);
+        state
+    }
+
+    #[test]
+    fn a_line_says_who_a_kick_user_is() {
+        let state = kick_chat();
+        let chat = state.channel("kick:xqc").unwrap();
+        for (id, login, name) in [
+            ("9", "modly", "Modly"),
+            ("7", "bob", "Bob"),
+            // By a message on disk.
+            ("6", "bob", "Bob"),
+            ("5", "", "kick:5"),
+        ] {
+            let mut card = CardInfo::new(1, &format!("id:kick:{id}"), "kick:xqc", 4, false);
+            card.identify(chat);
+            assert_eq!((&*card.user_name, &*card.name), (login, name));
+            assert_eq!(card.kick_id().unwrap().to_string(), id);
+        }
+    }
+
+    #[test]
+    fn a_kick_card_shows_what_the_one_who_was_found_wrote() {
+        let state = kick_chat();
+        let chat = state.channel("kick:xqc").unwrap();
+        let mut card = CardInfo::new(1, "bob", "kick:xqc", 4, false);
+        let ids = |card: &mut CardInfo| -> Vec<String> {
+            let messages = card.messages(Some(chat), false);
+            let ids = messages.iter().filter_map(|m| m.id.as_ref());
+            ids.map(ToString::to_string).collect()
+        };
+        assert_eq!(ids(&mut card), ["1", "2"]);
+        card.apply_kick_user(&chatterino_kick::Channel {
+            user_id: UserId(7),
+            slug: "bob".to_owned(),
+            name: "Bob".to_owned(),
+            ..Default::default()
+        });
+        assert_eq!(ids(&mut card), ["2"]);
     }
 
     #[test]

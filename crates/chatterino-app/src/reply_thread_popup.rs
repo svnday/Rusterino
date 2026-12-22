@@ -57,8 +57,8 @@ pub struct PopupContext<'a> {
     pub favourites: &'a mut Vec<String>,
     pub badges: &'a Badges,
     pub badge_generation: u64,
-    /// The logged-in login, `None` when anonymous.
-    pub login: Option<&'a str>,
+    /// The hint in the input box, by the chat's key.
+    pub placeholder: &'a dyn Fn(&str) -> String,
     /// `isSubscribedThreadHighlightEnabled`: show "Subscribe to thread".
     pub subscribe_checkbox: bool,
     /// `/behaviour/autoCloseThreadPopup`.
@@ -191,7 +191,7 @@ impl ReplyThreadPopups {
             favourites,
             badges,
             badge_generation,
-            login,
+            placeholder,
             subscribe_checkbox,
             auto_close,
             replies,
@@ -278,11 +278,7 @@ impl ReplyThreadPopups {
                     if !writable {
                         return;
                     }
-                    // updateInputUI's placeholder.
-                    let hint = plain_hint(match login {
-                        Some(login) => format!("Reply as {login}..."),
-                        None => "Log in to send messages...".to_owned(),
-                    });
+                    let hint = plain_hint(placeholder(&channel.name));
                     let id = ui.make_persistent_id(("reply-thread-input", popup.id));
                     let completion = CompletionInput {
                         channel,

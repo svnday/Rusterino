@@ -25,6 +25,7 @@ use std::path::PathBuf;
 
 use chatterino_core::commands::{CommandController, CommandEnv, CommandsFile, Execution};
 use chatterino_core::layout::SplitId;
+use chatterino_core::platform::Platform;
 use chatterino_settings::keys;
 
 use crate::Session;
@@ -265,22 +266,29 @@ pub fn completion_items(commands: &Commands) -> Vec<chatterino_core::completion:
 /// The values custom command `{variables}` refer to.
 pub fn command_env(session: &Session, channel_name: &str) -> CommandEnv {
     let channel = session.state.channel(channel_name);
+    // Who the user is on the chat's site.
+    let me = match Platform::of(channel_name) {
+        Platform::Twitch => {
+            (session.account.as_ref()).map(|a| (a.user_id.clone(), a.login.clone()))
+        }
+        Platform::Kick => {
+            let me = session.kick_account.me();
+            me.map(|me| (me.user_id.to_string(), me.name.clone()))
+        }
+        Platform::YouTube => {
+            let me = session.youtube_account.channel();
+            me.map(|me| (me.id.clone(), me.title.clone()))
+        }
+    };
+    let (my_id, my_name) = me.unwrap_or_default();
     CommandEnv {
         channel_name: channel_name.to_owned(),
         channel_id: channel.and_then(|c| c.room_state.room_id.clone()),
         // Filled in once live status is tracked.
         stream_game: None,
         stream_title: None,
-        my_id: session
-            .account
-            .as_ref()
-            .map(|a| a.user_id.clone())
-            .unwrap_or_default(),
-        my_name: session
-            .account
-            .as_ref()
-            .map(|a| a.login.clone())
-            .unwrap_or_default(),
+        my_id,
+        my_name,
         message: None,
     }
 }

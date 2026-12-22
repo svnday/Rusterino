@@ -44,16 +44,13 @@ const REQUESTS_AT_ONCE: usize = 3;
 /// How often to ask for the messages from before joining.
 const HISTORY_TRIES: u32 = 3;
 
-/// How long a look-up may still have a stream wrong that just started or
-/// ended.
+/// How long a look-up may still have a stream or the modes wrong after they
+/// changed.
 const SETTLE: Duration = Duration::from_secs(60);
 
 /// How long an answer about a typed name holds, and a failure to get one.
 const ANSWER_HOLDS: Duration = Duration::from_secs(120);
 const FAILURE_HOLDS: Duration = Duration::from_secs(30);
-
-/// How often to ask for Kick's own emotes.
-const EMOTE_TRIES: u32 = 5;
 
 /// Whose emote page has Kick's own emotes, and few others.
 const EMOTES_OF: &str = "kick";
@@ -76,11 +73,15 @@ struct Open {
     history: Option<Task>,
     /// Asks what the signed-in user is here.
     standing: Option<Task>,
+    /// How many messages of theirs there were when that was asked.
+    standing_asked_at: u64,
     /// Kick didn't say what the user is here.
     standing_unclear: bool,
     /// Once it is found.
     channel: Option<Channel>,
     modes: Modes,
+    /// When the chat last said that they changed.
+    modes_changed: Option<Instant>,
     /// When the chat last said that the stream started (`true`) or ended.
     live_event: Option<(Instant, bool)>,
     /// It was said that the channel can't be looked up.
@@ -274,7 +275,7 @@ impl KickChats {
         self.me = me.cloned();
         let keys: Vec<String> = self.open.keys().cloned().collect();
         for key in keys {
-            self.ask_standing(&key);
+            self.ask_standing(&key, state);
         }
         if self.me.is_some() && self.emotes.task.is_none() {
             self.load_emotes();
@@ -288,6 +289,14 @@ impl KickChats {
     /// The channel of the chat `key`, once it is found.
     pub(crate) fn channel(&self, key: &str) -> Option<&Channel> {
         self.open.get(key)?.channel.as_ref()
+    }
+
+    /// Whether the chat `key` is being read, so that it shows what happens
+    /// there.
+    pub(crate) fn is_joined(&self, key: &str) -> bool {
+        let rooms = self.rooms.lock();
+        let room = self.channel(key).and_then(|c| rooms.get(&c.room()));
+        room.is_some_and(|room| room.joined)
     }
 
     /// Whether the signed-in user can moderate `chat`. When Kick didn't say,
@@ -315,7 +324,8 @@ impl KickChats {
         let (site, turns) = (self.site.clone(), self.turns.clone());
         let (tx, repaint) = (self.emote_sets.0.clone(), self.updates.repaint.clone());
         self.emotes.task = Some(Task(self.runtime.spawn(async move {
-            for attempt in 1..=EMOTE_TRIES {
+            let mut wait = REFUSED_RETRY;
+            loop {
                 let result = {
                     let _turn = turns.acquire().await;
                     site.emotes(EMOTES_OF).await
@@ -328,7 +338,8 @@ impl KickChats {
                     }
                     Err(err) => tracing::warn!(%err, "Kick's own emotes"),
                 }
-                tokio::time::sleep(REFUSED_RETRY * attempt).await;
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(MAX_RETRY);
             }
         })));
     }
@@ -353,12 +364,13 @@ impl KickChats {
     }
 
     /// Has Kick say what the signed-in user is in the chat `key`.
-    fn ask_standing(&mut self, key: &str) {
+    fn ask_standing(&mut self, key: &str, state: &ChatState) {
         let Some(open) = self.open.get_mut(key) else {
             return;
         };
         open.standing_unclear = false;
         open.standing = None;
+        open.standing_asked_at = state.channel(key).map_or(0, |c| c.own_messages);
         let (Some(channel), Some(me)) = (&open.channel, &self.me) else {
             return;
         };
@@ -445,9 +457,11 @@ impl KickChats {
                 _look_ups: Task(self.runtime.spawn(look_ups)),
                 history: None,
                 standing: None,
+                standing_asked_at: 0,
                 standing_unclear: false,
                 channel: None,
                 modes: Modes::default(),
+                modes_changed: None,
                 live_event: None,
                 troubled: false,
                 last_line: String::new(),
@@ -532,12 +546,16 @@ impl KickChats {
                 let (serial, room, user_id) = (open.serial, found.room(), found.user_id);
                 let modes = found.modes.clone();
                 let before = open.channel.replace(*found).map(|c| c.room());
+                // The chat says when they change, but not what changed while
+                // it was lost.
+                let outdated = (open.modes_changed).is_some_and(|at| asked < at + SETTLE);
+                if before != Some(room) || (modes != open.modes && !outdated) {
+                    state.set_site_modes(key, crate::kick_message::room_state(&modes));
+                    open.modes = modes;
+                }
                 if before == Some(room) {
                     return;
                 }
-                // From here on the chat itself says when they change.
-                state.set_site_modes(key, crate::kick_message::room_state(&modes));
-                open.modes = modes;
                 emotes.load_kick_channel(key, user_id);
                 if let Some(before) = before {
                     self.leave(before, serial);
@@ -545,7 +563,7 @@ impl KickChats {
                 if self.enter(room, key, serial) {
                     self.joined(key, state, settings);
                 }
-                self.ask_standing(key);
+                self.ask_standing(key, state);
             }
             Update::LookedUp {
                 result: Err(err), ..
@@ -585,12 +603,12 @@ impl KickChats {
                 };
                 match member {
                     // A message of theirs since says it too, and knows best.
-                    _ if channel.own_messages > 0 => {}
-                    Ok(member) if member.is_moderator.is_some() => {
-                        channel.is_mod = member.is_moderator == Some(true);
-                        channel.is_broadcaster = member.is_owner;
-                        channel.standing_known = true;
-                    }
+                    _ if channel.own_messages > open.standing_asked_at => {}
+                    Ok(Member {
+                        is_moderator: Some(is_moderator),
+                        is_owner,
+                        ..
+                    }) => channel.told_standing(is_moderator, is_owner),
                     Ok(_) => open.standing_unclear = true,
                     Err(err) => {
                         tracing::warn!(key, %err, "Kick standing");
@@ -621,6 +639,9 @@ impl KickChats {
                 }
             }
             Update::Event(event) => {
+                if matches!(event, Event::ModesChanged(_)) {
+                    open.modes_changed = Some(Instant::now());
+                }
                 if let Some(about) = &open.channel {
                     crate::kick_message::apply(state, key, event, about, &mut open.modes);
                 }
@@ -1043,6 +1064,36 @@ mod tests {
     }
 
     #[test]
+    fn modes_that_changed_while_the_chat_was_lost_are_noticed() {
+        let slow = |secs| Modes {
+            slow: secs,
+            ..Modes::default()
+        };
+        let with = |secs| Channel {
+            modes: slow(secs),
+            ..found(None)
+        };
+        let shown = |s: &Setup| s.state.channel(KEY).unwrap().room_state.slow;
+        let mut s = Setup::new(&[KEY]);
+        let room = found(None).room();
+        s.looked_up(KEY, Ok(with(Some(30))));
+        assert!(!s.chats.is_joined(KEY));
+        s.feed(FeedUpdate::Joined(room));
+        assert!(s.chats.is_joined(KEY));
+        s.feed(FeedUpdate::Lost(room, "gone".to_owned()));
+        assert!(!s.chats.is_joined(KEY));
+        s.feed(FeedUpdate::Joined(room));
+        s.poll();
+        assert_eq!(shown(&s), Some(30));
+        s.looked_up(KEY, Ok(with(None)));
+        assert_eq!(shown(&s), Some(0));
+        // The website doesn't know yet.
+        s.feed(FeedUpdate::Event(room, Event::ModesChanged(slow(Some(5)))));
+        s.looked_up(KEY, Ok(with(None)));
+        assert_eq!(shown(&s), Some(5));
+    }
+
+    #[test]
     fn a_typed_name_opens_the_channel_that_was_found() {
         let mut s = Setup::new(&[]);
         let key = |s: &Setup, text: &str| s.chats.target(text).map(|t| t.key);
@@ -1107,6 +1158,21 @@ mod tests {
         sign_in(&mut s, Some(me(9, "Bob")));
         assert!(!can(&s), "what was known was about someone else");
         standing(&mut s, "Bob", member(Some(false)));
+        assert!(!can(&s));
+
+        // Bob writes, and is made a moderator after that.
+        let room = found(None).room();
+        s.feed(FeedUpdate::Event(room, message("hi")));
+        s.poll();
+        assert_eq!(s.state.channel(KEY).unwrap().own_messages, 1);
+        s.chats.reconnect(KEY, &mut s.state);
+        s.looked_up(KEY, Ok(found(None)));
+        standing(&mut s, "Bob", member(Some(true)));
+        assert!(can(&s));
+        // This time the message is newer than the question.
+        s.chats.ask_standing(KEY, &s.state);
+        s.feed(FeedUpdate::Event(room, message("again")));
+        standing(&mut s, "Bob", member(Some(true)));
         assert!(!can(&s));
 
         sign_in(&mut s, Some(me(10, "Ann")));

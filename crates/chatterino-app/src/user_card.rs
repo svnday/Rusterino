@@ -568,6 +568,8 @@ fn card_ui(
             );
             let response = if by_regex {
                 response.on_disabled_hover_text("Name matched by regex")
+            } else if let Some(hint) = card.ignore_highlights_hint() {
+                response.on_hover_text(hint)
             } else {
                 response
             };

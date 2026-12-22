@@ -1970,6 +1970,7 @@ impl ChatterinoApp {
             .set_input_style(input_style(&self.session.settings, &self.theme));
         let state = &self.session.state;
         let channel_of = |name: &str| state.channel(name);
+        let placeholder = |name: &str| self.session.reply_placeholder(name);
         let events = self.thread_popups.show(
             ctx,
             PopupContext {
@@ -1980,7 +1981,7 @@ impl ChatterinoApp {
                 favourites: &mut self.favourite_emotes,
                 badges: &self.session.emotes.badges,
                 badge_generation: self.session.emotes.badge_generation,
-                login: self.session.account.as_ref().map(|a| a.login.as_str()),
+                placeholder: &placeholder,
                 subscribe_checkbox: state
                     .highlight_settings()
                     .subscribed_thread_highlight_enabled(),

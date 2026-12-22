@@ -163,6 +163,22 @@ fn open_user_card(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
         // The usage.
         return false;
     }
+    // The card's own "Copy ID" gives the number alone.
+    if channel.platform() == Platform::Kick
+        && let Some(id) = words[0].strip_prefix("id:")
+    {
+        match kick::user_id(id) {
+            Some(id) => {
+                let user = format!("id:{}", Platform::Kick.key(&id.to_string()));
+                host.open_user_card(ctx.split, &user, &ctx.channel);
+            }
+            None => {
+                let text = format!("\"{id}\" isn't the ID of someone on Kick.");
+                host.add_system_message(&ctx.channel, &text);
+            }
+        }
+        return true;
+    }
     match people::find(channel, words, &[]) {
         Ok((person, n)) if n == words.len() => {
             host.open_user_card(ctx.split, &format!("id:{}", person.id), &ctx.channel);
