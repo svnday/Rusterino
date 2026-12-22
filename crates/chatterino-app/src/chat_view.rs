@@ -514,6 +514,8 @@ struct SplitView {
     /// shown, since the content keeps growing (new messages, rows
     /// measured late) and a single jump lands short.
     pin_bottom: Option<f64>,
+    /// [`Self::pin_bottom`] from when the view is shown first.
+    start_at_bottom: bool,
 }
 
 /// `Scrollbar::currentValueAnimation_`: 150 ms.
@@ -1172,11 +1174,17 @@ impl ChatView {
         }
     }
 
-    /// Starts a split's view over: it shows another channel now.
-    pub fn forget(&mut self, split: u64) {
+    /// Starts a split's view over, at the bottom: it shows another channel
+    /// now.
+    pub fn start_over(&mut self, split: u64) {
         self.splits.remove(&split);
-        self.views.remove(&split);
         self.selections.remove(&split);
+        // egui still knows how far the old one was scrolled.
+        let view = SplitView {
+            start_at_bottom: true,
+            ..SplitView::default()
+        };
+        self.views.insert(split, view);
     }
 
     /// `ChannelView::updateLastReadMessage`: the newest message the split
@@ -1274,6 +1282,9 @@ impl ChatView {
                 }
                 view.pin_bottom = Some(now);
             }
+        }
+        if std::mem::take(&mut view.start_at_bottom) {
+            view.pin_bottom = Some(now);
         }
         // `scrollToBottom(animated)`: while sliding to the bottom the
         // offset is set every frame, and egui's sticking waits.
@@ -4919,6 +4930,51 @@ mod tests {
             done.extend(actions.into_iter().map(|action| (at, action)));
         }
         done
+    }
+
+    #[test]
+    fn a_split_starts_at_the_bottom_of_another_channel() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = cost::test_images(&ctx, &rt, "cv-start-over-test");
+        let badges = Badges::default();
+        let mut view = ChatView::default();
+        let mut time = 0.0;
+        let mut frames = |view: &mut ChatView, state: &chatterino_core::ChatState, wheel: f32| {
+            let channel = state.channel(YOUTUBE).unwrap();
+            for _ in 0..10 {
+                time += 0.1;
+                let pos = pos2(50.0, 50.0);
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))),
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                };
+                if wheel != 0.0 {
+                    input.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, wheel),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                        source: egui::MouseWheelSource::Unknown,
+                    });
+                }
+                let mut out = ctx.run_ui(input, |ui| {
+                    view.show(ui, 1, channel, &mut images, &badges, 0, None);
+                });
+                out.textures_delta.clear();
+            }
+            // The next time it is shown is a while later.
+            time += 10.0;
+            view.views[&1].at_bottom.is_some()
+        };
+        let old = youtube_chat(40);
+        assert!(frames(&mut view, &old, 0.0));
+        frames(&mut view, &old, 30.0);
+        assert!(!frames(&mut view, &old, 0.0));
+        view.start_over(1);
+        assert!(frames(&mut view, &youtube_chat(60), 0.0));
     }
 
     #[test]

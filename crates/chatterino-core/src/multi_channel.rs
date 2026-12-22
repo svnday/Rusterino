@@ -280,7 +280,13 @@ impl MultiChannel {
                 continue;
             };
             let log = child.message_log();
-            if log.channel != seen.channel || log.greyed_out == seen.greyed_out {
+            if log.channel != seen.channel {
+                continue;
+            }
+            for (seq, by) in child.removed_since(seen.removed) {
+                self.channel.message_removed(seq, by);
+            }
+            if log.greyed_out == seen.greyed_out {
                 continue;
             }
             if !remerge {

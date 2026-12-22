@@ -213,12 +213,16 @@ impl CardInfo {
     /// For someone on another site than Twitch, whom only the chat knows:
     /// who that is, as a name alone doesn't say it for sure. The ID stays
     /// empty when more than one person in `chat` has the name, or nobody.
-    /// A split with filters may still show, in `kept`, what the chat no
-    /// longer has.
-    pub fn identify(&mut self, chat: &Channel, kept: Option<&Channel>) {
+    /// The split may still show, in `shown`, what the chat no longer has,
+    /// or a chat that is closed by now.
+    pub fn identify(&mut self, chat: Option<&Channel>, shown: Option<&Channel>) {
         if self.is_twitch_user() {
             return;
         }
+        let shown = shown.filter(|_| !self.user_id.is_empty());
+        let Some(chat) = chat.or(shown) else {
+            return;
+        };
         if self.user_id.is_empty() {
             // The whole name, which can have spaces.
             let words = [self.user_name.clone()];
@@ -233,7 +237,8 @@ impl CardInfo {
             self.name = message.display_name().to_owned();
             self.user_name = message.sender_login().unwrap_or(&self.name).to_owned();
         } else if self.user_name.is_empty() {
-            match name_in_chat(chat, id).or_else(|| name_in_chat(kept?, id)) {
+            let shown = shown.filter(|shown| !std::ptr::eq(*shown, chat));
+            match name_in_chat(chat, id).or_else(|| name_in_chat(shown?, id)) {
                 Some((login, name)) => (self.user_name, self.name) = (login, name),
                 None => self.name.clone_from(id),
             }
@@ -1104,21 +1109,18 @@ impl CardLoader {
 
 impl Session {
     /// A card for `user`, a name or `id:<user id>`, as seen in `channel`.
-    /// `kept` is what `split` shows if that isn't just the channel's
-    /// messages ([`crate::merged::MergedChats::of`]).
+    /// `shown` is what `split` shows ([`crate::merged::MergedChats::shown`]).
     pub fn new_card(
         &self,
         id: u64,
         user: &str,
         channel: &str,
         split: SplitId,
-        kept: Option<&Channel>,
+        shown: Option<&Channel>,
     ) -> CardInfo {
         let show_pronouns = self.settings.get(&chatterino_settings::keys::SHOW_PRONOUNS);
         let mut card = CardInfo::new(id, user, channel, split, show_pronouns);
-        if let Some(chat) = self.state.channel(channel) {
-            card.identify(chat, kept);
-        }
+        card.identify(self.state.channel(channel), shown);
         if Platform::of(channel) == Platform::YouTube {
             self.youtube_actions.refresh_bans();
         }
@@ -1417,7 +1419,7 @@ mod tests {
             ("5", "", "kick:5"),
         ] {
             let mut card = CardInfo::new(1, &format!("id:kick:{id}"), "kick:xqc", 4, false);
-            card.identify(chat, None);
+            card.identify(Some(chat), None);
             assert_eq!((&*card.user_name, &*card.name), (login, name));
             assert_eq!(card.kick_id().unwrap().to_string(), id);
         }
@@ -1430,10 +1432,17 @@ mod tests {
         kept.share_messages_of(state.channel("kick:xqc").unwrap());
         state.channel_mut("kick:xqc").unwrap().messages.clear();
         let chat = state.channel("kick:xqc").unwrap();
-        let mut card = CardInfo::new(1, "id:kick:8", "kick:xqc", 4, false);
-        card.identify(chat, Some(&kept));
-        assert_eq!((&*card.user_name, &*card.name), ("al", "Al"));
-        assert_eq!(card.title, title("Al", "kick:xqc"));
+        // The chat can be closed by now, too.
+        for chat in [Some(chat), None] {
+            let mut card = CardInfo::new(1, "id:kick:8", "kick:xqc", 4, false);
+            card.identify(chat, Some(&kept));
+            assert_eq!((&*card.user_name, &*card.name), ("al", "Al"));
+            assert_eq!(card.title, title("Al", "kick:xqc"));
+        }
+        // A name alone could be someone else's in another chat.
+        let mut card = CardInfo::new(1, "al", "kick:xqc", 4, false);
+        card.identify(None, Some(&kept));
+        assert_eq!(card.user_id, "");
     }
 
     #[test]

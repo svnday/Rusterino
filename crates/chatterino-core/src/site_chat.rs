@@ -464,7 +464,9 @@ impl ChatState {
         };
         if position(channel, &message.id).is_some_and(|other| other != at) {
             // It is there already: only the old one has to go.
-            channel.messages.remove(at);
+            if let Some(old) = channel.messages.remove(at) {
+                channel.message_removed(old.seq, None);
+            }
             channel.structure_changed();
             return true;
         }

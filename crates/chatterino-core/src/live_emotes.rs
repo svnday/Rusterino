@@ -135,12 +135,8 @@ impl Channel {
             is_add,
             actor.is_empty(),
         );
-        let mut replacement = live_update_message(actor, &text, now);
-        // A fresh number, so views lay the new text out again.
-        replacement.seq = crate::next_seq();
-        self.live.last_update.seq = Some(replacement.seq);
-        self.messages[index] = replacement.into();
-        self.structure_changed();
+        self.replace_at(index, live_update_message(actor, &text, now));
+        self.live.last_update.seq = Some(self.messages[index].seq);
         true
     }
 

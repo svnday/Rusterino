@@ -294,8 +294,9 @@ impl ChatterinoApp {
                     if let Some(index) = self.session.layout.docked_index(key) {
                         let window = &mut self.session.layout.windows[index];
                         if let Some(channel) = channel
-                            && popup_window::show_in_docked(window, &channel)
+                            && let Some(split) = popup_window::show_in_docked(window, &channel)
                         {
+                            self.chat_view.start_over(split);
                             self.sync_channels();
                         }
                         continue;

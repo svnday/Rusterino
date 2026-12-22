@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use crate::multi_channel::share_greyed_out;
 use crate::threads::MessageThread;
-use crate::{Channel, Message, MessageLog};
+use crate::{Channel, Message, MessageId, MessageLog};
 
 /// What a [`FilteredChannel`] asks about the messages of its source.
 pub struct Rules<'a> {
@@ -42,7 +42,7 @@ pub struct FilteredChannel {
     /// The source's message log at the last sync.
     seen: Option<MessageLog>,
     /// The number of each message the source had in memory then, and
-    /// whether it is shown. The shown ones are the newest in `channel`.
+    /// whether it is shown.
     verdicts: VecDeque<(u64, bool)>,
 }
 
@@ -153,47 +153,91 @@ impl FilteredChannel {
     }
 
     /// Goes through the messages `source` has in memory after some were put
-    /// in, replaced or removed. The ones that left it before stay, and
-    /// nothing is asked about a message twice.
+    /// in, replaced or removed, and asks nothing about a message twice. The
+    /// ones that left it stay where they are among those it has. That is at
+    /// the start, but a merged chat has the newest messages of all its
+    /// chats, and when some of those go, older ones come back.
     fn catch_up(&mut self, source: &Channel, seen: MessageLog, rules: &Rules<'_>) {
-        let log = source.message_log();
-        let mut messages: Vec<Arc<Message>> = Vec::new();
-        let mut new: Vec<Arc<Message>> = Vec::new();
-        if log.cold_end > seen.cold_end {
-            // Messages that came and went to disk since the last look.
-            let known: HashSet<u64> = self.verdicts.iter().map(|(seq, _)| *seq).collect();
-            let gone = seen.cold_end..log.cold_end;
-            source.cold().for_each(gone, &mut |_, msg| {
-                if !known.contains(&msg.seq) && (rules.includes)(msg) {
-                    new.push(Arc::clone(msg));
-                }
-            });
-            messages.clone_from(&new);
-        }
-        // History that is older than all there was can have been put in and
-        // left again since, so not every one that left was known.
-        let there: HashSet<u64> = source.messages.iter().map(|m| m.seq).collect();
-        let evicted = log.evicted.saturating_sub(seen.evicted);
-        let evicted = usize::try_from(evicted).unwrap_or(usize::MAX);
-        let known = self.verdicts.iter().take(evicted);
-        let left = known.take_while(|(seq, _)| !there.contains(seq)).count();
-        self.verdicts.drain(..left);
-        // How many of the newest ones here the source still had.
-        let shared = self.verdicts.iter().filter(|(_, shown)| *shown).count();
         let known: HashMap<u64, bool> = self.verdicts.drain(..).collect();
-        for msg in &source.messages {
-            let before = known.get(&msg.seq).copied();
-            let shown = before.unwrap_or_else(|| (rules.includes)(msg));
-            if shown {
-                messages.push(Arc::clone(msg));
-                new.extend(before.is_none().then(|| Arc::clone(msg)));
+        let there: HashSet<u64> = source.messages.iter().map(|m| m.seq).collect();
+        // What went to disk since the last look.
+        let mut gone: Vec<Arc<Message>> = Vec::new();
+        let on_disk = seen.cold_end..source.message_log().cold_end;
+        source
+            .cold()
+            .for_each(on_disk, &mut |_, msg| gone.push(Arc::clone(msg)));
+        let ours: HashSet<u64> = self.channel.messages.iter().map(|m| m.seq).collect();
+        let removed: HashMap<u64, Option<u64>> = source.removed_since(seen.removed).collect();
+        // One whose replacement is too old for a merged chat stays.
+        let is_removed = |seq: u64| {
+            let mut last = seq;
+            while let Some(by) = removed.get(&last) {
+                let Some(by) = by else { return true };
+                last = *by;
             }
+            last != seq && (there.contains(&last) || gone.iter().any(|m| m.seq == last))
+        };
+        // One that left can be there again under another number: history
+        // was loaded, or a merged chat has room for its replacement now.
+        let unknown = source.messages.iter();
+        let unknown = unknown.filter(|m| !known.contains_key(&m.seq));
+        let unknown: HashMap<&MessageId, u64> = unknown
+            .filter_map(|m| Some((m.id.as_ref()?, m.seq)))
+            .collect();
+
+        // What left, by the message of the source it goes after.
+        let mut left: HashMap<Option<u64>, Vec<Arc<Message>>> = HashMap::new();
+        let mut again: HashSet<u64> = HashSet::new();
+        let mut after = None;
+        for msg in &self.channel.messages {
+            let copy = || unknown.get(msg.id.as_ref()?).copied();
+            if there.contains(&msg.seq) {
+                after = Some(msg.seq);
+            } else if is_removed(msg.seq) {
+                continue;
+            } else if let Some(seq) = copy() {
+                again.insert(seq);
+                after = Some(seq);
+            } else {
+                left.entry(after).or_default().push(Arc::clone(msg));
+            }
+        }
+
+        let mut messages = left.remove(&None).unwrap_or_default();
+        // Some of those came since then, too.
+        let mut new = gone;
+        new.retain(|msg| {
+            let known = known.contains_key(&msg.seq) || ours.contains(&msg.seq);
+            !known && !self.has_on_disk(msg) && (rules.includes)(msg)
+        });
+        messages.extend(new.iter().cloned());
+        for msg in &source.messages {
+            let here = ours.contains(&msg.seq) || again.contains(&msg.seq);
+            let shown = match known.get(&msg.seq) {
+                // One that isn't here any more was among the oldest.
+                Some(&shown) => shown && here,
+                None if here => true,
+                None if self.has_on_disk(msg) => false,
+                None => {
+                    let shown = (rules.includes)(msg);
+                    new.extend(shown.then(|| Arc::clone(msg)));
+                    shown
+                }
+            };
+            messages.extend(shown.then(|| Arc::clone(msg)));
+            messages.extend(left.remove(&Some(msg.seq)).into_iter().flatten());
             self.verdicts.push_back((msg.seq, shown));
         }
-        self.channel.replace_newest(shared, messages);
+        self.channel.replace_shared(messages);
         for msg in &new {
             self.keep_details(msg, source, rules);
         }
+    }
+
+    /// Whether `msg` is one of the older messages here, which are on disk.
+    fn has_on_disk(&self, msg: &Message) -> bool {
+        let cold = self.channel.cold();
+        cold.newest().is_some_and(|last| msg.time <= last.time) && cold.find_seq(msg.seq).is_some()
     }
 
     /// Looks at every message again: the ones that left `source`, then all
@@ -234,7 +278,7 @@ impl FilteredChannel {
 mod tests {
     use std::cell::RefCell;
 
-    use chrono::{Duration, Local};
+    use chrono::{Duration, Local, TimeZone};
 
     use super::*;
     use crate::cold::tests::{chat, test_pool};
@@ -767,5 +811,284 @@ mod tests {
         b.delete_message("b1", &ModerationOptions::default());
         b.update_message(0, |m| m.similar = true);
         assert_eq!(sync(&a, &b).1, [true, true, false]);
+    }
+    /// A message of `login` sent `tenths` of a second into the test.
+    fn sent(login: &str, text: &str, tenths: i64) -> Message {
+        let start = Local.with_ymd_and_hms(2024, 1, 1, 12, 0, 0).unwrap();
+        let mut m = chat(login, text, text);
+        m.time = start + Duration::milliseconds(tenths * 100);
+        m
+    }
+
+    /// Two chats in one split, the filter looking at the merged one.
+    struct Merged {
+        merged: MultiChannel,
+        filtered: FilteredChannel,
+        filter: Filter,
+    }
+
+    impl Merged {
+        fn new(limit: usize) -> Self {
+            let children = vec!["a".into(), "kick:b".into()];
+            let mut merged = MultiChannel::new(children, IndicatorMode::None, 0);
+            merged.channel.set_limit(limit);
+            let filtered = FilteredChannel::default();
+            let filter = Filter::by("mod");
+            Self {
+                merged,
+                filtered,
+                filter,
+            }
+        }
+
+        fn sync(&mut self, a: &Channel, b: &Channel) -> Vec<String> {
+            let chats = [a, b];
+            self.merged
+                .sync(|name| chats.into_iter().find(|c| c.name == name));
+            self.filter.sync(&mut self.filtered, &self.merged.channel);
+            texts(&self.filtered.channel)
+        }
+    }
+
+    /// Kick tells whole seconds, so its messages can go before ones that
+    /// were there first when the chats are merged again.
+    #[test]
+    fn merged_chats_that_are_sorted_again_lose_nothing() {
+        let mut a = Channel::with_limit("a", 6);
+        let mut b = Channel::with_limit("kick:b", 6);
+        let mut split = Merged::new(6);
+        let again = |a: &mut Channel| {
+            let now = sent("", "", 9).time;
+            let line = timeout_message("amy", Some(1), now);
+            a.add_or_replace_timeout(line, TimeoutStackStyle::default());
+        };
+        for (text, tenths) in [("a0", 2), ("a1", 4), ("a2", 6)] {
+            a.push(sent("mod", text, tenths));
+        }
+        split.sync(&a, &b);
+        b.push(sent("mod", "b0", 0));
+        a.push(sent("viewer", "hi", 7));
+        a.push(sent("viewer", "hey", 8));
+        assert_eq!(split.sync(&a, &b), ["a0", "a1", "a2", "b0"]);
+        again(&mut a);
+        assert_eq!(split.sync(&a, &b), ["a0", "a1", "a2", "b0"]);
+        again(&mut a);
+        assert_eq!(split.sync(&a, &b), ["a0", "a1", "a2", "b0"]);
+        // As the newest six are all in chat `a`, it left the merged one.
+        assert!(!texts(&split.merged.channel).contains(&"b0".to_owned()));
+        // What went is there again.
+        split.merged.channel.set_limit(12);
+        again(&mut a);
+        assert_eq!(split.sync(&a, &b), ["b0", "a0", "a1", "a2"]);
+        assert!(texts(&split.merged.channel).contains(&"b0".to_owned()));
+        let mut asked = split.filter.asked();
+        asked.retain(|m| !m.starts_with("amy"));
+        assert_eq!(asked, ["a0", "a1", "a2", "b0", "hi", "hey"]);
+    }
+
+    /// A quiet chat's message left the merged one long ago when it changes.
+    #[test]
+    fn merged_chats_keep_what_only_one_chat_still_has() {
+        let mut a = Channel::with_limit("a", 6);
+        let mut b = Channel::with_limit("kick:b", 6);
+        let mut split = Merged::new(6);
+        b.push(sent("mod", "b0", 0));
+        split.sync(&a, &b);
+        noise(&mut a, 6);
+        assert_eq!(split.sync(&a, &b), ["b0"]);
+        b.replace_at(0, sent("mod", "b0 with an emote", 0));
+        assert_eq!(split.sync(&a, &b), ["b0"]);
+        // One that the merged chat has is replaced.
+        b.push(sent("mod", "b1", 1_000_000_000));
+        assert_eq!(split.sync(&a, &b), ["b0", "b1"]);
+        b.replace_at(1, sent("mod", "b1 with an emote", 1_000_000_000));
+        assert_eq!(split.sync(&a, &b), ["b0", "b1 with an emote"]);
+    }
+
+    /// What comes back into a merged chat keeps its place between messages
+    /// that are gone from it for good.
+    #[test]
+    fn merged_chats_keep_the_order_of_what_comes_back() {
+        let mut a = Channel::with_limit("a", 3);
+        let mut b = Channel::with_limit("kick:b", 3);
+        let mut split = Merged::new(3);
+        a.push(sent("mod", "a1", 0));
+        split.sync(&a, &b);
+        b.push(sent("mod", "b1", 10));
+        split.sync(&a, &b);
+        a.push(sent("mod", "a2", 20));
+        split.sync(&a, &b);
+        for i in 0..3 {
+            a.push(sent("viewer", "hi", 30 + i));
+        }
+        assert_eq!(split.sync(&a, &b), ["a1", "b1", "a2"]);
+        for channel in [&mut a, &mut b, &mut split.merged.channel] {
+            channel.set_limit(10);
+        }
+        for _ in 0..3 {
+            a.update_message(0, |m| m.similar = !m.similar);
+            assert_eq!(split.sync(&a, &b), ["a1", "b1", "a2"]);
+            assert_eq!(split.merged.channel.messages.len(), 4);
+        }
+        // It is still the chat's.
+        b.update_message(0, |m| m.deleted = true);
+        assert_eq!(split.sync(&a, &b), ["a1", "b1", "a2"]);
+        assert!(split.filtered.channel.messages[1].deleted);
+    }
+
+    /// A larger scrollback brings back what had left a merged chat.
+    #[test]
+    fn merged_chats_show_what_comes_back_once() {
+        let mut a = Channel::with_limit("a", 12);
+        let mut b = Channel::with_limit("kick:b", 12);
+        let mut split = Merged::new(6);
+        for i in 0..6 {
+            a.push(sent("mod", &format!("a{i}"), i * 2));
+            b.push(sent("mod", &format!("b{i}"), i * 2 + 1));
+            split.sync(&a, &b);
+        }
+        let line = |a: &mut Channel| {
+            let now = sent("", "", 20).time;
+            let line = timeout_message("amy", Some(1), now);
+            a.add_or_replace_timeout(line, TimeoutStackStyle::default());
+        };
+        line(&mut a);
+        split.sync(&a, &b);
+        split.merged.channel.set_limit(12);
+        line(&mut a);
+        let expected = [
+            "b0", "a1", "b1", "a2", "b2", "a3", "b3", "a4", "b4", "a5", "b5",
+        ];
+        assert_eq!(split.sync(&a, &b), expected);
+    }
+
+    /// A reconnect's history can bring back messages that had left, under
+    /// another number, and not at the start of the chat.
+    #[test]
+    fn history_that_was_there_before_shows_once() {
+        let mut source = Channel::with_limit("x", 8);
+        let mut filtered = FilteredChannel::default();
+        let filter = Filter::by("mod");
+        let login = |i: i64| if i < 3 { "mod" } else { "viewer" };
+        for i in 0..3 {
+            source.push(sent(login(i), &format!("m{i}"), i));
+        }
+        filter.sync(&mut filtered, &source);
+        source.set_limit(5);
+        source.push(Message::system("Disconnected"));
+        for i in 4..8 {
+            source.push(sent(login(i), &format!("m{i}"), i));
+        }
+        filter.sync(&mut filtered, &source);
+        assert_eq!(texts(&filtered.channel), ["m0", "m1", "m2"]);
+        filter.asked();
+        source.set_limit(20);
+        let history = (0..8).map(|i| {
+            let mut m = sent(login(i), &format!("m{i}"), i);
+            m.history = true;
+            m
+        });
+        source.fill_in_missing_messages(history.collect());
+        filter.sync(&mut filtered, &source);
+        assert_eq!(texts(&source).len(), 9);
+        assert_eq!(texts(&filtered.channel), ["m0", "m1", "m2"]);
+        assert_eq!(filter.asked(), ["m3"]);
+    }
+
+    /// Whatever happens in two merged chats, a message that was shown only
+    /// goes when it is replaced or to make room, and none shows twice.
+    #[test]
+    fn merged_chats_keep_every_message_that_passed() {
+        const LIMIT: usize = 12;
+        let mut state = 7_u64;
+        let mut random = move |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % below
+        };
+        let passes = |m: &Message| m.timeout || m.sender.login.as_deref() == Some("mod");
+        let numbers = |c: &Channel| c.messages.iter().map(|m| m.seq).collect::<Vec<_>>();
+        for round in 0..200 {
+            let mut chats = [
+                Channel::with_limit("a", LIMIT),
+                Channel::with_limit("kick:b", LIMIT),
+            ];
+            let mut split = Merged::new(LIMIT);
+            // Every message that was in the merged chat.
+            let mut offered: HashSet<u64> = HashSet::new();
+            for step in 0..150 {
+                let busy = usize::from(random(10) < 3);
+                let chat = &mut chats[busy];
+                let before = numbers(chat);
+                // Kick's times are whole seconds.
+                let time = if busy == 1 { step / 10 * 10 } else { step };
+                let user = ["mod", "viewer", "other"][random(3) as usize];
+                let structure = chat.message_log().structure;
+                let mut updated = false;
+                match random(10) {
+                    0 => {
+                        let line = timeout_message(user, Some(1), sent("", "", time).time);
+                        chat.add_or_replace_timeout(line, TimeoutStackStyle::default());
+                    }
+                    1 => {
+                        let i = random(LIMIT as u64) as usize;
+                        if i < before.len() {
+                            chat.update_message(i, |m| m.similar = !m.similar);
+                            updated = true;
+                        }
+                    }
+                    2 => {
+                        // An emote in it is known now.
+                        let i = random(LIMIT as u64) as usize;
+                        if let Some(old) = chat.messages.get(i) {
+                            chat.replace_at(i, Message::clone(old));
+                        }
+                    }
+                    _ => chat.push(sent(user, &format!("{step}"), time)),
+                }
+                let mut replaced = None;
+                if !updated && chat.message_log().structure != structure {
+                    let here = numbers(chat);
+                    let old = before.iter().copied().find(|n| !here.contains(n));
+                    replaced = old.zip(here.into_iter().max());
+                }
+                let shown = numbers(&split.filtered.channel);
+                let [a, b] = &chats;
+                split
+                    .merged
+                    .sync(|name| [a, b].into_iter().find(|c| c.name == name));
+                let rules = Rules {
+                    includes: &passes,
+                    generation: 0,
+                    thread: &|_| None,
+                };
+                split.filtered.sync(&split.merged.channel, &rules);
+                let now = numbers(&split.filtered.channel);
+                let all: HashSet<u64> = now.iter().copied().collect();
+                let what = format!("round {round} step {step}: {shown:?} then {now:?}");
+                assert_eq!(all.len(), now.len(), "twice: {what}");
+                let merged = split.merged.channel.messages.iter();
+                let there: Vec<u64> = merged.filter(|m| passes(m)).map(|m| m.seq).collect();
+                let both = |list: &[u64], other: &[u64]| -> Vec<u64> {
+                    let both = list.iter().filter(|n| other.contains(n));
+                    both.copied().collect()
+                };
+                assert_eq!(both(&now, &there), both(&there, &now), "order: {what}");
+                // A replacement can be too old to be in the merged chat.
+                let replaced = replaced.filter(|(_, by)| there.contains(by));
+                let replaced = replaced.map(|(old, _)| old);
+                let new = there.iter().filter(|n| offered.insert(**n));
+                let kept: HashSet<u64> = shown.iter().chain(new).copied().collect();
+                let kept = kept.iter().filter(|n| Some(**n) != replaced);
+                assert!(now.len() >= kept.clone().count().min(LIMIT), "lost: {what}");
+                if now.len() < LIMIT {
+                    assert!(kept.clone().all(|n| all.contains(n)), "lost: {what}");
+                }
+                let from = |n: &u64| shown.contains(n) || there.contains(n);
+                assert!(now.iter().all(from), "unknown: {what}");
+                assert!(!now.iter().any(|n| Some(*n) == replaced), "old: {what}");
+            }
+        }
     }
 }

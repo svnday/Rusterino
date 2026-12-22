@@ -366,13 +366,13 @@ impl Channel {
         self.greyed_out.range(known - new..)
     }
 
-    /// Replaces the message at `index`, with a new seq so views lay it out
-    /// again (`Channel::replaceMessage`).
-    /// Puts `message` in place of the one at `index`, with a new number
-    /// so views lay it out again.
+    /// Puts `message` in place of the one at `index`, with a new number so
+    /// views lay it out again (`Channel::replaceMessage`).
     pub(crate) fn replace_at(&mut self, index: usize, mut message: Message) {
-        message.seq = crate::next_seq();
-        self.messages[index] = message.into();
+        let seq = crate::next_seq();
+        message.seq = seq;
+        let old = std::mem::replace(&mut self.messages[index], message.into());
+        self.message_removed(old.seq, Some(seq));
         self.structure_changed();
     }
 

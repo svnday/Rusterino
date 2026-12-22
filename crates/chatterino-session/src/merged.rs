@@ -47,6 +47,12 @@ pub fn marks(split: &Split) -> Option<Marks> {
     })
 }
 
+/// Whether `split` shows one or more chats, not a list of messages from all
+/// of them like the mentions.
+fn shows_chats(split: &Split) -> bool {
+    split.kind == "multi" || split.chat_channel().is_some()
+}
+
 /// Whether a multi-channel split merges the chats of several sites. Those of
 /// one streamer often have the same name.
 pub fn mixes_sites(split: &Split) -> bool {
@@ -202,7 +208,7 @@ impl MergedChats {
 
     /// The messages `split` shows, if those aren't just its channel's: what
     /// passed its filters, or else the merged chats.
-    pub fn of(&self, split: &Split) -> Option<&Channel> {
+    fn of(&self, split: &Split) -> Option<&Channel> {
         self.kept(split).or_else(|| {
             let merged = self.chats.get(&merged_name(&children(split)))?;
             Some(&merged.channel)
@@ -246,13 +252,28 @@ impl MergedChats {
         id: &str,
     ) -> Option<SplitId> {
         let has_it = |split: &&Split| {
-            let chat = split.kind == "multi" || split.chat_channel().is_some();
             let shown = || self.shown(split, state)?.find_message(id);
-            chat && shown().is_some()
+            shows_chats(split) && shown().is_some()
         };
         let mut found = splits.into_iter().filter(has_it).peekable();
         let first = found.peek().map(|split| split.id);
         found.map(|split| split.id).find(|id| *id == from).or(first)
+    }
+
+    /// The split that a link to message `id` in the lines of `from` leads to
+    /// (`ChannelView::scrollToMessageId`): `from` itself, if it shows the
+    /// message. Only lists of messages from every chat lead to other ones.
+    pub fn split_of_link<'a>(
+        &self,
+        from: SplitId,
+        splits: impl IntoIterator<Item = &'a Split>,
+        state: &ChatState,
+        id: &str,
+    ) -> Option<SplitId> {
+        let splits: Vec<&Split> = splits.into_iter().collect();
+        let stays = splits.iter().any(|s| s.id == from && shows_chats(s));
+        let splits = splits.into_iter().filter(|s| !stays || s.id == from);
+        self.split_with_message(from, splits, state, id)
     }
 
     /// What passed the filters of `split`, if it has some. Its messages can
@@ -644,6 +665,13 @@ mod tests {
         assert_eq!(go(&merged, &state, 1, "hi"), Some(3));
         assert_eq!(go(&merged, &state, 2, "hi"), Some(3));
         assert_eq!(go(&merged, &state, 1, "hello"), Some(4));
+        // A link in a chat stays in that chat's split.
+        let link = |from, id| merged.split_of_link(from, all, &state, id);
+        assert_eq!(link(2, "keep 1"), Some(2));
+        assert_eq!(link(2, "hi"), None);
+        assert_eq!(link(4, "hello"), Some(4));
+        assert_eq!(link(3, "hello"), None);
+        assert_eq!(link(1, "hi"), Some(3));
         // Only that one still shows it later on.
         move_on(&mut state, "early");
         merged.sync(all, &state, rules(&records));

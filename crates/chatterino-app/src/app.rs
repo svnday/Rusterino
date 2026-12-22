@@ -1191,14 +1191,18 @@ impl ChatterinoApp {
     /// "Go to message" (`ChannelView::scrollToMessage`): scrolls the split
     /// the view belongs to when it shows the message, else the first split
     /// in any window that does (`WindowManager::scrollToMessage` skips
-    /// mentions and AutoMod splits), selecting its tab and window.
-    fn go_to_message(&mut self, from: SplitId, message_id: &str) {
+    /// mentions and AutoMod splits), selecting its tab and window. A link in
+    /// the split's own lines (`own_link`) doesn't lead out of a chat.
+    fn go_to_message(&mut self, from: SplitId, message_id: &str, own_link: bool) {
         let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
         let splits = tabs.flat_map(|tab| tab.splits.splits());
         let state = &self.session.state;
-        let target = self
-            .multi
-            .split_with_message(from, splits, state, message_id);
+        let target = if own_link {
+            self.multi.split_of_link(from, splits, state, message_id)
+        } else {
+            self.multi
+                .split_with_message(from, splits, state, message_id)
+        };
         let found = self
             .session
             .layout
@@ -1511,7 +1515,7 @@ impl ChatterinoApp {
                 applied
             });
         if changed {
-            self.chat_view.forget(dialog.split);
+            self.chat_view.start_over(dialog.split);
         }
         if applied {
             self.sync_channels();
@@ -1983,9 +1987,11 @@ impl ChatterinoApp {
 
     /// Opens a user card (`UserInfoPopup::setData`).
     pub(crate) fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
-        let kept = self.find_split(split).and_then(|s| self.multi.of(s));
+        let shown = self
+            .find_split(split)
+            .and_then(|s| self.multi.shown(s, &self.session.state));
         self.user_cards
-            .open(user, channel, split, kept, &self.session);
+            .open(user, channel, split, shown, &self.session);
     }
 
     /// A click in a split's messages, or in a popup (user card, search…)
@@ -2021,7 +2027,7 @@ impl ChatterinoApp {
             ChatAction::JumpToChannel(name) => {
                 self.in_main_window(|app| app.jump_to_channel(&name))
             }
-            ChatAction::GoToMessage { message_id } => self.go_to_message(split, &message_id),
+            ChatAction::GoToMessage { message_id } => self.go_to_message(split, &message_id, false),
             ChatAction::ExecuteCommand {
                 name,
                 channel,
@@ -2421,6 +2427,9 @@ impl ChatterinoApp {
                 SplitAction::AddSibling(id) => self.append_new_split(Some(id)),
                 SplitAction::Insert(id, direction) => self.insert_new_split(Some((id, direction))),
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
+                SplitAction::Chat(id, ChatAction::GoToMessage { message_id }) => {
+                    self.go_to_message(id, &message_id, true);
+                }
                 SplitAction::Chat(id, chat) => self.chat_action(id, chat),
             }
         }

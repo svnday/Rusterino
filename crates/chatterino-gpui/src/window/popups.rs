@@ -241,7 +241,7 @@ impl ChatWindow {
         self.session.layout.windows.push(window);
         self.select_window(uid);
         self.focus_input = true;
-        self.session.sync_channels(std::iter::empty());
+        self.session.sync_channels(self.moving.split().into_iter());
         self.session.save_layout();
     }
 

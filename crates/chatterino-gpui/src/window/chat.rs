@@ -252,6 +252,10 @@ impl ChatWindow {
         if self.has_selection() && !matches!(action, ChatAction::Menu { .. }) {
             return;
         }
+        if let ChatAction::GoToMessage { message_id } = &action {
+            self.go_to_message(split, message_id, true, cx);
+            return;
+        }
         self.run_chat_action(split, action, window, cx);
     }
 
@@ -315,7 +319,7 @@ impl ChatWindow {
             }
             ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::GoToMessage { message_id } => {
-                self.go_to_message(split, &message_id, cx);
+                self.go_to_message(split, &message_id, false, cx);
             }
             ChatAction::Mention(user) => {
                 if let Some(entry) = self.inputs.get(&split) {
@@ -723,7 +727,7 @@ impl ChatWindow {
                                 }
                                 Item::GoToMessage(id) => {
                                     if let Some(split) = split {
-                                        this.go_to_message(split, id, cx);
+                                        this.go_to_message(split, id, false, cx);
                                     }
                                 }
                                 Item::ViewThread(root) => {

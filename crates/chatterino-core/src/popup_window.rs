@@ -9,7 +9,7 @@
 //! saves them with `"type": "popup"`.
 
 use crate::layout::{
-    Direction, Docked, Ids, Split, SplitTree, Tab, Window, WindowLayout, WindowUid,
+    Direction, Docked, Ids, Split, SplitId, SplitTree, Tab, Window, WindowLayout, WindowUid,
 };
 use crate::notebook;
 
@@ -71,22 +71,16 @@ pub fn docked(channel: &str, docked: Docked, ids: &mut Ids) -> Window {
 }
 
 /// `AttachedWindow::setChannel`: the docked window's split shows
-/// `channel` now. Returns whether that changed anything.
-pub fn show_in_docked(window: &mut Window, channel: &str) -> bool {
-    let Some(tab) = window.tabs.first_mut() else {
-        return false;
-    };
-    let Some(id) = tab.splits.splits().first().map(|s| s.id) else {
-        return false;
-    };
-    let Some(split) = tab.splits.split_mut(id) else {
-        return false;
-    };
+/// `channel` now. Returns that split if this changed it.
+pub fn show_in_docked(window: &mut Window, channel: &str) -> Option<SplitId> {
+    let tab = window.tabs.first_mut()?;
+    let id = tab.splits.splits().first()?.id;
+    let split = tab.splits.split_mut(id)?;
     if split.shows_chat(channel) {
-        return false;
+        return None;
     }
     *split = Split::chat(id, channel);
-    true
+    Some(id)
 }
 
 impl WindowLayout {
@@ -253,8 +247,8 @@ mod tests {
 
         let window = &mut layout.windows[1];
         let id = window.tabs[0].splits.splits()[0].id;
-        assert!(!show_in_docked(window, "forsen"));
-        assert!(show_in_docked(window, "xqc"));
+        assert_eq!(show_in_docked(window, "forsen"), None);
+        assert_eq!(show_in_docked(window, "xqc"), Some(id));
         let split = window.tabs[0].splits.splits()[0];
         assert_eq!((split.id, split.channel.as_str()), (id, "xqc"));
     }
