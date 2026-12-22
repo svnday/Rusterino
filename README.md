@@ -2,7 +2,7 @@
 
 # Rusterino
 
-A Twitch chat client for Windows, rebuilt in Rust from
+A chat client for Windows for Twitch, YouTube and Kick, rebuilt in Rust from
 [Chatterino 2](https://github.com/Chatterino/chatterino2) and its
 [Chatterino7](https://github.com/SevenTV/chatterino7) fork. It aims to work
 and look like Chatterino7 while using far less memory and CPU, even with many
@@ -12,9 +12,9 @@ Rusterino is an **unofficial** project, made just for fun as a test for some
 friends. It is not made by or affiliated with the Chatterino or 7TV teams, so
 please report its bugs here, not to them.
 
-It is a port, not a reimagining: each feature was built by reading the C++
-code that implements it and reproducing its behavior. `PARITY.md` lists every
-feature with the C++ files it came from.
+What it shares with Chatterino is a port, not a reimagining: each feature was
+built by reading the C++ code that implements it and reproducing its behavior.
+`PARITY.md` lists those features with the C++ files they came from.
 
 ## Download
 
@@ -56,6 +56,7 @@ Where Rusterino keeps its own data:
   `%APPDATA%\Chatterino2-Rust`; newer versions move it over by themselves).
 - **Portable**: the `Settings`, `Cache` and `Logs` folders next to
   `rusterino.exe`. Nothing goes to `%APPDATA%`.
+- **Sign-ins** (both): Windows Credential Manager, not a file.
 
 Moving from portable to installed: install Rusterino, close it, then copy the
 portable `Settings` folder over `%APPDATA%\Rusterino\Settings` (Win + R, type
@@ -67,13 +68,14 @@ on its own. For maintainers: [making a release](docs/releasing.md).
 - **Installed**: open **Settings > Apps > Installed apps** (on Windows 10:
   **Apps & features**), find **Rusterino**, click **...** (or the app)
   and **Uninstall**.
-- **Portable**: close the app and delete its folder. That removes everything,
-  settings included.
+- **Portable**: close the app and delete its folder. That removes everything
+  except your sign-ins, settings included.
 
 Uninstalling keeps your settings, accounts and logs in case you install it
 again. To remove those too, press **Win + R**, type `%APPDATA%`, press Enter,
 and delete the `Rusterino` folder (and `Chatterino2-Rust`, if it is still
-there from an old version).
+there from an old version). To remove your sign-ins, do it in the app before
+you uninstall it: under **Settings > Accounts**, **YouTube** and **Kick**.
 
 ## Features
 
@@ -88,6 +90,7 @@ Everything you use in Chatterino7:
   buttons)
 - Live notifications, chatter list, search, chat logging, streamer mode and
   themes
+- Kick chats ([more below](#youtube-and-kick))
 
 And some things it doesn't have:
 
@@ -95,7 +98,11 @@ And some things it doesn't have:
   long scrollback limit the older lines move to a file on disk, so 100,000
   lines of scrollback cost about 4 MB of memory. Only the messages on screen
   are laid out, so an idle window uses next to no CPU.
-- **Tab groups**: gather tabs under one tab that opens like a folder.
+- **YouTube live chat**, also merged with Twitch and Kick chats in one split
+  ([more below](#youtube-and-kick)).
+- **Tab groups**: gather tabs under one tab that opens like a folder, pin the
+  chats you want at hand, or view a whole group side by side. Ctrl+click picks
+  several tabs at once.
 - **Overlay window**: a see-through, always-on-top chat for streaming or games
   (split menu > Popup overlay).
 - **[Technorino](https://github.com/2547techno/technorino) extras**: client
@@ -116,7 +123,31 @@ And some things it doesn't have:
 - **Built-in updater** with a stable and a beta channel.
 - **Looks and themes** (GPUI): eleven looks, a color and font customizer,
   Windows 11 Mica, a see-through window with optional blur, rounded popup
-  windows, and smooth scrolling (up to 144 Hz).
+  windows, three message densities, and smooth scrolling (up to 144 Hz).
+
+### YouTube and Kick
+
+Add a chat with the "+" button or the split picker: pick the site and type the
+channel's name (an @handle on YouTube), or paste a link. Reading needs no
+account on either site. To send messages and moderate, sign in:
+
+- **Kick**: Settings > Kick > **Sign in with Kick**. You sign in on Kick's own
+  page. Kick only lets apps with a server do that, so the sign-in passes
+  through [a small one](server/README.md) that keeps nothing. Messages and mod
+  actions go straight to Kick.
+- **YouTube**: Settings > YouTube has a step-by-step guide to connect a Google
+  project of your own. It's free and takes about five minutes. Google gives
+  each project a daily quota, and the page shows what is left of it. Timeouts
+  on YouTube can't be undone, and Rusterino can only lift bans you made in
+  Rusterino.
+
+For a streamer who is live on more than one site, the split picker's "Multi"
+page merges their chats into one split. Replies and mod actions go to the chat
+the message is from.
+
+Both are new and **experimental**: some things may be missing or not work
+right, and a change on the site's side can break them until Rusterino is
+updated.
 
 ### Renderers
 
@@ -136,11 +167,11 @@ when you switch (**Switch to egui** is in the GPUI settings, and egui has a **Sw
 features land in both. If GPUI can't start, or the app crashed, Rusterino
 falls back to egui for that run.
 
-**GPUI looks.** Settings > GPUI > Look: Classic, Ember, Obsidian Cards,
-Studio Rail, Prism (see-through and frosted), Porcelain (light), OLED Black,
-Neon, Terminal, PowerShell and High Contrast. **GPUI Customization** changes
-any color with a wheel or hex code, lets you pick or import fonts, and saves
-themes by name or as a share code.
+**GPUI looks.** Settings > GPUI Customization > Theme: Classic, Ember,
+Obsidian Cards, Studio Rail, Prism (see-through and frosted), Porcelain
+(light), OLED Black, Neon, Mono Terminal, PowerShell and High Contrast. The
+same page changes any color with a wheel or hex code, lets you pick or import
+fonts, and saves themes by name or as a share code.
 
 ## Support
 
@@ -169,15 +200,16 @@ On Linux, the sound backend needs the ALSA headers (`libasound2-dev`).
 
 ## Layout
 
-| Path              | What it holds                                              |
-| ----------------- | ---------------------------------------------------------- |
-| `crates/`         | The Cargo workspace: app, core, Twitch, Helix, settings    |
-| `resources/`      | Images, sounds, themes, emoji and TLD data for the app     |
-| `.CI/`            | Windows installer and portable zip packaging               |
-| `docs/rust-port/` | Screenshots of the port                                    |
-| `scripts/`        | Scripts that refresh the bundled emoji, TLD and badge data |
-| `PARITY.md`       | Feature inventory against the C++ app                      |
-| `RUST_ROADMAP.md` | How the port was planned and built                         |
+| Path              | What it holds                                               |
+| ----------------- | ----------------------------------------------------------- |
+| `crates/`         | The Cargo workspace: app, core, Twitch, YouTube, Kick       |
+| `resources/`      | Images, sounds, themes, emoji and TLD data for the app      |
+| `server/`         | The small server that Kick sign-ins pass through            |
+| `.CI/`            | Windows installer and portable zip packaging                |
+| `docs/rust-port/` | Screenshots of the port                                     |
+| `scripts/`        | Refreshes the emoji, TLD and badge data; tests the GPUI app |
+| `PARITY.md`       | Feature inventory against the C++ app                       |
+| `RUST_ROADMAP.md` | How the port was planned and built                          |
 
 The C++ source used as the reference was removed after parity. It stays in
 git history: commit `c24d898` has it.
