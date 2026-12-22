@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use chatterino_core::channel_pick::{self, ChannelPick};
 use chatterino_core::layout::{
-    Direction, Landing, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
+    Direction, Landing, Placement, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
 };
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
@@ -127,8 +127,6 @@ enum SplitAction {
     AddSibling(SplitId),
     /// The header was dragged far enough to pick the split up.
     StartDrag(SplitId),
-    /// The header was clicked.
-    FocusInput(SplitId),
     /// An overlay button: a new split on that side.
     Insert(SplitId, Direction),
     Chat(SplitId, ChatAction),
@@ -2339,6 +2337,9 @@ impl ChatterinoApp {
                 self.dragging = None;
             }
         }
+        if !dragging_split {
+            self.focus_pressed_split(ui, area, &placement);
+        }
         if let Some(handle) = &self.dragging
             && let Some(pointer) = ui.ctx().pointer_latest_pos()
         {
@@ -2444,9 +2445,6 @@ impl ChatterinoApp {
                 SplitAction::AddSibling(id) => self.append_new_split(Some(id)),
                 SplitAction::Insert(id, direction) => self.insert_new_split(Some((id, direction))),
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
-                // In the next frame: in this one, egui takes the focus
-                // from whatever wasn't clicked.
-                SplitAction::FocusInput(id) => self.focus_input = HashSet::from([id]),
                 SplitAction::Chat(id, ChatAction::GoToMessage { message_id }) => {
                     self.go_to_message(id, &message_id, true);
                 }
@@ -2494,6 +2492,48 @@ impl ChatterinoApp {
         });
     }
 
+    /// A mouse button that goes down anywhere in a split gives it the keys
+    /// (`ChannelView`'s `ClickFocus`, `SplitHeader::mousePressEvent`).
+    /// Called once the splits in `area` are drawn, when egui has handled
+    /// the press: a text box that was clicked has the keys already.
+    fn focus_pressed_split(&mut self, ui: &egui::Ui, area: egui::Rect, placement: &Placement) {
+        let ctx = ui.ctx();
+        let (pos, pressed, clicked) = ctx.input(|i| {
+            let at = i.pointer.press_origin().or(i.pointer.interact_pos());
+            (at, i.pointer.any_pressed(), i.pointer.any_click())
+        });
+        // Menus and popups over the splits keep their clicks.
+        let Some(pos) = pos.filter(|p| {
+            (pressed || clicked) && area.contains(*p) && ctx.layer_id_at(*p) == Some(ui.layer_id())
+        }) else {
+            return;
+        };
+        let hit =
+            |r: Rect| egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h)).contains(pos);
+        // The dividers' edges lie over the splits.
+        if pressed
+            && !placement.handles.iter().any(|h| hit(h.rect))
+            && let Some((id, _)) = placement.splits.iter().find(|(_, r)| hit(*r))
+        {
+            self.focused = Some(*id);
+        }
+        let take = match ctx.memory(|m| m.focused()) {
+            // When a click ends, egui takes the keys from a box that isn't
+            // under the mouse: they go back, unless the click opened
+            // something that has them now.
+            None => true,
+            Some(widget) => {
+                pressed
+                    && !ctx
+                        .read_response(widget)
+                        .is_some_and(|r| r.contains_pointer())
+            }
+        };
+        if take && let Some(input) = self.focused.and_then(|id| self.inputs.get(&id)) {
+            input.focus(ctx);
+        }
+    }
+
     /// One `Split`: header, messages and input.
     fn split_ui(
         &mut self,
@@ -2505,16 +2545,6 @@ impl ChatterinoApp {
         let channel_name = split_channel_name(&split);
         let mut action = None;
         let focused = self.focused == Some(id);
-
-        // Clicking anywhere in a split focuses it.
-        if ui.ctx().input(|i| i.pointer.primary_pressed())
-            && ui
-                .ctx()
-                .pointer_interact_pos()
-                .is_some_and(|p| rect.contains(p))
-        {
-            self.focused = Some(id);
-        }
 
         let colors = self.theme.splits;
         ui.painter().rect_filled(rect, 0.0, rgba(colors.background));
@@ -2599,9 +2629,6 @@ impl ChatterinoApp {
         }
         if title_response.double_clicked() {
             action = Some(SplitAction::ChangeChannel(id));
-        } else if title_response.clicked() {
-            // SplitHeader::mousePressEvent.
-            action = Some(SplitAction::FocusInput(id));
         }
         // `thumbnailSizeStream`: a live channel's tooltip shows the stream.
         let thumbnail = channel

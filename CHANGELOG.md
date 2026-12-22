@@ -10,6 +10,11 @@ in the next stable release.
 
 ## Unreleased
 
+- **Click anywhere in a split to type in it** (both renderers): with several
+  splits open, a click on the messages, the pinned message, a poll or the edge
+  of the message box now moves the typing there, as in Chatterino. Before, only
+  the header and the text line itself did (GPUI), and a click on the messages
+  left no split to type in (egui).
 - **Links open privately when you asked for it** (GPUI): with "Open links in
   incognito/private mode" on, clicking a link in chat opened it in a normal
   window. "Open player in browser" in the Followed Channels window did too, and

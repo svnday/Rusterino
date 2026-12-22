@@ -48,6 +48,9 @@ impl ChatWindow {
                 .text_size(px(12.0))
                 .cursor_pointer()
                 .occlude()
+                .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                    this.split_pressed(split, window, cx);
+                }))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.spawn(async move |this, cx| {

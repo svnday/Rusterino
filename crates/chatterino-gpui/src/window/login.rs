@@ -307,7 +307,8 @@ impl ChatWindow {
             .bg(theme_color(splits.header.background))
             .text_size(px(12.0))
             .text_color(theme_color(splits.header.text))
-            // Clicks on the popup don't close it.
+            // Clicks on the popup don't close it, or reach the split below.
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(list)
             .child(div().h(px(1.0)).bg(theme_color(splits.header.border)))

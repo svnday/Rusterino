@@ -233,6 +233,26 @@ impl ChatWindow {
         }
     }
 
+    /// A mouse button went down in `split`: anywhere in it but on a header
+    /// button or on what lies over it (`.occlude()`), such as the emote
+    /// picker. It gets the keys, as in Chatterino (`ChannelView`'s
+    /// `ClickFocus`, `SplitHeader` and `SplitInput::mousePressEvent`).
+    pub(super) fn split_pressed(
+        &mut self,
+        split: SplitId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A drag has the keys until it ends.
+        if self.dragged_split().is_some() {
+            return;
+        }
+        // Over a split still waiting for its keys (`focus_input`).
+        self.focus_split = Some(split);
+        self.focus_split_input(split, window, cx);
+        cx.notify();
+    }
+
     /// The split hotkeys act on: the one typing goes to in the shown tab.
     fn hotkey_split(&self) -> Option<SplitId> {
         let tab = self.window().tabs.get(self.selected_tab())?;

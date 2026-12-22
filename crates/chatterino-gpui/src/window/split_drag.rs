@@ -460,6 +460,9 @@ impl ChatWindow {
             overlay = overlay.child(
                 place(handle.rect)
                     .id(("split-divider", i))
+                    // Its edges lie over the splits: a press there resizes,
+                    // and doesn't move the keys to one of them.
+                    .block_mouse_except_scroll()
                     .cursor(cursor)
                     .when(active, |d| d.bg(hover))
                     .hover(move |style| style.bg(hover))
