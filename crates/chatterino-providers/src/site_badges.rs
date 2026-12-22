@@ -26,6 +26,6 @@ pub(crate) fn image(url: &str) -> Option<&'static [u8]> {
         TWITCH => Some(include_bytes!("../../../resources/platforms/twitch.png")),
         YOUTUBE => Some(include_bytes!("../../../resources/platforms/youtube.png")),
         KICK => Some(include_bytes!("../../../resources/platforms/kick.png")),
-        _ => None,
+        _ => crate::kick_badges::image(url),
     }
 }

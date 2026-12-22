@@ -21,7 +21,7 @@ use chatterino_twitch::{Badge, ChatMessage, Color, EmoteRange};
 use chrono::{Local, TimeZone, Utc};
 
 use crate::highlights::{HighlightController, MessageTraits, Rgba};
-use crate::moderation::{clear_chat_message, moderation_message};
+use crate::moderation::{clear_chat_message, moderation_message, shortened};
 use crate::platform::Platform;
 use crate::{
     Channel, ChatBlock, ChatState, ExternalBadge, Header, HeaderKind, HighlightAlert, Highlighter,
@@ -92,6 +92,9 @@ pub struct SiteNotice {
     /// Only a line: it doesn't count as a subscription, so it isn't
     /// highlighted as one.
     pub quiet: bool,
+    /// A redeemed reward or the like: highlighted as those are on Twitch,
+    /// not as a subscription.
+    pub reward: bool,
 }
 
 /// A user a line names.
@@ -154,7 +157,8 @@ impl SiteNotice {
     /// its color.
     fn highlight(&self) -> (MessageTraits, Option<Rgba>) {
         let traits = MessageTraits {
-            subscription: !self.quiet,
+            subscription: !self.quiet && !self.reward,
+            redeemed: !self.quiet && self.reward,
             ..MessageTraits::default()
         };
         let a = ACCENT_ALPHA;
@@ -296,8 +300,13 @@ impl Channel {
                 msg.words = words;
                 msg.no_notification = notice.quiet;
             } else {
+                let kind = if notice.reward {
+                    HeaderKind::ChannelPointReward
+                } else {
+                    HeaderKind::Subscription
+                };
                 msg.set_header(Some(Header {
-                    kind: HeaderKind::Subscription,
+                    kind,
                     words,
                     reward: None,
                 }));
@@ -562,6 +571,27 @@ impl ChatState {
             let msg = channel.line_with_users(Message::system(text), users);
             channel.push(msg);
         }
+    }
+
+    /// `by` pinned the message with the ID `id`, which reads `text`. The
+    /// text in the line jumps to it (`makePinnedMessage`). `by` may be
+    /// unknown (no name).
+    pub fn add_site_pin(&mut self, key: &str, by: SiteUser<'_>, id: &str, text: &str) {
+        let Some(chat) = self.site_chat(key) else {
+            return;
+        };
+        let channel = chat.channel;
+        let shown = position(channel, id).map(|at| channel.messages[at].text.clone());
+        let limit = chat.highlighter.moderation.deleted_message_length_limit;
+        let text = shortened(shown.as_deref().unwrap_or(text), limit);
+        let start = match by.name {
+            "" => "A moderator pinned".to_owned(),
+            name => format!("{name} pinned"),
+        };
+        let mut msg = channel.line_with_users(Message::system(&start), &[by]);
+        msg.words.extend(words::jump_to_message_words(&text, id));
+        msg.text = format!("{start} {text}").into();
+        channel.push(msg);
     }
 
     /// Adds a line about a subscription, gift or the like that comes
@@ -1045,7 +1075,7 @@ mod tests {
         m.notice = Some(SiteNotice {
             text: "Big Bob, a member, subscribed for 3 months.".into(),
             accent: Some([1, 2, 3]),
-            quiet: false,
+            ..SiteNotice::default()
         });
         state.add_site_message(KEY, &m);
         let m = &kick(&state).messages[0];
@@ -1109,7 +1139,7 @@ mod tests {
         sticker.notice = Some(SiteNotice {
             text: "Bob sent a sticker for $5.".into(),
             accent: Some([1, 2, 3]),
-            quiet: false,
+            ..SiteNotice::default()
         });
         state.add_site_message(KEY, &at(10, sticker.clone()));
         assert!(!state.add_site_message(KEY, &sticker), "already there");
@@ -1139,6 +1169,7 @@ mod tests {
             text: "Bob was gifted a membership by Alice.".into(),
             accent: Some([1, 2, 3]),
             quiet: true,
+            ..SiteNotice::default()
         };
         m.notice = Some(notice.clone());
         state.add_site_message(KEY, &m);
@@ -1153,6 +1184,45 @@ mod tests {
         );
         assert!(messages[0].rare.header.is_some());
         assert!(messages[1].no_notification && messages[2].no_notification);
+    }
+
+    #[test]
+    fn rewards_are_highlighted_as_rewards() {
+        let mut state = state();
+        let mut m = message("", "Bob", "drink up");
+        let notice = SiteNotice {
+            text: "Redeemed Hydrate".into(),
+            reward: true,
+            ..SiteNotice::default()
+        };
+        m.notice = Some(notice.clone());
+        state.add_site_message(KEY, &m);
+        state.add_site_notice(KEY, &notice, &[user("Bob")]);
+        let messages = &kick(&state).messages;
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.traits.redeemed && !m.traits.subscription && m.highlighted)
+        );
+        let header = messages[0].rare.header.as_ref().unwrap();
+        assert_eq!(header.kind, HeaderKind::ChannelPointReward);
+    }
+
+    #[test]
+    fn pins_quote_the_message_and_lead_to_it() {
+        let mut state = state();
+        state.moderation.deleted_message_length_limit = 5;
+        state.add_site_message(KEY, &message("1", "Alice", "read the rules"));
+        state.add_site_pin(KEY, user("Bob"), "1", "as the site has it");
+        let m = &kick(&state).messages[1];
+        assert_eq!(&*m.text, "Bob pinned read …");
+        assert_eq!(shown(&m.words[..2]).1, ["bob"]);
+        assert!(matches!(
+            &m.words[2],
+            Word::Button(b) if b.action == words::WordAction::JumpToMessage("1".into())
+        ));
+        state.add_site_pin(KEY, SiteUser::default(), "0", "hi");
+        assert_eq!(&*kick(&state).messages[2].text, "A moderator pinned hi");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::Repaint;
 use crate::youtube_message::Show;
 
 /// How long typing has to pause before the name is looked up.
-const TYPING_PAUSE: Duration = Duration::from_millis(400);
+pub(crate) const TYPING_PAUSE: Duration = Duration::from_millis(400);
 
 /// How long an answer about a name holds, and one that there is none:
 /// that may only be the connection.

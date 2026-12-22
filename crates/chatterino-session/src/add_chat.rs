@@ -3,18 +3,22 @@
 
 use chatterino_core::channel_pick::ChatTarget;
 use chatterino_core::platform::{Platform, short_name, split_key};
+use chatterino_kick::slug;
 use chatterino_youtube::Source;
 
 use crate::Session;
-use crate::youtube::{LookUp, Tone};
+use crate::youtube::Tone;
 
 /// The sites whose chats can be added, in the order of the switch.
-pub const SITES: [Platform; 2] = [Platform::Twitch, Platform::YouTube];
+pub const SITES: [Platform; 3] = [Platform::Twitch, Platform::YouTube, Platform::Kick];
 
 /// The site a pasted link is to, if it is a link to one of [`SITES`].
 pub fn linked_site(text: &str) -> Option<Platform> {
     if Source::is_link(text) {
         return Some(Platform::YouTube);
+    }
+    if slug::from_link(text).is_some() {
+        return Some(Platform::Kick);
     }
     let text = text.trim();
     let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
@@ -53,7 +57,8 @@ pub fn typed_chat(text: &str) -> Option<String> {
         Some(Platform::YouTube) => {
             Source::parse(text).map(|source| Platform::YouTube.key(&source.to_string()))
         }
-        Some(_) => twitch_login(text),
+        Some(Platform::Kick) => slug::parse(text).map(|slug| Platform::Kick.key(&slug)),
+        Some(Platform::Twitch) => twitch_login(text),
         // Only YouTube's names start like this.
         None if text.trim().starts_with('@') => {
             Source::parse(text).map(|source| Platform::YouTube.key(&source.to_string()))
@@ -63,10 +68,7 @@ pub fn typed_chat(text: &str) -> Option<String> {
             (Platform::YouTube, name) => {
                 Source::parse(name).map(|source| Platform::YouTube.key(&source.to_string()))
             }
-            (Platform::Kick, name) => {
-                let valid = !name.is_empty() && !name.contains(|c: char| c.is_whitespace());
-                valid.then(|| Platform::Kick.key(name))
-            }
+            (Platform::Kick, name) => slug::parse(name).map(|slug| Platform::Kick.key(&slug)),
         },
     }
 }
@@ -90,23 +92,15 @@ impl Session {
     /// [`Self::add_chat_line`] for the "Multi" page, where names and links
     /// of every site go in one field.
     pub fn multi_line(&mut self, text: &str) -> Option<(String, Tone)> {
-        match typed_site(text) {
-            Platform::Kick => None,
-            site => self.add_chat_line(site, short_name(text.trim())),
-        }
+        self.add_chat_line(typed_site(text), short_name(text.trim()))
     }
 
     /// The chat to add to the "Multi" page's list for `text`; `None` when
     /// it can't be one, or is known not to exist.
     pub fn multi_chat(&mut self, text: &str) -> Option<String> {
         let key = typed_chat(text)?;
-        match split_key(&key) {
-            (Platform::YouTube, name) => {
-                let target = self.add_chat_target(Platform::YouTube, name)?;
-                Some(target.key)
-            }
-            _ => Some(key),
-        }
+        let (site, name) = split_key(&key);
+        self.add_chat_target(site, name).map(|target| target.key)
     }
 
     /// The line under the field while `text` is typed for `site`, looking
@@ -115,20 +109,25 @@ impl Session {
         if text.trim().is_empty() {
             return None;
         }
-        if site != Platform::YouTube {
-            return twitch_login(text).is_none().then(|| {
-                let line = "That isn't a Twitch channel name.";
-                (line.to_owned(), Tone::Error)
-            });
-        }
-        let Some(source) = Source::parse(text) else {
-            return Some((
-                "That isn't a YouTube channel or stream.".to_owned(),
-                Tone::Error,
-            ));
+        let wrong = match site {
+            Platform::Twitch if twitch_login(text).is_some() => return None,
+            Platform::Twitch => "That isn't a Twitch channel name.",
+            Platform::YouTube => {
+                if let Some(source) = Source::parse(text) {
+                    let found = self.youtube.look_up(&source);
+                    return Some((found.text(&source), found.tone()));
+                }
+                "That isn't a YouTube channel or stream."
+            }
+            Platform::Kick => {
+                if let Some(slug) = slug::parse(text) {
+                    let found = self.kick.look_up(&slug);
+                    return Some((found.text(), found.tone()));
+                }
+                "That isn't a Kick channel name."
+            }
         };
-        let found: LookUp = self.youtube.look_up(&source);
-        Some((found.text(&source), found.tone()))
+        Some((wrong.to_owned(), Tone::Error))
     }
 
     /// The chat to open once OK is pressed; `None` when `text` can't be
@@ -136,7 +135,8 @@ impl Session {
     pub fn add_chat_target(&mut self, site: Platform, text: &str) -> Option<ChatTarget> {
         match site {
             Platform::YouTube => self.youtube.target(text),
-            _ => Some(ChatTarget {
+            Platform::Kick => self.kick.target(text),
+            Platform::Twitch => Some(ChatTarget {
                 key: twitch_login(text)?,
                 name: None,
             }),
@@ -170,6 +170,9 @@ mod tests {
             ("youtu.be/jfKfPfyJRdk", Some(Platform::YouTube)),
             ("https://www.twitch.tv/xqc", Some(Platform::Twitch)),
             (" m.twitch.tv/xqc?x=1", Some(Platform::Twitch)),
+            ("https://kick.com/xqc", Some(Platform::Kick)),
+            ("kick.com/popout/xqc/chat", Some(Platform::Kick)),
+            ("https://kick.com/browse", None),
             ("xqc", None),
             ("@early", None),
             ("https://example.com/twitch.tv/xqc", None),
@@ -191,6 +194,8 @@ mod tests {
             ("youtu.be/jfKfPfyJRdk", Some("youtube:watch/jfKfPfyJRdk")),
             ("youtube:@early", Some("youtube:@early")),
             ("Kick:XQC", Some("kick:xqc")),
+            ("https://kick.com/Some_One?x=1", Some("kick:some_one")),
+            ("kick:two words", None),
             ("kick:", None),
             ("@Early", Some("youtube:@early")),
             ("@", None),
@@ -212,6 +217,8 @@ mod tests {
             ("youtube:", Platform::YouTube),
             ("youtu.be/", Platform::YouTube),
             ("kick:xqc", Platform::Kick),
+            ("kick:", Platform::Kick),
+            ("kick.com/xqc", Platform::Kick),
         ] {
             assert_eq!(typed_site(text), site, "{text}");
         }

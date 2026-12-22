@@ -139,7 +139,7 @@ impl Session {
     fn other_site_url(&self, key: &str) -> Option<String> {
         match split_key(key) {
             (Platform::YouTube, _) => self.youtube.url(key),
-            (Platform::Kick, slug) => Some(format!("https://kick.com/{slug}")),
+            (Platform::Kick, _) => self.kick.url(key),
             (Platform::Twitch, _) => None,
         }
     }
@@ -278,6 +278,7 @@ impl Session {
                 chats.retain(|key| Platform::of(key) != Platform::Twitch);
                 for key in &chats {
                     self.youtube.reconnect(key, &mut self.state);
+                    self.kick.reconnect(key, &mut self.state);
                 }
                 // One connection has all the Twitch chats.
                 if chats.len() < before || before == 0 {

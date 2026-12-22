@@ -10,6 +10,7 @@ pub mod cache;
 pub mod extra_badges;
 pub mod ffz;
 pub mod ivr;
+pub mod kick_badges;
 pub mod paints;
 pub mod pronouns;
 pub mod seventv;
