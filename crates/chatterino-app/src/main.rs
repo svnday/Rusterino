@@ -131,6 +131,7 @@ fn main() -> eframe::Result {
             }
         };
         if chatterino_gpui::run(handle.clone(), extra_channels.clone(), clear.clone()) {
+            chatterino_session::updates::relaunch();
             return Ok(());
         }
         clear();
@@ -154,7 +155,7 @@ fn main() -> eframe::Result {
         wgpu_options: wgpu_options(),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Chatterino",
         options,
         Box::new(move |cc| {
@@ -164,7 +165,9 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    chatterino_session::updates::relaunch();
+    result
 }
 
 /// Which UI to start: `CHATTERINO_RENDERER` if set, else the "Renderer"
