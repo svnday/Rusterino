@@ -65,14 +65,15 @@ impl AboutPage {
                     // Not in C++ (it only has the tab bar button): the
                     // updater's state, and a way to look again.
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
+                    // Wrapped: an error can be long.
+                    ui.horizontal_wrapped(|ui| {
                         let snap = crate::updates::snapshot();
                         let text = crate::updates::status_text(&snap);
                         if !text.is_empty() {
                             ui.label(text.replace("\n\n", " "));
                         }
-                        if snap.status == crate::updates::Status::UpdateAvailable {
-                            if ui.link("Install").clicked() {
+                        if let Some(label) = snap.install_label() {
+                            if ui.link(label).clicked() {
                                 crate::updates::install();
                             }
                         } else if !matches!(

@@ -21,6 +21,16 @@ in the next stable release.
 - **`/copy` and `/usercard` from moderation buttons and the message menu**
   (GPUI): they did nothing until the next message you sent. Now they work right
   away.
+- **Portable copies update themselves reliably** (both renderers). The app now
+  swaps in the new version while it is still open and restarts right away.
+  Before, it closed for several seconds first, and opening it again in that
+  time silently cancelled the update. Copies whose exe was renamed, or that are
+  only the exe without the zip's other files, can update too, but need one last
+  download by hand to get this version.
+- **Updates that fail say why**, installed or portable, and can be tried again
+  from the update popup.
+- **Updates with a space in the Windows user name**: a Rusterino installed only
+  for that user couldn't update itself. It needs one last download by hand.
 - **Huge animated images** (GPUI): an image whose frames would take more than
   20 MB of memory isn't loaded any more, as in Chatterino. A small GIF file
   could take gigabytes. Emotes use their smaller size instead.
