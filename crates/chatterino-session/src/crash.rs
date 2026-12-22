@@ -8,7 +8,8 @@
 //!
 //! C++ catches native crashes with crashpad and writes minidumps. A crash
 //! in Rust is a panic, so the panic hook writes a text report (message,
-//! location, backtrace) to `Crashes/reports` instead.
+//! location, backtrace) to `Crashes/reports` instead. A panic that a Lua
+//! plugin caused is reported, too, but doesn't restart the app.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -92,6 +93,10 @@ pub fn install(crash_dir: PathBuf) {
             eprintln!("A crash report has been saved to {}", path.display());
         }
         default_hook(info);
+        // One in a call from a plugin ends the plugin, and the app goes on.
+        if chatterino_plugins::is_plugin_panic() {
+            return;
+        }
         // `handleSignal`: release builds only.
         if !cfg!(debug_assertions) && should_recover && started.elapsed() > MIN_UPTIME {
             restart();

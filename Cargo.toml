@@ -20,6 +20,7 @@ chatterino-kick = { path = "crates/chatterino-kick" }
 chatterino-kick-api = { path = "crates/chatterino-kick-api" }
 chatterino-eventsub = { path = "crates/chatterino-eventsub" }
 chatterino-liveupdates = { path = "crates/chatterino-liveupdates" }
+chatterino-plugins = { path = "crates/chatterino-plugins" }
 chatterino-session = { path = "crates/chatterino-session" }
 chatterino-providers = { path = "crates/chatterino-providers" }
 chatterino-settings = { path = "crates/chatterino-settings" }
@@ -61,6 +62,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 gif = { version = "0.14", default-features = false }
 image-webp = "0.2"
 keyring = "4"
+# Lua 5.4 for plugins, built from source, so Windows needs no Lua of its own.
+mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
 regex = "1"
 # Content types of non-image uploads (Technorino).
 mime_guess = "2"
