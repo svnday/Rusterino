@@ -1,13 +1,15 @@
 //! The endpoints. <https://docs.kick.com/apis>
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use chatterino_kick::UserId;
 use reqwest::Method;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::{Instant, timeout_at};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -121,10 +123,26 @@ enum Line {
 
 /// Whoever has their line's lock is next. Lines are told apart by a hash:
 /// two that share a lock only wait for each other now and then.
-type Turns = [Mutex<()>; 64];
+type Turns = [Arc<Mutex<()>>; 64];
+
+/// Is done when it is someone's turn, and lasts until the result is dropped.
+type Place = Pin<Box<dyn Future<Output = OwnedMutexGuard<()>> + Send>>;
+
+/// Something that was asked for just now.
+struct Asked {
+    /// It isn't done after this.
+    deadline: Instant,
+    /// Its place in the [`Line`], if it needs one.
+    place: Option<Place>,
+}
 
 /// Acts on Kick as one signed-in user; cheap to clone. Signing in as
 /// someone else takes a new one.
+///
+/// Messages to a chat are sent, and actions on a person done, in the order
+/// of the calls to [`send`](Self::send), [`ban`](Self::ban) and so on,
+/// whatever order the futures are run in. A future that isn't run holds up
+/// the ones after it, until it is dropped.
 #[derive(Debug, Clone)]
 pub struct KickApi {
     http: reqwest::Client,
@@ -144,7 +162,7 @@ impl KickApi {
             http: crate::http_client(base_url),
             base_url: base_url.trim_end_matches('/').to_owned(),
             login,
-            turns: Arc::new(std::array::from_fn(|_| Mutex::default())),
+            turns: Arc::new(std::array::from_fn(|_| Arc::default())),
         }
     }
 
@@ -154,7 +172,9 @@ impl KickApi {
 
     /// Who is signed in.
     pub async fn me(&self) -> Result<Me, Error> {
-        let data = self.request(Method::GET, "users", &[], None, None).await?;
+        let asked = self.ask(None);
+        let data = self.request(asked, Method::GET, "users", &[], None);
+        let data = data.await?;
         let me = &data[0];
         let (Some(user_id), Some(name)) = (id(&me["user_id"]), text(&me["name"])) else {
             return Err(Error::BadAnswer);
@@ -168,101 +188,79 @@ impl KickApi {
 
     /// Sends a message and returns its ID. Emotes must be written as
     /// `chatterino_kick::content::emote_code` does.
-    pub async fn send(
+    pub fn send(
         &self,
         channel: Broadcaster,
         content: &str,
         reply_to: Option<&MessageId>,
-    ) -> Result<Option<String>, Error> {
-        check_message(content)?;
-        let mut body = json!({
-            "broadcaster_user_id": known(channel.0)?,
-            "content": content,
-            "type": "user",
-        });
-        if let Some(reply_to) = reply_to {
-            body["reply_to_message_id"] = json!(reply_to.as_str());
-        }
-        let data = self
-            .request(
-                Method::POST,
-                "chat",
-                &[],
-                Some(&body),
-                Some(Line::Chat(channel)),
-            )
-            .await?;
-        match data["is_sent"].as_bool() {
-            Some(true) => Ok(text(&data["message_id"])),
-            Some(false) => Err(Error::NotSent),
-            None => Err(Error::Unclear),
+    ) -> impl Future<Output = Result<Option<String>, Error>> + Send + use<> {
+        let asked = self.ask(Some(Line::Chat(channel)));
+        let body = message(channel, content, reply_to);
+        let api = self.clone();
+        async move {
+            let body = body?;
+            let data = api.request(asked, Method::POST, "chat", &[], Some(&body));
+            let data = data.await?;
+            match data["is_sent"].as_bool() {
+                Some(true) => Ok(text(&data["message_id"])),
+                Some(false) => Err(Error::NotSent),
+                None => Err(Error::Unclear),
+            }
         }
     }
 
     pub async fn delete_message(&self, message: &MessageId) -> Result<(), Error> {
         let path = format!("chat/{}", message.as_str());
-        self.request(Method::DELETE, &path, &[], None, None)
+        self.request(self.ask(None), Method::DELETE, &path, &[], None)
             .await
             .map(drop)
     }
 
     /// Bans someone for good. For a while, see [`Self::timeout`].
-    pub async fn ban(
+    pub fn ban(
         &self,
         channel: Broadcaster,
         target: Target,
         reason: &str,
-    ) -> Result<(), Error> {
-        self.punish(channel, target, None, reason).await
+    ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        let body = punishment(channel, target, None, reason);
+        self.moderate(Method::POST, channel, target, body)
     }
 
-    pub async fn timeout(
+    pub fn timeout(
         &self,
         channel: Broadcaster,
         target: Target,
         length: TimeoutLength,
         reason: &str,
-    ) -> Result<(), Error> {
-        self.punish(channel, target, Some(length), reason).await
-    }
-
-    async fn punish(
-        &self,
-        channel: Broadcaster,
-        target: Target,
-        length: Option<TimeoutLength>,
-        reason: &str,
-    ) -> Result<(), Error> {
-        let mut body = ids(channel, target)?;
-        // Without this, Kick bans for good.
-        if let Some(length) = length {
-            body["duration"] = json!(length.minutes());
-        }
-        let reason = reason.trim();
-        if !reason.is_empty() {
-            let reason: String = reason.chars().take(MAX_REASON_CHARS).collect();
-            body["reason"] = json!(reason);
-        }
-        self.moderate(Method::POST, channel, target, &body).await
+    ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        let body = punishment(channel, target, Some(length), reason);
+        self.moderate(Method::POST, channel, target, body)
     }
 
     /// Lifts a ban or a timeout.
-    pub async fn unban(&self, channel: Broadcaster, target: Target) -> Result<(), Error> {
-        let body = ids(channel, target)?;
-        self.moderate(Method::DELETE, channel, target, &body).await
+    pub fn unban(
+        &self,
+        channel: Broadcaster,
+        target: Target,
+    ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        self.moderate(Method::DELETE, channel, target, ids(channel, target))
     }
 
-    async fn moderate(
+    fn moderate(
         &self,
         method: Method,
         channel: Broadcaster,
         target: Target,
-        body: &Value,
-    ) -> Result<(), Error> {
-        let line = Line::Person(channel, target);
-        self.request(method, "moderation/bans", &[], Some(body), Some(line))
-            .await
-            .map(drop)
+        body: Result<Value, Error>,
+    ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        let asked = self.ask(Some(Line::Person(channel, target)));
+        let api = self.clone();
+        async move {
+            api.request(asked, method, "moderation/bans", &[], Some(&body?))
+                .await
+                .map(drop)
+        }
     }
 
     /// The live status of channels. Those Kick doesn't know are left out.
@@ -274,9 +272,9 @@ impl KickApi {
                 .iter()
                 .map(|c| ("broadcaster_user_id", c.0.to_string()))
                 .collect();
-            let data = self
-                .request(Method::GET, "channels", &query, None, None)
-                .await?;
+            let asked = self.ask(None);
+            let data = self.request(asked, Method::GET, "channels", &query, None);
+            let data = data.await?;
             // Without a list, they aren't all offline: nobody knows.
             let found = data.as_array().ok_or(Error::BadAnswer)?;
             out.extend(found.iter().filter_map(|c| {
@@ -298,24 +296,21 @@ impl KickApi {
     /// Makes a request and returns the answer's `data`. If Kick refuses the
     /// login, it is renewed and the request made once more; anything else
     /// is never repeated, as it may have worked.
-    ///
-    /// The futures get in `line` when they are first polled.
     async fn request(
         &self,
+        Asked { deadline, place }: Asked,
         method: Method,
         path: &str,
         query: &[(&str, String)],
         body: Option<&Value>,
-        line: Option<Line>,
     ) -> Result<Value, Error> {
-        let deadline = Instant::now() + PATIENCE;
         let is_question = method == Method::GET;
-        // Gets in line and waits for the login at the same time, so that
-        // everyone in line shares one renewal, even if it fails.
+        // Waits in line and for the login at the same time, so that everyone
+        // in line shares one renewal, even if it fails.
         let _turn = before(deadline, async {
             let turn = async {
-                Ok(match line {
-                    Some(line) => Some(self.turn(line).lock().await),
+                Ok(match place {
+                    Some(place) => Some(place.await),
                     None => None,
                 })
             };
@@ -388,10 +383,24 @@ impl KickApi {
         unreachable!("the last try always returns")
     }
 
-    fn turn(&self, line: Line) -> &Mutex<()> {
-        let mut hash = DefaultHasher::new();
-        line.hash(&mut hash);
-        &self.turns[hash.finish() as usize % self.turns.len()]
+    /// Notes when something was asked for, and gets it in line.
+    fn ask(&self, line: Option<Line>) -> Asked {
+        let place = line.map(|line| {
+            let mut hash = DefaultHasher::new();
+            line.hash(&mut hash);
+            let turn = &self.turns[hash.finish() as usize % self.turns.len()];
+            let mut place: Place = Box::pin(turn.clone().lock_owned());
+            // It gets in line when it is first polled, so do that now.
+            let poll = place.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            match poll {
+                Poll::Ready(turn) => Box::pin(std::future::ready(turn)),
+                Poll::Pending => place,
+            }
+        });
+        Asked {
+            deadline: Instant::now() + PATIENCE,
+            place,
+        }
     }
 }
 
@@ -407,6 +416,42 @@ async fn before<T>(
         Ok(Ok(done)) if Instant::now() < deadline => Ok(done),
         _ => Err(Error::TooLate),
     }
+}
+
+fn message(
+    channel: Broadcaster,
+    content: &str,
+    reply_to: Option<&MessageId>,
+) -> Result<Value, Error> {
+    check_message(content)?;
+    let mut body = json!({
+        "broadcaster_user_id": known(channel.0)?,
+        "content": content,
+        "type": "user",
+    });
+    if let Some(reply_to) = reply_to {
+        body["reply_to_message_id"] = json!(reply_to.as_str());
+    }
+    Ok(body)
+}
+
+fn punishment(
+    channel: Broadcaster,
+    target: Target,
+    length: Option<TimeoutLength>,
+    reason: &str,
+) -> Result<Value, Error> {
+    let mut body = ids(channel, target)?;
+    // Without this, Kick bans for good.
+    if let Some(length) = length {
+        body["duration"] = json!(length.minutes());
+    }
+    let reason = reason.trim();
+    if !reason.is_empty() {
+        let reason: String = reason.chars().take(MAX_REASON_CHARS).collect();
+        body["reason"] = json!(reason);
+    }
+    Ok(body)
 }
 
 /// The IDs a mod action needs.

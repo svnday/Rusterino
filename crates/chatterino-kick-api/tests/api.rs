@@ -619,13 +619,55 @@ async fn signed_out_in_another_copy_during_a_renewal() {
         async move { one.unban(channel(676), person(1)).await }
     });
     until(|| !kick.whats().is_empty()).await;
-    // It waits for the renewal, to end what comes out of it.
     two.login().sign_out().await.unwrap();
-    assert_eq!(revoked(&kick), ["refresh-2"]);
     assert_eq!(kept(&store), None);
-    assert_eq!(action.await.unwrap(), Ok(()));
-    // Once Kick refuses its access token, the first copy finds out too.
-    assert!(!one.login().is_signed_out());
+    // The first copy finds out before it saves the new login, and ends it.
+    assert_eq!(action.await.unwrap(), Err(Error::SignedOut));
+    one.login().settle().await;
+    let mut revoked = revoked(&kick);
+    revoked.sort_by_key(Value::to_string);
+    assert_eq!(revoked, ["refresh-1", "refresh-2"]);
+    assert_eq!(kept(&store), None);
+}
+
+#[tokio::test]
+async fn signing_out_forgets_the_login_at_once() {
+    let kick = Kick::start(|seen| or_revoke(seen, after_renewal)).await;
+    let (api, store) = signed_in(&kick, tokens("access-1", "refresh-1", 0)).await;
+    // Another copy is stuck with it, and the app may be closed any moment.
+    let stuck = store.try_lock(ENTRY).unwrap();
+    let action = tokio::spawn(api.unban(channel(676), person(1)));
+    tokio::task::yield_now().await;
+    let ending = tokio::spawn(api.login().sign_out());
+    let forgotten = until(|| kept(&store).is_none());
+    let in_time = tokio::time::timeout(Duration::from_secs(2), forgotten).await;
+    assert_eq!(in_time, Ok(()));
+    assert!(!ending.is_finished());
+    drop(stuck);
+    assert_eq!(ending.await.unwrap(), Ok(()));
+    assert_eq!(action.await.unwrap(), Err(Error::SignedOut));
+    assert_eq!(revoked(&kick), ["refresh-1"]);
+}
+
+#[tokio::test]
+async fn an_older_login_of_the_user_ends_too() {
+    let kick = Kick::start(|seen| or_revoke(seen, after_renewal)).await;
+    let (_, store) = signed_in(&kick, tokens("access-1", "refresh-1", 3600)).await;
+    // The new one can't be saved over it.
+    let server = SignInServer::with_base_url(&kick.url);
+    let long = "x".repeat(3000);
+    let login = Login::new(server, tokens("access-2", &long, 3600));
+    let unsaved = login.keep_in(store.clone(), ENTRY).await;
+    assert_eq!(unsaved, Err(StoreError::TooLong));
+    assert_eq!(kept(&store).as_deref(), Some("refresh-1"));
+    login.sign_out().await.unwrap();
+    assert_eq!(kept(&store), None);
+    assert_eq!(revoked(&kick), ["refresh-1", long.as_str()]);
+    // One that is saved after that is none of this login's business.
+    sign_in(&kick, tokens("access-9", "refresh-9", 3600), &store).await;
+    login.sign_out().await.unwrap();
+    assert_eq!(kept(&store).as_deref(), Some("refresh-9"));
+    assert_eq!(revoked(&kick).len(), 2);
 }
 
 #[tokio::test]
@@ -688,16 +730,16 @@ async fn closing_the_app_finishes_signing_out() {
     assert_eq!(action.await.unwrap(), Err(Error::SignedOut));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unban_never_overtakes_the_ban() {
     let kick = Kick::start(after_renewal).await;
     let (api, _) = signed_in(&kick, tokens("access-1", "refresh-1", 0)).await;
     let actions = (1..=40).flat_map(|id| {
-        let (ban, unban) = (api.clone(), api.clone());
-        [
-            tokio::spawn(async move { ban.ban(channel(676), person(id), "").await }),
-            tokio::spawn(async move { unban.unban(channel(676), person(id)).await }),
-        ]
+        // The calls count, not which task happens to run first.
+        let ban = api.ban(channel(676), person(id), "");
+        let unban = api.unban(channel(676), person(id));
+        let unban = tokio::spawn(unban);
+        [tokio::spawn(ban), unban]
     });
     for action in actions.collect::<Vec<_>>() {
         assert_eq!(action.await.unwrap(), Ok(()));

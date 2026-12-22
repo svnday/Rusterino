@@ -49,9 +49,15 @@ struct State {
     entry: Option<Entry>,
     /// What this login last had in there; `None` until it is in there.
     saved: Option<Tokens>,
+    /// The refresh token that was in there instead, which is the same user's
+    /// and ends with this login.
+    older: Option<Secret>,
     /// The renewal under way, for everyone who needs its result.
     renewal: Option<watch::Receiver<Renewal>>,
 }
+
+/// `None` if it can't be had.
+type Lock = Option<Arc<EntryLock>>;
 
 /// `None` until it is done.
 type Renewal = Option<Result<Secret, Error>>;
@@ -91,6 +97,7 @@ impl Login {
         let state = Mutex::new(State {
             saved: entry.is_some().then(|| kept.tokens.clone()),
             entry,
+            older: None,
             sign_in: kept.sign_in,
             tokens: kept.tokens,
             got_at: None,
@@ -109,19 +116,27 @@ impl Login {
     }
 
     /// Keeps the login in `store` as `entry`, in place of what is there,
-    /// from now until [`Self::sign_out`]. If this fails, it is tried again
-    /// with every renewal and by [`Self::settle`].
+    /// from when this is called until [`Self::sign_out`]. If the future
+    /// fails or is dropped, it is tried again with every renewal and by
+    /// [`Self::settle`].
     ///
     /// The entry must be for this user alone. It is only ever removed by
     /// signing out.
-    pub async fn keep_in(&self, store: SecretStore, entry: &str) -> Result<(), StoreError> {
+    pub fn keep_in(
+        &self,
+        store: SecretStore,
+        entry: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send + use<> {
+        let inner = self.inner.clone();
         {
-            let mut state = self.inner.state();
+            let mut state = inner.state();
             state.entry = Some(Entry::new(store, entry));
             state.saved = None;
         }
-        let _lock = self.inner.lock().await;
-        self.inner.save().await
+        async move {
+            let lock = inner.lock().await;
+            inner.save(lock).await
+        }
     }
 
     /// Whether the user allowed this scope.
@@ -177,10 +192,12 @@ impl Login {
     pub async fn settle(&self) {
         let inner = &self.inner;
         let work = async {
-            inner.renewed().await;
+            if !inner.state().signed_out {
+                inner.renewed().await;
+            }
             if inner.state().is_unsaved() {
-                let _lock = inner.lock().await;
-                inner.save().await.map_err(SignOutError::Keychain)?;
+                let lock = inner.lock().await;
+                inner.save(lock).await.map_err(SignOutError::Keychain)?;
             }
             if inner.state().signed_out {
                 inner.clone().end().await?;
@@ -214,10 +231,12 @@ impl Inner {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps other copies of the app from changing the entry meanwhile.
-    async fn lock(&self) -> Option<EntryLock> {
+    /// Keeps other copies of the app from changing the entry meanwhile. Work
+    /// on the keychain has it too, as that may go on after nobody waits for
+    /// it any more.
+    async fn lock(&self) -> Lock {
         let entry = self.state().entry.clone()?;
-        entry.lock().await
+        entry.lock().await.map(Arc::new)
     }
 
     /// The renewal under way, or a new one.
@@ -256,8 +275,8 @@ impl Inner {
     async fn renew(self: &Arc<Self>, refused: Option<Secret>) -> Result<Secret, Error> {
         // To the end, so that two copies of the app never use the same
         // refresh token: it is only good once.
-        let _lock = self.lock().await;
-        if let Err(err) = self.look().await {
+        let lock = self.lock().await;
+        if let Err(err) = self.look(lock.clone()).await {
             // Ours is as good as any, then.
             tracing::warn!("Couldn't read the Kick login: {err}");
         }
@@ -281,8 +300,12 @@ impl Inner {
                         new.scopes = old.scopes;
                     }
                     let mut state = self.state();
-                    state.tokens = new;
-                    state.got_at = Some(Instant::now());
+                    // Unless the keychain was slow and only now had a newer
+                    // sign-in for us.
+                    if state.tokens.refresh == old.refresh {
+                        state.tokens = new;
+                        state.got_at = Some(Instant::now());
+                    }
                 }
                 Err(err) => {
                     if err == AuthError::Expired {
@@ -291,7 +314,7 @@ impl Inner {
                     return Err(err.into());
                 }
             }
-            if let Err(err) = self.save().await {
+            if let Err(err) = self.save(lock).await {
                 tracing::warn!("Couldn't save the renewed Kick login: {err}");
             }
         }
@@ -305,9 +328,10 @@ impl Inner {
     }
 
     /// Takes over what other copies of the app did with the login since.
-    async fn look(self: &Arc<Self>) -> Result<(), StoreError> {
+    async fn look(self: &Arc<Self>, lock: Lock) -> Result<(), StoreError> {
         let inner = self.clone();
         on_keychain_thread(move || {
+            let _lock = lock;
             let Some(entry) = inner.state().entry.clone() else {
                 return Ok(());
             };
@@ -319,9 +343,10 @@ impl Inner {
     }
 
     /// Saves the tokens if they aren't yet.
-    async fn save(self: &Arc<Self>) -> Result<(), StoreError> {
+    async fn save(self: &Arc<Self>, lock: Lock) -> Result<(), StoreError> {
         let inner = self.clone();
         on_keychain_thread(move || {
+            let _lock = lock;
             let (entry, was_kept) = {
                 let state = inner.state();
                 let Some(entry) = state.entry.clone().filter(|_| state.is_unsaved()) else {
@@ -352,23 +377,38 @@ impl Inner {
     }
 
     /// Removes the login from the keychain. One that someone signed in to
-    /// since stays.
-    async fn forget(self: &Arc<Self>) -> Result<(), StoreError> {
+    /// since stays. `is_last` says that nobody can bring it back now.
+    async fn forget(self: &Arc<Self>, lock: Lock, is_last: bool) -> Result<(), StoreError> {
         let inner = self.clone();
         on_keychain_thread(move || {
+            let _lock = lock;
             let Some(entry) = inner.state().entry.clone() else {
                 return Ok(());
             };
-            match entry.load() {
-                Ok(theirs) => inner.state().catch_up(theirs),
+            let theirs = match entry.load() {
+                Ok(theirs) => Some(theirs),
                 // Whatever it is, nobody can use it.
-                Err(StoreError::Unreadable) => {}
+                Err(StoreError::Unreadable) => None,
                 Err(err) => return Err(err),
+            };
+            let was_kept = {
+                let mut state = inner.state();
+                let was_kept = state.saved.is_some();
+                match theirs {
+                    Some(theirs) if was_kept => state.catch_up(theirs),
+                    Some(Some(older)) => state.older = Some(older.tokens.refresh),
+                    _ => {}
+                }
+                if state.entry.is_none() {
+                    // It is someone else's by now, or gone.
+                    return Ok(());
+                }
+                was_kept
+            };
+            entry.forget()?;
+            if is_last || !was_kept {
+                inner.state().leave();
             }
-            if inner.state().saved.is_some() {
-                entry.forget()?;
-            }
-            inner.state().leave();
             Ok(())
         })
         .await
@@ -378,27 +418,33 @@ impl Inner {
     /// done of it.
     async fn end(self: Arc<Self>) -> Result<(), SignOutError> {
         let _once = self.ending.lock().await;
+        // First, as the rest can take longer than the app has if it is being
+        // closed. Another copy that is just renewing the login looks again
+        // before it saves it. If this fails, it is tried again below.
+        let _ = self.forget(None, false).await;
         // It may bring new tokens, which are then the ones to end.
         self.renewed().await;
-        let forgotten = {
-            let _lock = self.lock().await;
-            self.forget().await
-        };
-        let refresh = {
+        let lock = self.lock().await;
+        let forgotten = self.forget(lock, true).await;
+        let mut ended = Ok(());
+        let (refresh, older) = {
             let state = self.state();
             let refresh = state.tokens.refresh.clone();
-            (state.over.as_ref() != Some(&refresh)).then_some(refresh)
+            let is_over = state.over.as_ref() == Some(&refresh);
+            ((!is_over).then_some(refresh), state.older.clone())
         };
-        let ended = match refresh {
-            Some(refresh) => {
-                let ended = self.server.revoke(&refresh).await;
-                if ended.is_ok() {
-                    self.state().over = Some(refresh);
-                }
-                ended
+        if let Some(older) = older {
+            ended = self.server.revoke(&older).await;
+            if ended.is_ok() {
+                self.state().older = None;
             }
-            None => Ok(()),
-        };
+        }
+        if let Some(refresh) = refresh {
+            match self.server.revoke(&refresh).await {
+                Ok(()) => self.state().over = Some(refresh),
+                Err(err) => ended = Err(err),
+            }
+        }
         match (forgotten, ended) {
             (Ok(()), Ok(())) => Ok(()),
             (Ok(()), Err(kick)) => Err(SignOutError::Kick(kick)),
@@ -439,5 +485,41 @@ impl State {
     fn leave(&mut self) {
         self.entry = None;
         self.saved = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_keychain_holds_on_to_the_lock() {
+        let (go_on, wait) = mpsc::channel::<()>();
+        let slow = on_keychain_thread(move || {
+            let _ = wait.recv();
+            Ok(())
+        });
+        tokio::spawn(slow);
+        tokio::task::yield_now().await;
+
+        let tokens = Tokens {
+            access: Secret::new("a"),
+            refresh: Secret::new("r"),
+            expires_at: u64::MAX,
+            scopes: Vec::new(),
+        };
+        let store = SecretStore::in_memory();
+        let login = Login::new(SignInServer::with_base_url("http://127.0.0.1:1"), tokens);
+        let saved = login.keep_in(store.clone(), "entry").await;
+        assert!(matches!(saved, Err(StoreError::Unavailable(_))));
+        // It is still to be saved, so nobody else may change the entry.
+        assert!(store.try_lock("entry").unwrap().is_none());
+        drop(go_on);
+        while store.try_lock("entry").unwrap().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(store.load::<Kept>("entry").unwrap().is_some());
     }
 }
