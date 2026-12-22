@@ -11,3 +11,9 @@ SPDX-PackageDownloadLocation = "https://github.com/svnday/rusterino"
 path = "crates/chatterino-app/testdata/*.avif"
 SPDX-FileCopyrightText = "Contributors to avif-rust <https://github.com/mith-mmk/avif-rust>"
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+# Chatterino's own tests of its Lua API.
+path = "crates/chatterino-plugins/tests/lua/**"
+SPDX-FileCopyrightText = "Contributors to Chatterino <https://chatterino.com>"
+SPDX-License-Identifier = "MIT"

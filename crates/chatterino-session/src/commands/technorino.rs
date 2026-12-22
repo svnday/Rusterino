@@ -240,6 +240,10 @@ pub fn import_chatty(app: &mut dyn CommandHost, ctx: &CommandContext) -> String 
     use chatterino_core::chatty_import;
     use chatterino_core::highlights::{Highlight, HighlightSettings, Kind};
 
+    if ctx.from_plugin() {
+        app.add_system_message(&ctx.channel, "Plugins can't run /importchatty.");
+        return String::new();
+    }
     if ctx.words.len() < 2 {
         app.add_system_message(
             &ctx.channel,

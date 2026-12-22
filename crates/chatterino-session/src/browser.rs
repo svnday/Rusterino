@@ -79,6 +79,16 @@ impl BrowserExtension {
         }
     }
 
+    /// Neither registered nor listening, for tests.
+    #[cfg(test)]
+    pub(crate) fn off() -> Self {
+        Self {
+            events: channel().1,
+            attachments: Attachments::new(|_| {}),
+            any_process: Arc::default(),
+        }
+    }
+
     /// What arrived since the last call. Called every frame.
     pub fn poll(&self, settings: &Settings) -> Vec<BrowserEvent> {
         self.any_process.store(

@@ -2,7 +2,7 @@
 //! (`SplitInput.cpp`'s Tab and Up / Down handling, `TabCompletionModel.cpp`).
 
 use chatterino_core::completion::{
-    self, CompletionKind, CompletionSources, PopupItem, TabCompletion,
+    self, CompletionKind, CompletionSources, PluginCompletions, PopupItem, TabCompletion,
 };
 use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
@@ -244,7 +244,16 @@ impl ChatWindow {
             .map(|reply| format!("{} ", reply.prefix()))
             .unwrap_or_default();
         let tab = &mut entry.tab;
-        let done = completion::press_tab(&text, cursor, tab, forward, &prefix, &sources);
+        let request = completion::completion_request(&text, cursor, tab.as_ref(), &prefix);
+        let done = completion::press_tab(
+            &text,
+            cursor,
+            tab,
+            forward,
+            request.as_ref(),
+            PluginCompletions::default(),
+            &sources,
+        );
         if let Some((text, cursor)) = done {
             entry.input.update(cx, |input, cx| {
                 input.set_text_and_cursor(&text, cursor, cx);

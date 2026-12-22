@@ -17,6 +17,7 @@ chatterino-helix.workspace = true
 chatterino-kick.workspace = true
 chatterino-kick-api.workspace = true
 chatterino-liveupdates.workspace = true
+chatterino-plugins.workspace = true
 chatterino-providers.workspace = true
 chatterino-settings.workspace = true
 chatterino-signin.workspace = true

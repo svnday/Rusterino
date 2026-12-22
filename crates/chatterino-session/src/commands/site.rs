@@ -10,7 +10,7 @@ use chatterino_core::commands::Command;
 use chatterino_core::platform::Platform;
 use chatterino_core::seen_names::plain_name;
 
-use super::{CommandContext, CommandHost, kick, youtube};
+use super::{CommandContext, CommandHost, card_split, kick, youtube};
 use crate::people;
 
 /// The commands each site has a version of its own of.
@@ -156,6 +156,11 @@ fn words_used(func: &str) -> Option<usize> {
 /// `/usercard <name>`, for the one person here who has that name.
 fn open_user_card(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
     let words = &ctx.words[1..];
+    let open = |host: &mut dyn CommandHost, user: &str| {
+        if let Some(split) = card_split(host, ctx, &ctx.channel) {
+            host.open_user_card(split, user, &ctx.channel);
+        }
+    };
     let Some(channel) = host.session().state.channel(&ctx.channel) else {
         return false;
     };
@@ -170,7 +175,7 @@ fn open_user_card(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
         match kick::user_id(id) {
             Some(id) => {
                 let user = format!("id:{}", Platform::Kick.key(&id.to_string()));
-                host.open_user_card(ctx.split, &user, &ctx.channel);
+                open(host, &user);
             }
             None => {
                 let text = format!("\"{id}\" isn't the ID of someone on Kick.");
@@ -181,13 +186,14 @@ fn open_user_card(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
     }
     match people::find(channel, words, &[]) {
         Ok((person, n)) if n == words.len() => {
-            host.open_user_card(ctx.split, &format!("id:{}", person.id), &ctx.channel);
+            let user = format!("id:{}", person.id);
+            open(host, &user);
         }
         // The other word is the channel.
         Ok(_) => return false,
         // Nobody shares names on Kick, so it can say who that is.
         Err(_) if words.len() == 1 && channel.platform() == Platform::Kick => {
-            host.open_user_card(ctx.split, &plain_name(&words[0]), &ctx.channel);
+            open(host, &plain_name(&words[0]));
         }
         Err(why) => host.add_system_message(&ctx.channel, &why),
     }

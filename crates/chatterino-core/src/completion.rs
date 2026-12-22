@@ -475,14 +475,16 @@ impl CommandItem {
     }
 }
 
-/// Custom commands, then Chatterino's built-ins, then Twitch's
-/// (`CommandSource::initializeItems`).
+/// Plugin commands, custom commands, then Chatterino's built-ins, then
+/// Twitch's (`CommandSource::initializeItems`).
 pub fn command_items<'a>(
+    plugins: impl IntoIterator<Item = &'a str>,
     custom: impl IntoIterator<Item = &'a str>,
     builtins: impl IntoIterator<Item = &'a str>,
 ) -> Vec<CommandItem> {
-    custom
+    plugins
         .into_iter()
+        .chain(custom)
         .chain(builtins)
         .chain(TWITCH_DEFAULT_COMMANDS.iter().copied())
         .map(CommandItem::new)
@@ -842,28 +844,80 @@ impl TabCompletion {
     }
 }
 
-/// One Tab (`forward`) or Shift+Tab press: starts a completion or steps the
-/// running one. Returns the new text and cursor (a char index) when there is
-/// a match. `ignored_prefix` is the `@user ` of an inline reply.
+/// What a Tab press asks for when it starts a completion. Plugins are asked
+/// with it (`CompletionEvent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionRequest {
+    /// The word before the cursor.
+    pub query: String,
+    pub full_text: String,
+    /// In UTF-16 units, as Qt counts.
+    pub cursor: usize,
+    pub is_first_word: bool,
+}
+
+/// What plugins add to a completion.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginCompletions {
+    pub values: Vec<String>,
+    /// Only `values`, nothing of ours.
+    pub hide_others: bool,
+}
+
+/// What a Tab press with the cursor at `cursor` (a char index) asks for.
+/// `None` when it steps the running completion `tab`, or when there is too
+/// little to complete. `ignored_prefix` is the `@user ` of an inline reply.
+pub fn completion_request(
+    text: &str,
+    cursor: usize,
+    tab: Option<&TabCompletion>,
+    ignored_prefix: &str,
+) -> Option<CompletionRequest> {
+    if tab.is_some() {
+        return None;
+    }
+    let (query, _) = text_under_cursor(text, cursor);
+    if query.chars().count() <= 1 {
+        return None;
+    }
+    Some(CompletionRequest {
+        query,
+        full_text: text.to_owned(),
+        cursor: text.chars().take(cursor).map(char::len_utf16).sum(),
+        is_first_word: is_first_word(text, cursor, ignored_prefix),
+    })
+}
+
+/// One Tab (`forward`) or Shift+Tab press: starts the completion `request`
+/// ([`completion_request`]) asks for, with what `plugins` answered to it
+/// first, or steps the running one. Returns the new text and cursor (a char
+/// index) when there is a match.
 pub fn press_tab(
     text: &str,
     cursor: usize,
     tab: &mut Option<TabCompletion>,
     forward: bool,
-    ignored_prefix: &str,
+    request: Option<&CompletionRequest>,
+    plugins: PluginCompletions,
     sources: &CompletionSources<'_>,
 ) -> Option<(String, usize)> {
-    match tab.as_mut() {
-        Some(tab) => tab.step(forward),
-        None => {
-            let (query, _) = text_under_cursor(text, cursor);
-            if query.chars().count() <= 1 {
-                return None;
+    match (tab.as_mut(), request) {
+        (Some(tab), _) => tab.step(forward),
+        (None, None) => return None,
+        (None, Some(request)) => {
+            let mut completions = plugins.values;
+            if !plugins.hide_others {
+                completions.extend(tab_completions(
+                    &request.query,
+                    request.is_first_word,
+                    sources,
+                ));
             }
-            let first = is_first_word(text, cursor, ignored_prefix);
+            // std::unique: drops adjacent duplicates only.
+            completions.dedup();
             // An empty list still counts as a completion in progress.
             *tab = Some(TabCompletion {
-                completions: tab_completions(&query, first, sources),
+                completions,
                 row: 0,
             });
         }
@@ -1080,7 +1134,7 @@ mod tests {
     #[test]
     fn tab_completion_kinds() {
         let c = sources_channel();
-        let commands = command_items(["/hello"], ["/copy", "/clearmessages"]);
+        let commands = command_items(["/plugin"], ["/hello"], ["/copy", "/clearmessages"]);
         let sources = CompletionSources {
             channel: &c,
             commands: &commands,
@@ -1184,22 +1238,87 @@ mod tests {
             commands: &commands,
             settings: CompletionSettings::default(),
         };
+        let press = |text: &str, cursor, tab: &mut Option<TabCompletion>, forward, prefix: &str| {
+            let request = completion_request(text, cursor, tab.as_ref(), prefix);
+            let none = PluginCompletions::default();
+            press_tab(text, cursor, tab, forward, request.as_ref(), none, &sources)
+        };
         let mut tab = None;
-        let (first, cursor) = press_tab("/ba", 3, &mut tab, true, "", &sources).unwrap();
+        let (first, cursor) = press("/ba", 3, &mut tab, true, "").unwrap();
         assert!(first.starts_with("/ban"), "{first}");
-        let (second, cursor) = press_tab(&first, cursor, &mut tab, true, "", &sources).unwrap();
+        let (second, cursor) = press(&first, cursor, &mut tab, true, "").unwrap();
         assert_ne!(first, second);
         assert!(second.starts_with("/ban"), "{second}");
-        let (back, _) = press_tab(&second, cursor, &mut tab, false, "", &sources).unwrap();
+        let (back, _) = press(&second, cursor, &mut tab, false, "").unwrap();
         assert_eq!(back, first);
 
         // After a reply's `@name `, a command still counts as the first word.
         let mut tab = None;
-        let reply = press_tab("@Bob /ba", 8, &mut tab, true, "@Bob ", &sources);
+        let reply = press("@Bob /ba", 8, &mut tab, true, "@Bob ");
         assert!(reply.unwrap().0.starts_with("@Bob /ban"));
         let mut tab = None;
-        assert_eq!(press_tab("hi /ba", 6, &mut tab, true, "", &sources), None);
+        assert_eq!(press("hi /ba", 6, &mut tab, true, ""), None);
         assert!(tab.is_some(), "nothing found, but Tab was pressed");
+    }
+
+    #[test]
+    fn plugins_are_asked_once_and_come_first() {
+        let channel = channel();
+        let sources = CompletionSources {
+            channel: &channel,
+            commands: &[],
+            settings: CompletionSettings::default(),
+        };
+        let request = completion_request("😀 !Cla", 6, None, "").unwrap();
+        assert_eq!(
+            request,
+            CompletionRequest {
+                query: "!Cla".to_owned(),
+                full_text: "😀 !Cla".to_owned(),
+                cursor: 7,
+                is_first_word: false,
+            }
+        );
+        let request = completion_request("Clap", 4, None, "").unwrap();
+        assert!(request.is_first_word);
+        let plugins = |hide_others| PluginCompletions {
+            values: vec!["!join ".into(), "!join ".into(), "Clap ".into()],
+            hide_others,
+        };
+
+        let mut tab = None;
+        let first = press_tab(
+            "Clap",
+            4,
+            &mut tab,
+            true,
+            Some(&request),
+            plugins(false),
+            &sources,
+        );
+        assert_eq!(first, Some(("!join ".to_owned(), 6)));
+        // Neighbors that repeat are dropped, also where both lists meet.
+        assert_eq!(
+            tab.as_ref().unwrap().completions,
+            ["!join ", "Clap ", "Clap2 "]
+        );
+        // The next press only steps.
+        assert_eq!(completion_request("!join ", 6, tab.as_ref(), ""), None);
+        let none = PluginCompletions::default();
+        let second = press_tab("!join ", 6, &mut tab, true, None, none, &sources);
+        assert_eq!(second, Some(("Clap ".to_owned(), 5)));
+
+        let mut tab = None;
+        press_tab(
+            "Clap",
+            4,
+            &mut tab,
+            true,
+            Some(&request),
+            plugins(true),
+            &sources,
+        );
+        assert_eq!(tab.unwrap().completions, ["!join ", "Clap "]);
     }
 
     #[test]
@@ -1210,8 +1329,14 @@ mod tests {
             commands: &[],
             settings: CompletionSettings::default(),
         };
+        let request = completion_request("a", 1, None, "");
+        assert_eq!(request, None);
         let mut tab = None;
-        assert_eq!(press_tab("a", 1, &mut tab, true, "", &sources), None);
+        let none = PluginCompletions::default();
+        assert_eq!(
+            press_tab("a", 1, &mut tab, true, None, none, &sources),
+            None
+        );
         assert!(tab.is_none());
     }
 }

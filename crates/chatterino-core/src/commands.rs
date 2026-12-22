@@ -207,6 +207,8 @@ pub enum Execution<F> {
     /// Run this built-in command with these words; the command returns the
     /// text to send, usually empty.
     Builtin { command: F, words: Vec<String> },
+    /// Run the plugin command `words[0]`, which answers like a built-in.
+    Plugin { words: Vec<String> },
 }
 
 /// Ported from `CommandController`: holds the user's custom commands and
@@ -221,6 +223,8 @@ pub struct CommandController<F> {
     builtins: HashMap<String, F>,
     /// Built-in names in registration order, for tab completion.
     builtin_names: Vec<String>,
+    /// Commands of plugins (`pluginCommands_`), in registration order.
+    plugin_commands: Vec<String>,
 }
 
 impl<F> Default for CommandController<F> {
@@ -231,6 +235,7 @@ impl<F> Default for CommandController<F> {
             max_spaces: 0,
             builtins: HashMap::new(),
             builtin_names: Vec::new(),
+            plugin_commands: Vec::new(),
         }
     }
 }
@@ -247,6 +252,33 @@ impl<F: Copy> CommandController<F> {
         );
         self.builtins.insert(name.to_owned(), command);
         self.builtin_names.push(name.to_owned());
+    }
+
+    /// `registerPluginCommand`: `false` if a built-in or another plugin has
+    /// the name. A custom command of the same name doesn't matter here, it
+    /// is tried first when the command is used.
+    pub fn register_plugin_command(&mut self, name: &str) -> bool {
+        if self.builtins.contains_key(name) || self.is_plugin_command(name) {
+            return false;
+        }
+        self.plugin_commands.push(name.to_owned());
+        true
+    }
+
+    /// `unregisterPluginCommand`: `false` if no plugin has the name.
+    pub fn unregister_plugin_command(&mut self, name: &str) -> bool {
+        let before = self.plugin_commands.len();
+        self.plugin_commands.retain(|command| command != name);
+        self.plugin_commands.len() != before
+    }
+
+    /// `pluginCommands`, in registration order.
+    pub fn plugin_commands(&self) -> &[String] {
+        &self.plugin_commands
+    }
+
+    fn is_plugin_command(&self, name: &str) -> bool {
+        self.plugin_commands.iter().any(|command| command == name)
     }
 
     /// Replaces the custom commands (from `commands.json` or the settings).
@@ -276,7 +308,7 @@ impl<F: Copy> CommandController<F> {
     }
 
     /// Ported from `CommandController::execCommand`. With `dry_run`, built-ins
-    /// are not resolved and only the expanded text is returned; the input box
+    /// and plugin commands are not resolved and only the expanded text is returned; the input box
     /// uses that to count characters.
     ///
     /// `:smile:` short codes are replaced first, and again after a custom
@@ -309,6 +341,9 @@ impl<F: Copy> CommandController<F> {
                 words,
             };
         }
+        if !dry_run && self.is_plugin_command(&command_name) {
+            return Execution::Plugin { words };
+        }
 
         let max_spaces = self.max_spaces.min(words.len() - 1);
         for word in words.iter().skip(1).take(max_spaces) {
@@ -338,6 +373,7 @@ impl<F: Copy> CommandController<F> {
             command_name.push_str(word);
             trigger_len += word.chars().count();
             if self.builtins.contains_key(&command_name)
+                || self.is_plugin_command(&command_name)
                 || self.user_commands.contains_key(&command_name)
             {
                 return trigger_len;
@@ -603,6 +639,69 @@ mod tests {
         assert_eq!(
             c.exec_command("  ", &env, false),
             Execution::Send("  ".into())
+        );
+    }
+
+    #[test]
+    fn plugin_commands_take_free_names() {
+        let mut c = controller();
+        let env = CommandEnv::default();
+        // Built-in names are taken, and so is a name once registered.
+        assert!(!c.register_plugin_command("/copy"));
+        assert!(c.register_plugin_command("/words"));
+        assert!(!c.register_plugin_command("/words"));
+        assert!(c.register_plugin_command("/a"));
+        assert_eq!(c.plugin_commands(), ["/words", "/a"]);
+        // They aren't listed with the built-ins.
+        assert_eq!(c.builtin_names(), ["/copy", "/me2"]);
+        assert_eq!(
+            c.exec_command("/words a b", &env, false),
+            Execution::Plugin {
+                words: words(&["/words", "a", "b"])
+            }
+        );
+        assert_eq!(
+            c.exec_command("/words a b", &env, true),
+            Execution::Send("/words a b".into())
+        );
+        assert_eq!(c.command_trigger_len("/words a"), 6);
+
+        assert!(!c.unregister_plugin_command("/copy"));
+        assert!(c.unregister_plugin_command("/words"));
+        assert!(!c.unregister_plugin_command("/words"));
+        assert_eq!(c.plugin_commands(), ["/a"]);
+        assert_eq!(
+            c.exec_command("/words a b", &env, false),
+            Execution::Send("/words a b".into())
+        );
+        assert!(matches!(
+            c.exec_command("/copy x", &env, false),
+            Execution::Builtin { .. }
+        ));
+    }
+
+    #[test]
+    fn custom_commands_win_over_plugin_commands() {
+        let mut c = controller();
+        let env = CommandEnv::default();
+        assert!(c.register_plugin_command("/both"));
+        assert!(c.register_plugin_command("/target"));
+        c.set_custom_commands(vec![
+            Command::new("/both", "said {1}"),
+            Command::new("/short", "/target {1}"),
+        ]);
+        // Changing the custom commands leaves the plugins' alone.
+        assert_eq!(c.plugin_commands(), ["/both", "/target"]);
+        assert_eq!(
+            c.exec_command("/both x", &env, false),
+            Execution::Send("said x".into())
+        );
+        // One can also stand for a plugin command.
+        assert_eq!(
+            c.exec_command("/short x", &env, false),
+            Execution::Plugin {
+                words: words(&["/target", "x"])
+            }
         );
     }
 

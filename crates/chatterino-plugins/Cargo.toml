@@ -1,0 +1,19 @@
+[package]
+name = "chatterino-plugins"
+description = "Lua plugins: the sandboxed runtime and Chatterino's c2 API"
+version.workspace = true
+edition.workspace = true
+# What mlua needs. The other crates keep the workspace's.
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chatterino-core.workspace = true
+chrono.workspace = true
+mlua.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

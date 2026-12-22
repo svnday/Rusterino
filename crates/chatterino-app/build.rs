@@ -85,6 +85,7 @@ fn main() {
     fs::write(out, code).expect("write avatars.rs");
 
     windows_resources();
+    windows_stack();
 }
 
 /// Embeds the icon and version info, only when
@@ -106,5 +107,14 @@ fn windows_resources() {
         .set("LegalCopyright", "MIT License");
     if let Err(err) = res.compile() {
         panic!("could not embed the Windows resources: {err}");
+    }
+}
+
+/// Gives the main thread 8 MB of stack, as on Linux, instead of 1 MB. Plugins
+/// run on it, and three that call each other from as deep inside of Lua as it
+/// allows need more than one. It is address space, not memory in use.
+fn windows_stack() {
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
 }
