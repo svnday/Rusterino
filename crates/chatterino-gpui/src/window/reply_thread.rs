@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use chatterino_core::Message;
-use chatterino_core::completion::{CompletionSources, TabCompletion};
+use chatterino_core::completion::{CompletionSources, TabCompletion, press_tab};
 use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_core::platform;
@@ -19,7 +19,6 @@ use gpui::{
 use super::ChatWindow;
 use super::dialogs::Dialog;
 use super::selection::LocalSelection;
-use super::typing::complete;
 use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::theme_color;
 
@@ -169,7 +168,7 @@ impl ChatWindow {
                     settings: chatterino_session::completion_settings(&self.session.settings),
                 };
                 if let Some((text, cursor)) =
-                    complete(&text, cursor, &mut thread.tab, forward, "", &sources)
+                    press_tab(&text, cursor, &mut thread.tab, forward, "", &sources)
                 {
                     thread
                         .input
