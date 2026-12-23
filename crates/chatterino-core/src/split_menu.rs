@@ -249,6 +249,9 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
             ctx.notified,
             shortcut,
         ));
+    }
+    // C++ has this for Twitch alone; here other sites' chats can be muted too.
+    if ctx.is_twitch || ctx.other_site {
         more.push(check(
             "Mute highlight sounds",
             A::ToggleMuted,
@@ -500,6 +503,19 @@ mod tests {
                 "-",
                 "More[Toggle moderation mode,Subscribe,Notify when live,Mute highlight sounds,-,Clear messages]",
             ]
+        );
+    }
+
+    #[test]
+    fn other_sites_chats_can_be_muted() {
+        let more = |kind| labels(&main_menu(&ctx(kind), &|_| String::new())).pop();
+        assert_eq!(
+            more("youtube").as_deref(),
+            Some("More[Toggle moderation mode,Mute highlight sounds,-,Clear messages]")
+        );
+        assert_eq!(
+            more("whispers").as_deref(),
+            Some("More[Toggle moderation mode,-,Clear messages]")
         );
     }
 

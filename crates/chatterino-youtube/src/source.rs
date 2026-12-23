@@ -158,20 +158,19 @@ fn video_source(id: &str) -> Option<Source> {
     is_video_id(id).then(|| Source::Video(id.to_owned()))
 }
 
-/// Handles can be in any script, with `_`, `-`, `.` and `·`. No path or
-/// query can hide in one.
 fn is_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= 100
         && name.chars().any(char::is_alphanumeric)
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '·') || is_mark(c))
+        && name.chars().all(is_name_char)
 }
 
-/// Combining marks, which some scripts' letters need.
-fn is_mark(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}' | '\u{900}'..='\u{dff}' | '\u{e00}'..='\u{eff}')
+/// Whether a handle can have `c`: they can be in any script, with `_`, `-`,
+/// `.` and `·`. No path, query or quote can hide in one.
+pub fn is_name_char(c: char) -> bool {
+    // Combining marks, which some scripts' letters need.
+    let mark = matches!(c, '\u{300}'..='\u{36f}' | '\u{900}'..='\u{dff}' | '\u{e00}'..='\u{eff}');
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '·') || mark
 }
 
 fn is_id_char(c: u8) -> bool {

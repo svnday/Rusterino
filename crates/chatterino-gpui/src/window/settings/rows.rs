@@ -4,6 +4,7 @@
 //! on the right to jump to.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use chatterino_session::settings_pages::tabs::Tab;
@@ -735,6 +736,77 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    /// Looks for another Chatterino's settings, in `folder` or where they
+    /// usually are, says what importing them adds, and does it on a yes.
+    fn offer_import(&mut self, folder: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) {
+        const TITLE: &str = "Import settings from Chatterino";
+        let Some(chat) = self.chat.upgrade() else {
+            return;
+        };
+        let found = {
+            let chat = chat.read(cx);
+            chat.session.find_import(folder, &chat.commands)
+        };
+        let (import, report) = match found {
+            Ok(found) => found,
+            Err(err) => {
+                let text = err.to_string();
+                drop(window.prompt(PromptLevel::Info, TITLE, Some(&text), &["Ok"], cx));
+                return;
+            }
+        };
+        let text = report.text(import.app());
+        if report.is_empty() {
+            drop(window.prompt(PromptLevel::Info, TITLE, Some(&text), &["Ok"], cx));
+            return;
+        }
+        let title = format!("Import from {}", import.app());
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &title,
+            Some(&text),
+            &["Import", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                chat.update(cx, |chat, cx| {
+                    chat.session.import(&import, &mut chat.commands);
+                    chat.tick(cx);
+                });
+                this.reload(cx);
+                let text = format!("Added {}.", report.added_text());
+                drop(window.prompt(PromptLevel::Info, &title, Some(&text), &["Ok"], cx));
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the settings as they are now, after they changed all over.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat.upgrade() {
+            let settings = &chat.read(cx).session.settings;
+            self.theme_items = Rc::new(chatterino_session::settings_pages::gpui::theme_layout_for(
+                settings,
+            ));
+        }
+        // New themes are in its list.
+        self.general = Rc::new(chatterino_session::settings_pages::general::layout());
+        self.tables = super::table::Tables::default();
+        self.highlights = super::highlights::HighlightsState::default();
+        self.hotkeys = super::hotkeys::HotkeysState::default();
+        self.moderation = super::moderation::ModerationState::default();
+        // The text fields fill in again; the open page keeps its place.
+        for page in self.pages.values_mut() {
+            page.inputs.clear();
+            page.menu = None;
+        }
+        cx.notify();
+    }
+
     /// Runs a page button's [`Action`].
     pub(super) fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let ctx = match self.chat.upgrade() {
@@ -769,6 +841,25 @@ impl SettingsWindow {
                             this.update_settings(cx, |s| {
                                 s.set(&keys::CACHE_PATH, dir.display().to_string());
                             });
+                        });
+                    }
+                })
+                .detach();
+            }
+            Action::ImportSettings => self.offer_import(None, window, cx),
+            Action::ImportSettingsFrom => {
+                let paths = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: None,
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = paths.await
+                        && let Some(dir) = paths.into_iter().next()
+                    {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.offer_import(Some(&dir), window, cx);
                         });
                     }
                 })

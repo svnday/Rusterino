@@ -1048,6 +1048,22 @@ pub fn layout() -> Vec<Item> {
         ));
     }
 
+    l.title("Import from Chatterino or Moltorino");
+    l.description("Adds what you set up in Chatterino, Chatterino7 or Moltorino: timeout and moderation buttons, highlights, filters, commands, hotkeys and more. What you've already set up in Rusterino stays as it is.");
+    l.add(
+        Widget::buttons(vec![
+            ("Import settings from Chatterino", Action::ImportSettings),
+            ("Import from another folder", Action::ImportSettingsFrom),
+        ])
+        .keywords(&[
+            "import",
+            "moltorino",
+            "chatterino7",
+            "timeout buttons",
+            "copy settings",
+        ]),
+    );
+
     l.title("AppData & Cache");
     l.subtitle("Application Data");
     l.description("All local files like settings and cache files are stored in this directory.");
@@ -1842,6 +1858,7 @@ mod tests {
                 "Activity Feed",
                 "Beta",
                 "Browser Integration",
+                "Import from Chatterino or Moltorino",
                 "AppData & Cache",
                 "Sound",
                 "Advanced"

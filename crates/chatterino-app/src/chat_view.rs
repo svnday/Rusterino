@@ -5525,6 +5525,7 @@ mod cost {
                     message: m,
                     channel_live: false,
                     watching: None,
+                    own: false,
                 },
             )
         };

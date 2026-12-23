@@ -20,6 +20,7 @@ pub mod custom_fonts;
 pub mod emotes;
 pub mod followed_channels;
 pub mod hotkeys;
+pub mod import;
 pub mod incognito;
 pub mod kick;
 pub mod kick_account;

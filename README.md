@@ -47,8 +47,20 @@ Beta > Receive beta updates**.
 **Your Chatterino settings are safe.** Rusterino never writes to Chatterino's
 folder (`%APPDATA%\Chatterino2`), and it installs to its own program folder, so
 Chatterino itself is untouched and can run beside it. Rusterino only _reads_
-two things from Chatterino's folder: its image cache (to avoid re-downloading
-emotes) and, on the very first start, your tab layout.
+from Chatterino's folder: its image cache (to avoid re-downloading emotes) and
+what you set up there.
+
+**Coming from Chatterino, Chatterino7 or Moltorino?** On its very first start,
+Rusterino brings over your tabs and your settings by itself: timeout and
+moderation buttons, highlights, ignores, filters, nicknames, commands, hotkeys,
+user notes, themes and the rest. If you already use Rusterino, click
+**Import settings from Chatterino** in **Settings > General**, or **Import from
+another folder** for a portable Chatterino. That adds what's missing and
+leaves what you've already set up as it is; your tabs stay the same. It first
+tells you what it will add, and what Rusterino has no place for. Anything that
+can hold a password is never copied, so sign in again under **Settings >
+Accounts**, and set up the image uploader and Streamlink's options again if you
+use them.
 
 Where Rusterino keeps its own data:
 

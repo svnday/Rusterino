@@ -8,6 +8,7 @@ use chatterino_session::split_menu::SplitCommand;
 use eframe::egui;
 
 use super::ChatterinoApp;
+use crate::split_input::SplitInput;
 
 /// An open "How to..." window (`showTutorialVideo`). The GIF plays like
 /// a `QMovie`: one frame decoded at a time, since all of them at once
@@ -219,7 +220,9 @@ impl ChatterinoApp {
         let Some(split) = self.find_split(id).cloned() else {
             return;
         };
-        if let Some(command) = self.session.split_hotkey(&split, name, args) {
+        let input = self.inputs.get(&id);
+        let input = input.map(SplitInput::message).unwrap_or_default();
+        if let Some(command) = self.session.split_hotkey(&split, name, args, &input) {
             self.split_command(&split, command);
         }
     }

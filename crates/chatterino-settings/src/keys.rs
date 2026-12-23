@@ -8,9 +8,11 @@
 //! the bottom; the features that own them read them with
 //! [`Settings::get_serde`](crate::Settings::get_serde).
 
+use serde_json::Value;
+
 use crate::Setting;
 use crate::enums::*;
-use crate::value::{Size, TimeoutButton};
+use crate::value::{SettingValue, Size, TimeoutButton};
 
 /// `DEFAULT_FONT_FAMILY` in `Settings.hpp`.
 #[cfg(target_os = "windows")]
@@ -77,6 +79,24 @@ macro_rules! settings {
         /// The path of every typed setting, for tests and the debug
         /// settings dump.
         pub const ALL_PATHS: &[&str] = &[$($path),+];
+
+        /// `value` as the typed setting at `path` stores it; `None` when
+        /// that setting can't read it, or for a path that isn't one.
+        pub fn normalized(path: &str, value: &Value) -> Option<Value> {
+            match path {
+                $($path => <$ty as SettingValue>::from_json(value).map(|v| v.to_json()),)+
+                _ => None,
+            }
+        }
+
+        /// What [`normalized`] gives for the default of the setting at
+        /// `path`.
+        pub fn default_value(path: &str) -> Option<Value> {
+            match path {
+                $($path => Some($name.default().to_json()),)+
+                _ => None,
+            }
+        }
     };
 }
 

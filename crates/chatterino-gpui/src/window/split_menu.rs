@@ -266,7 +266,9 @@ impl ChatWindow {
         let Some(found) = self.split_by_id(split).cloned() else {
             return;
         };
-        if let Some(command) = self.session.split_hotkey(&found, name, args) {
+        let input = self.inputs.get(&split);
+        let input = input.map_or_else(String::new, |entry| entry.input.read(cx).text().to_owned());
+        if let Some(command) = self.session.split_hotkey(&found, name, args, &input) {
             self.split_command(&found, command, cx);
         }
         cx.notify();

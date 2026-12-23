@@ -122,7 +122,12 @@ impl ChatWindow {
             }
             return;
         }
-        if self.prompt.is_some() || event.is_held {
+        if self.prompt.is_some()
+            || self.overlay_open()
+            || self.confirm.is_some()
+            || self.split_filters.picking()
+            || event.is_held
+        {
             return;
         }
         let Some(key) = qt_key_name(&keystroke.key) else {

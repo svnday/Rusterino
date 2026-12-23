@@ -189,8 +189,8 @@ impl MergedChats {
             name.map_or(Some(source), |name| state.channel(name))
         };
         let rules = Rules {
-            includes: &|msg| rules.passes(&split.filters, live, msg),
-            generation: rules.generation(&split.filters),
+            includes: &|msg| rules.passes(&split.filters, live, msg, state),
+            generation: rules.generation(&split.filters, state),
             thread: &|msg| own_chat(msg)?.thread_of(msg).cloned(),
         };
         // A split popped out into a window of its own is a new one: it goes
@@ -586,6 +586,37 @@ mod tests {
             merged.sync([&split], &state, rules(&records));
         }
         assert_eq!(texts(merged.of(&split).unwrap()), ["during"]);
+    }
+
+    #[test]
+    fn a_filter_knows_who_we_are_on_each_site() {
+        let mut state = ChatState::default();
+        state.set_site_login(Platform::Kick, Some("Bobby"));
+        let mut split = split(1, &["early", "kick:early"], 0);
+        split.filters = vec!["mine".to_owned()];
+        let records = [FilterRecord::with_id("mine", "author.self", "mine")];
+        let rules = FilterRules {
+            me: Some("bob"),
+            ..rules(&records)
+        };
+        for channel in ["early", "kick:early"] {
+            state.open(channel);
+            for login in ["bob", "bobby"] {
+                let mut message = Message::system(&format!("{login} in {channel}"));
+                message.channel = channel.into();
+                message.set_sender_login(Some(login));
+                state.channel_mut(channel).unwrap().push(message);
+            }
+        }
+        let mut merged = MergedChats::default();
+        merged.sync([&split], &state, rules);
+        let shown = texts(merged.of(&split).unwrap());
+        assert_eq!(shown, ["bob in early", "bobby in kick:early"]);
+        // Someone else signs in there.
+        state.set_site_login(Platform::Kick, Some("bob"));
+        merged.sync([&split], &state, rules);
+        let shown = texts(merged.of(&split).unwrap());
+        assert_eq!(shown, ["bob in early", "bob in kick:early"]);
     }
 
     #[test]

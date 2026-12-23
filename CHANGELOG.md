@@ -22,6 +22,25 @@ in the next stable release.
   right away.
 - **Typing after a dialog** (egui): when a dialog, a menu or a question closes,
   the split you were in has the typing again. Before, you had to click it.
+- **Your settings come over from Chatterino, Chatterino7 and Moltorino** (both
+  renderers): so far only the tabs did. Now the first start also brings your
+  timeout and moderation buttons, highlights, ignores, filters, nicknames,
+  commands, hotkeys, user notes, themes and other settings. Already using
+  Rusterino? The **Import settings from Chatterino** button in Settings >
+  General adds what's missing and never changes what you've set up. It tells you first what it will
+  add and what can't come over. Accounts, the image uploader and Streamlink's
+  options aren't copied, because they can hold passwords.
+- **Moltorino's tab groups** come over with the tabs on the first start, with
+  their names and colors, and so do its always visible tabs and YouTube chats.
+  The chats of a muted group are muted here too.
+- **Hotkeys that run a command** (`runCommand`) work now (both renderers).
+- **Two new things for filters** (both renderers): `author.self` is true for
+  your own messages, and `author.login` is the account name where `author.name`
+  is the display name.
+- **Kick and YouTube chats can be muted** (both renderers): "Mute highlight
+  sounds" is in their split menu too, under More.
+- **`/completeprediction --choice`** finds the outcome in any case, and by its
+  first letters when only one fits (both renderers).
 - **Center tab names** (both renderers): Settings > General > Interface has a
   new switch that puts each name in the exact middle of its tab. Without it,
   names sit a little to the left to leave room for the close button.

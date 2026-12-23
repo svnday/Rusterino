@@ -218,7 +218,11 @@ impl ChatWindow {
                 // The Commands page edited them live; Ok writes the file.
                 chatterino_session::commands::save(&self.commands);
             }
-            Closed::Cancel => self.session.settings.restore_snapshot(),
+            Closed::Cancel => {
+                self.session.settings.restore_snapshot();
+                // An import may have written the undone changes too.
+                self.session.settings.save();
+            }
             Closed::Window => {}
         }
         self.tick(cx);

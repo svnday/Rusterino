@@ -183,8 +183,13 @@ pub const IDENTIFIERS: &[(&str, &str, Type)] = &[
         "author external badges",
         Type::StringList,
     ),
+    // Rusterino's own: the account name, where `author.name` is the
+    // display name.
+    ("author.login", "author login name", Type::String),
     ("author.name", "author name", Type::String),
     ("author.no_color", "author has no color?", Type::Bool),
+    // Rusterino's own.
+    ("author.self", "your own message?", Type::Bool),
     ("author.sub_length", "author sub length", Type::Int),
     ("author.subbed", "author subscribed?", Type::Bool),
     ("author.user_id", "author user id", Type::String),
@@ -1119,6 +1124,8 @@ pub struct MessageContext<'a> {
     pub channel_live: bool,
     /// The `/watching` channel, if any.
     pub watching: Option<&'a str>,
+    /// Whether the user wrote it.
+    pub own: bool,
 }
 
 impl Context for MessageContext<'_> {
@@ -1136,11 +1143,13 @@ impl Context for MessageContext<'_> {
             "author.badges" => Value::StringList(m.badges.iter().map(|b| b.name.clone()).collect()),
             "author.external_badges" => Value::StringList(m.external_badge_names()),
             "author.color" => Value::Color(m.author_color.map(|[r, g, b]| Rgba::new(r, g, b, 255))),
+            "author.login" => Value::Str(m.sender.login.clone().unwrap_or_default().to_string()),
             "author.name" => Value::Str(m.sender.display_name.to_string()),
             "author.user_id" => {
                 Value::Str(m.sender.user_id.clone().unwrap_or_default().to_string())
             }
             "author.no_color" => Value::Bool(m.author_color.is_none()),
+            "author.self" => Value::Bool(self.own),
             "author.subbed" => Value::Bool(
                 m.badges
                     .iter()
@@ -1252,6 +1261,7 @@ mod tests {
                 message: m,
                 channel_live: false,
                 watching: None,
+                own: false,
             }
             .identifier(name)
             .as_bool()
@@ -1260,6 +1270,25 @@ mod tests {
         message.traits.restricted = true;
         assert!(flag(&message, "flags.restricted"));
         assert!(!flag(&message, "flags.monitored"));
+    }
+
+    #[test]
+    fn knows_who_wrote_a_message() {
+        let mut message = crate::message::Message::system("hi");
+        message.set_sender(Some("hanryang"), "한량", None);
+        let passes = |own: bool, text: &str| {
+            let context = MessageContext {
+                message: &message,
+                channel_live: false,
+                watching: None,
+                own,
+            };
+            let filter = Filter::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            filter.execute(&context).as_bool()
+        };
+        assert!(passes(false, r#"author.login match r"^hanryang$""#));
+        assert!(!passes(false, r#"author.name match r"^hanryang$""#));
+        assert!(passes(true, "author.self") && !passes(false, "author.self"));
     }
 
     #[test]

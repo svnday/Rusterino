@@ -21,9 +21,9 @@ mod technorino;
 mod twitch;
 mod youtube;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use chatterino_core::commands::{CommandController, CommandEnv, CommandsFile, Execution};
+use chatterino_core::commands::{Command, CommandController, CommandEnv, CommandsFile, Execution};
 use chatterino_core::layout::SplitId;
 use chatterino_core::platform::Platform;
 use chatterino_settings::keys;
@@ -218,11 +218,16 @@ pub fn load() -> Commands {
 /// `CommandController::save`: writes the custom commands to
 /// `commands.json`.
 pub fn save(commands: &Commands) {
-    let Some(path) = commands_path() else {
-        return;
-    };
+    if let Some(dir) = crate::settings_dir() {
+        write(&dir, commands.custom_commands());
+    }
+}
+
+/// Writes `commands.json` in the settings folder `dir`, if it changes.
+pub(crate) fn write(dir: &Path, commands: &[Command]) {
+    let path = dir.join(FILE_NAME);
     let file = CommandsFile {
-        commands: commands.custom_commands().to_vec(),
+        commands: commands.to_vec(),
     };
     let json = match serde_json::to_string_pretty(&file) {
         Ok(json) => json,
@@ -231,9 +236,7 @@ pub fn save(commands: &Commands) {
             return;
         }
     };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    let _ = std::fs::create_dir_all(dir);
     if std::fs::read_to_string(&path).is_ok_and(|old| old == json) {
         // `SaveMethod::OnlySaveIfChanged`
         return;
@@ -243,15 +246,13 @@ pub fn save(commands: &Commands) {
     }
 }
 
-/// Where `commands.json` lives: next to `settings.json`, like
-/// `Paths::settingsDirectory`. The file has the C++ format, so a
-/// `commands.json` copied from Chatterino works as is.
-fn settings_dir() -> Option<PathBuf> {
-    crate::settings_dir()
-}
+/// Lives next to `settings.json`, like `Paths::settingsDirectory`. The file
+/// has the C++ format, so a `commands.json` copied from Chatterino works as
+/// is.
+pub(crate) const FILE_NAME: &str = "commands.json";
 
 fn commands_path() -> Option<PathBuf> {
-    settings_dir().map(|d| d.join("commands.json"))
+    crate::settings_dir().map(|dir| dir.join(FILE_NAME))
 }
 
 /// The commands tab completion offers: custom, then built-in, then
