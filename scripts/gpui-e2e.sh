@@ -327,8 +327,11 @@ cat >"$settings/window-layout.json" <<'JSON'
   {"title": "D", "selected": true, "splits2":
     {"type": "split", "moderationMode": true, "data": {"type": "twitch", "name": "demo"}}}]}]}
 JSON
+# "hh:mm" keeps the buttons in place: with the standard "h:mm", every time before
+# 10:00 is a digit shorter.
 cat >"$settings/settings.json" <<'JSON'
-{"moderation": {"actions": [
+{"appearance": {"messages": {"timestampFormat": "hh:mm"}},
+ "moderation": {"actions": [
   {"pattern": "/copy from the button", "icon": ""},
   {"pattern": "/usercard buttonuser", "icon": ""}]}}
 JSON
