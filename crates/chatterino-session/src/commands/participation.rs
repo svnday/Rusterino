@@ -19,7 +19,7 @@ const POLL_USAGE: &str = r#"Usage: "/poll --title "<title>" --duration <duration
 
 const PREDICTION_USAGE: &str = r#"Usage: "/prediction --title "<title>" --choice "<choice1>" --choice "<choice2>" --duration <duration>[time unit]" - Creates a prediction for users to guess among the defined options. Title may not exceed 45 characters. There must be between two and ten choices. Duration must be a positive integer; time unit (optional, default=s) must be one of s, m; maximum duration is 30 minutes."#;
 
-const COMPLETE_USAGE: &str = r#"Usage: /completeprediction --choice "<choice>" or /completeprediction --index <index> - Selects a winner for an outstanding prediction. The choice title must exactly match the wording in the prediction. Alternatively, you may specify the one-based index of the winning outcome."#;
+const COMPLETE_USAGE: &str = r#"Usage: /completeprediction --choice "<choice>" or /completeprediction --index <index> - Selects a winner for an outstanding prediction. The choice can be written in any case, and its beginning is enough if only one outcome starts with it. Alternatively, you may specify the one-based index of the winning outcome."#;
 
 /// `StartUserParticipationAction`.
 #[derive(Debug, Clone, PartialEq, Eq)]

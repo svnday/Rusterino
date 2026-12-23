@@ -1050,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arboard",
  "avif-rust",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-bench"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-core",
  "chatterino-twitch",
@@ -1092,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-browser"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-twitch",
  "tokio",
@@ -1112,7 +1112,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-helix",
  "chatterino-providers",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-eventsub"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-helix",
  "chatterino-providers",
@@ -1146,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-gpui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-browser",
  "chatterino-core",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-helix"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-providers",
  "reqwest",
@@ -1183,14 +1183,14 @@ dependencies = [
 
 [[package]]
 name = "chatterino-irc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "chatterino-kick"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-providers",
  "chatterino-twitch",
@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-kick-api"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-kick",
  "chatterino-providers",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-liveupdates"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-twitch",
  "futures-util",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-providers"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-twitch",
  "reqwest",
@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-session"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arboard",
  "chatterino-browser",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-settings"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fancy-regex",
  "serde",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-signin"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-twitch"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-irc",
  "fastrand",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-youtube"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-providers",
  "fastrand",
@@ -1350,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "chatterino-youtube-api"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chatterino-signin",
  "chatterino-twitch",
