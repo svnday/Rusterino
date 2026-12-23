@@ -443,8 +443,17 @@ impl SplitInput {
             self.search_label.clear();
             self.search_failed = false;
             // Back to the box, unless the user clicked somewhere else.
-            if ended_by_key || ui.ctx().memory(|m| m.focused().is_none()) {
+            let focused = ui.ctx().memory(|m| m.focused());
+            if ended_by_key || focused.is_none() {
                 ui.ctx().memory_mut(|m| m.request_focus(id));
+            }
+            // A click in the box has put the cursor already.
+            let clicked = focused == Some(id)
+                && ui
+                    .ctx()
+                    .read_response(id)
+                    .is_some_and(|r| r.contains_pointer());
+            if !clicked {
                 let end = self.text.chars().count();
                 self.set_text_cursor(ui.ctx(), id, end);
             }
@@ -460,6 +469,15 @@ impl SplitInput {
     pub fn focus(&self, ctx: &egui::Context) {
         if let Some(id) = self.id {
             ctx.memory_mut(|m| m.request_focus(id));
+        }
+    }
+
+    /// Selects nothing in the box; the cursor stays where it is.
+    pub fn clear_selection(&self, ctx: &egui::Context) {
+        if let Some(id) = self.id
+            && let Some(at) = cursor(ctx, id)
+        {
+            set_cursor(ctx, id, at);
         }
     }
 
@@ -480,6 +498,15 @@ impl SplitInput {
         self.text.insert_str(byte, insert);
         if let Some(id) = self.id {
             self.set_text_cursor(ctx, id, at + insert.chars().count());
+        }
+    }
+
+    /// Adds to the end of the text, with the cursor after it.
+    pub fn append(&mut self, ctx: &egui::Context, add: &str) {
+        self.text.push_str(add);
+        // This counts as an edit: it ends a completion.
+        if let Some(id) = self.id {
+            set_cursor(ctx, id, self.text.chars().count());
         }
     }
 

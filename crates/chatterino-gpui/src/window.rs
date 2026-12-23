@@ -1126,6 +1126,11 @@ impl ChatWindow {
             .flex_col()
             .overflow_hidden()
             .bg(self.card_fill(theme_color(self.theme.messages.backgrounds.regular)))
+            // First, so what is clicked can still take the keys itself.
+            .capture_any_mouse_down(cx.listener({
+                let id = split.id;
+                move |this, _, window, cx| this.split_pressed(id, window, cx)
+            }))
             .on_drop(cx.listener({
                 let id = split.id;
                 move |this, paths: &gpui::ExternalPaths, _, cx| this.files_dropped(id, paths, cx)

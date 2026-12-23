@@ -201,6 +201,14 @@ impl ChatInput {
         cx.notify();
     }
 
+    /// Selects nothing; the cursor stays where it is.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.editor.selection().is_empty() {
+            self.editor.move_to(self.editor.cursor(), false);
+            cx.notify();
+        }
+    }
+
     /// The text as it is drawn: bullets when [`Self::masked`].
     fn display_text(&self) -> String {
         let text = self.editor.text();

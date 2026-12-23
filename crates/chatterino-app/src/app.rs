@@ -1,4 +1,5 @@
 mod commands;
+mod keyboard;
 mod notebook;
 mod overlay;
 mod pinned_banner;
@@ -127,8 +128,6 @@ enum SplitAction {
     AddSibling(SplitId),
     /// The header was dragged far enough to pick the split up.
     StartDrag(SplitId),
-    /// The header was clicked.
-    FocusInput(SplitId),
     /// An overlay button: a new split on that side.
     Insert(SplitId, Direction),
     Chat(SplitId, ChatAction),
@@ -399,11 +398,8 @@ pub struct ChatterinoApp {
     /// `incremental-search-history` bindings for the input boxes.
     search_hotkeys: std::sync::Arc<[crate::split_input::SearchHotkey]>,
     applied_hotkeys_generation: Option<u64>,
-    /// The last click was on the splits rather than in a popup window, so
-    /// split hotkeys go to the focused split.
-    splits_have_keyboard: bool,
-    /// The popup windows (egui `Order::Middle` layers) open last frame.
-    open_windows: HashSet<egui::LayerId>,
+    /// Who has the keys: the splits, or a window over them.
+    keys: keyboard::Keys,
     /// Every hotkey, for the shortcut text in menus.
     hotkeys: chatterino_settings::hotkeys::Hotkeys,
     /// The split menu's open "How to..." window.
@@ -535,8 +531,7 @@ impl ChatterinoApp {
             popup_hotkeys: Vec::new(),
             search_hotkeys: Default::default(),
             hotkeys: Default::default(),
-            splits_have_keyboard: true,
-            open_windows: HashSet::new(),
+            keys: keyboard::Keys::default(),
             tutorial: None,
             notebook: notebook::NotebookUi::default(),
             active_window,
@@ -1067,34 +1062,7 @@ impl ChatterinoApp {
                 .collect();
             self.search_hotkeys = crate::split_input::SearchHotkey::load(&self.hotkeys).into();
         }
-        // Qt scopes split hotkeys to the focused split. Here a popup window
-        // (user card, search, …) that opens or is clicked takes them away
-        // from the splits until a split is clicked again or every popup is
-        // closed; menus and tooltips don't count.
-        if let Some(pos) = ctx.input(|i| {
-            i.pointer
-                .primary_pressed()
-                .then(|| i.pointer.interact_pos())
-                .flatten()
-        }) {
-            match ctx.layer_id_at(pos).map(|l| l.order) {
-                None | Some(egui::Order::Background) => self.splits_have_keyboard = true,
-                Some(egui::Order::Middle) => self.splits_have_keyboard = false,
-                Some(_) => {}
-            }
-        }
-        // After the click: a popup the click opened takes the keyboard.
-        let windows: HashSet<egui::LayerId> = ctx
-            .memory(|m| m.areas().visible_layer_ids())
-            .into_iter()
-            .filter(|l| l.order == egui::Order::Middle)
-            .collect();
-        if windows.is_empty() {
-            self.splits_have_keyboard = true;
-        } else if windows.iter().any(|l| !self.open_windows.contains(l)) {
-            self.splits_have_keyboard = false;
-        }
-        self.open_windows = windows;
+        self.track_keys(ctx);
         let hotkey_split = self.hotkey_split(ctx);
         let typing_in_dialog = self.quick_switcher.is_open()
             || self.channel_dialog.is_some()
@@ -2075,22 +2043,21 @@ impl ChatterinoApp {
             ChatAction::Mention(user) => {
                 // formatUserMention with mentionUsersWithComma (on by
                 // default): a comma when the mention is the first word.
-                let input = &mut self.inputs.entry(split).or_default().text;
-                let first_word = input.trim().is_empty();
-                if !input.is_empty() && !input.ends_with(' ') {
-                    input.push(' ');
-                }
-                // YouTube's names can start with one.
-                input.push('@');
-                input.push_str(user.trim_start_matches('@'));
-                if first_word {
-                    input.push(',');
-                }
-                input.push(' ');
+                let input = self.inputs.entry(split).or_default();
+                let first_word = input.text.trim().is_empty();
+                let space = !input.text.is_empty() && !input.text.ends_with(' ');
+                let mention = format!(
+                    "{}@{}{} ",
+                    if space { " " } else { "" },
+                    // YouTube's names can start with one.
+                    user.trim_start_matches('@'),
+                    if first_word { "," } else { "" },
+                );
+                input.append(&self.ctx, &mention);
             }
             ChatAction::Whisper(user) => {
-                let input = &mut self.inputs.entry(split).or_default().text;
-                input.push_str(&format!("/w {user} "));
+                let input = self.inputs.entry(split).or_default();
+                input.append(&self.ctx, &format!("/w {user} "));
             }
             // Split::openSplitRequested: SplitContainer::appendNewSplit.
             ChatAction::OpenChannel {
@@ -2339,6 +2306,9 @@ impl ChatterinoApp {
                 self.dragging = None;
             }
         }
+        if !dragging_split {
+            self.focus_pressed_split(ui, area, &placement);
+        }
         if let Some(handle) = &self.dragging
             && let Some(pointer) = ui.ctx().pointer_latest_pos()
         {
@@ -2444,9 +2414,6 @@ impl ChatterinoApp {
                 SplitAction::AddSibling(id) => self.append_new_split(Some(id)),
                 SplitAction::Insert(id, direction) => self.insert_new_split(Some((id, direction))),
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
-                // In the next frame: in this one, egui takes the focus
-                // from whatever wasn't clicked.
-                SplitAction::FocusInput(id) => self.focus_input = HashSet::from([id]),
                 SplitAction::Chat(id, ChatAction::GoToMessage { message_id }) => {
                     self.go_to_message(id, &message_id, true);
                 }
@@ -2505,16 +2472,6 @@ impl ChatterinoApp {
         let channel_name = split_channel_name(&split);
         let mut action = None;
         let focused = self.focused == Some(id);
-
-        // Clicking anywhere in a split focuses it.
-        if ui.ctx().input(|i| i.pointer.primary_pressed())
-            && ui
-                .ctx()
-                .pointer_interact_pos()
-                .is_some_and(|p| rect.contains(p))
-        {
-            self.focused = Some(id);
-        }
 
         let colors = self.theme.splits;
         ui.painter().rect_filled(rect, 0.0, rgba(colors.background));
@@ -2599,9 +2556,6 @@ impl ChatterinoApp {
         }
         if title_response.double_clicked() {
             action = Some(SplitAction::ChangeChannel(id));
-        } else if title_response.clicked() {
-            // SplitHeader::mousePressEvent.
-            action = Some(SplitAction::FocusInput(id));
         }
         // `thumbnailSizeStream`: a live channel's tooltip shows the stream.
         let thumbnail = channel
@@ -2889,7 +2843,11 @@ impl ChatterinoApp {
         };
         // The hidden box is the split's focus proxy, so typing in a
         // focused split still goes there.
-        if input_hidden && focused_split && input_ui.ctx().memory(|m| m.focused().is_none()) {
+        if input_hidden
+            && focused_split
+            && self.keys.with_splits()
+            && input_ui.ctx().memory(|m| m.focused().is_none())
+        {
             input_ui.ctx().memory_mut(|m| m.request_focus(input_id));
         }
         if self.focus_input.remove(&id) {
@@ -3040,6 +2998,13 @@ impl ChatterinoApp {
             self.chat_view.multi = None;
             self.chat_view.chat_live = false;
             self.chat_view.moderation_mode = false;
+            // `Split`: what is selected in the message box isn't any more,
+            // so Ctrl+C copies from the chat and typing keeps the draft.
+            if self.chat_view.take_new_selection(id)
+                && let Some(input) = self.inputs.get(&id)
+            {
+                input.clear_selection(ui.ctx());
+            }
             if let Some(chat) = chat_actions.into_iter().next() {
                 action = Some(SplitAction::Chat(id, chat));
             }
@@ -3470,6 +3435,8 @@ impl ChatterinoApp {
         self.tutorial_ui(&ctx);
         if self.shows_window_dialogs() {
             self.window_dialogs_ui(&ctx);
+        } else {
+            self.track_keys(&ctx);
         }
         // The rename and close dialogs of this window's tabs.
         self.notebook_dialogs_ui(&ctx);

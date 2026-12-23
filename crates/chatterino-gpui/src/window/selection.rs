@@ -376,6 +376,13 @@ impl ChatWindow {
                 multi: picked.is_some(),
                 span: None,
             });
+        // `Split`: what is selected in the message box isn't any more, so
+        // Ctrl+C copies from the chat and typing keeps the draft.
+        if let Some(entry) = self.inputs.get(&split) {
+            entry
+                .input
+                .update(cx, |input, cx| input.clear_selection(cx));
+        }
         cx.notify();
     }
 

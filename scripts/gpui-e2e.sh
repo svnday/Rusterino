@@ -349,7 +349,8 @@ CHATTERINO_IRC_URL=ws://127.0.0.1:6680 CHATTERINO_MIRROR=http://127.0.0.1:6681 \
   CHATTERINO_RENDERER=gpui TWITCH_LOGIN=tester TWITCH_TOKEN=x \
   TWITCH_USER_ID=1 TWITCH_CLIENT_ID=fake \
   "$BIN/rusterino" >"$LOG" 2>&1 &
-pids+=($!)
+app=$!
+pids+=("$app")
 main=$(wait_window "Rusterino") || die "the app has no window for the commands"
 xdotool windowfocus --sync "$main" 2>/dev/null
 read -r mx my mw mh <<<"$(geometry "$main")"
@@ -400,6 +401,88 @@ menu_command 0
 expect_clip "commands: /copy from the message menu copies" "from the menu"
 menu_command 1
 expect_window "commands: /usercard from the message menu opens the card" "menuuser"
+
+# Which of two splits typing goes to: the one clicked last, wherever in it the
+# click was. What is typed is sent, and the fake server logs its channel.
+[ "$failures" -eq 0 ] || dump_debug commands # While the app that failed is here.
+kill "$app" 2>/dev/null
+wait "$app" 2>/dev/null
+export HOME=$HOME/focus
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
+settings=$XDG_DATA_HOME/rusterino/Settings
+mkdir -p "$settings"
+cat >"$settings/window-layout.json" <<'JSON'
+{"windows": [{"type": "main", "x": 40, "y": 40, "width": 900, "height": 520, "tabs": [
+  {"title": "F", "selected": true, "splits2": {"type": "horizontal", "items": [
+    {"type": "split", "data": {"type": "twitch", "name": "left"}},
+    {"type": "split", "data": {"type": "twitch", "name": "right"}}]}}]}]}
+JSON
+LOG=$HOME/app.log
+CHATTERINO_IRC_URL=ws://127.0.0.1:6680 CHATTERINO_MIRROR=http://127.0.0.1:6681 \
+  CHATTERINO_RENDERER=gpui TWITCH_LOGIN=tester TWITCH_TOKEN=x \
+  TWITCH_USER_ID=1 TWITCH_CLIENT_ID=fake \
+  "$BIN/rusterino" >"$LOG" 2>&1 &
+app=$!
+pids+=("$app")
+main=$(wait_window "Rusterino") || die "the app has no window for the focus"
+xdotool windowfocus --sync "$main" 2>/dev/null
+read -r mx my mw mh <<<"$(geometry "$main")"
+sleep 5
+
+# Types $4 (the whole line, unless some is in the box) and sends the line $3: it
+# must go to the channel $2. The app refuses a line within 1.1 s of the last one.
+expect_sent() {
+  local got="" line=$3
+  xdotool type --delay 40 "${4:-$line}"
+  sleep 1.2
+  xdotool key Return
+  for _ in $(seq 20); do
+    got=$(sed -n "s/.*PRIVMSG #\([a-z]*\) :$line\r*$/\1/p" "$FAKE_LOG")
+    [ "$got" = "$2" ] && { echo "ok   $1"; return 0; }
+    [ -n "$got" ] && break
+    sleep 0.25
+  done
+  echo "FAIL $1: wanted [$2], it went to [${got:-no split}]"
+  failures=$((failures + 1))
+  shot "$1"
+}
+typed=0
+expect_typing() {
+  typed=$((typed + 1))
+  expect_sent "$1" "$2" "focus line $typed"
+}
+in_left=$((mx + mw / 5))
+in_right=$((mx + mw * 7 / 10))
+middle=$((my + mh / 2))
+click "$in_left" $((my + mh - 18))
+expect_typing "focus: a click in the message box" left
+click "$in_right" "$middle"
+expect_typing "focus: a click on the other split's chat" right
+click "$in_left" "$middle"
+expect_typing "focus: a click back on the first one's chat" left
+click "$in_right" $((my + mh - 3))
+expect_typing "focus: a click on the message box's edge" right
+click "$in_left" $((my + 45))
+expect_typing "focus: a click on the header" left
+xdotool mousemove "$in_right" "$middle" mousedown 1; sleep 0.2
+xdotool mousemove $((in_right + 60)) $((middle + 20)); sleep 0.2
+xdotool mouseup 1; sleep 0.3
+expect_typing "focus: selecting text in the chat" right
+# Text left selected in a message box: selecting in its chat ends that, so
+# Ctrl+C copies the message and typing doesn't replace the draft.
+xdotool type --delay 40 "draft "
+xdotool key ctrl+a
+click "$in_left" "$middle"
+clear_clipboard
+multi_click "$in_right" $((my + mh - 60)) 3
+copy
+expect_clip "focus: Ctrl+C copies the chat, not the box's old selection" ":"
+expect_sent "focus: typing after it keeps the draft" right "draft and more" "and more"
+# The divider lies over the edges of both splits: resizing moves no keys.
+xdotool mousemove $((mx + mw / 2 - 3)) "$middle" mousedown 1; sleep 0.2
+xdotool mousemove $((mx + mw / 2 - 40)) "$middle"; sleep 0.2
+xdotool mouseup 1; sleep 0.3
+expect_typing "focus: dragging the divider leaves it" right
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"

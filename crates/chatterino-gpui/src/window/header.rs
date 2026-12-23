@@ -123,14 +123,10 @@ impl ChatWindow {
                             this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
                         }
                     }))
-                    // `SplitHeader::mousePressEvent`: a click focuses the
-                    // split.
+                    // `Split::drag`: the header picks the split up.
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            this.focus_split = Some(split_id);
-                            this.focus_input = true;
-                            // `Split::drag`: the header picks the split up.
                             this.split_header_pressed(split_id, event, cx);
                             cx.notify();
                         }),

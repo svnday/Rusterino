@@ -10,6 +10,18 @@ in the next stable release.
 
 ## Unreleased
 
+- **Click anywhere in a split to type in it** (both renderers): with several
+  splits open, a click on the messages, the pinned message, a poll or the edge
+  of the message box now moves the typing there, as in Chatterino. Before, only
+  the header and the text line itself did (GPUI), and a click on the messages
+  left no split to type in (egui).
+- **Ctrl+C copies what you selected last** (both renderers): with text still
+  selected in the message box, selecting messages and pressing Ctrl+C copied
+  the box's text. Typing after it no longer replaces what you had written.
+- **Right-clicking a message with several splits open** (egui): the menu closed
+  right away.
+- **Typing after a dialog** (egui): when a dialog, a menu or a question closes,
+  the split you were in has the typing again. Before, you had to click it.
 - **Your settings come over from Chatterino, Chatterino7 and Moltorino** (both
   renderers): so far only the tabs did. Now the first start also brings your
   timeout and moderation buttons, highlights, ignores, filters, nicknames,

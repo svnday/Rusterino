@@ -22,6 +22,7 @@ use chatterino_settings::Size;
 use chatterino_settings::keys;
 use eframe::egui;
 
+use super::keyboard::Keys;
 use super::notebook::NotebookUi;
 use super::{ChatterinoApp, SplitDrag};
 
@@ -30,8 +31,7 @@ use super::{ChatterinoApp, SplitDrag};
 #[derive(Default)]
 pub(super) struct WindowUi {
     notebook: NotebookUi,
-    splits_have_keyboard: bool,
-    open_windows: HashSet<egui::LayerId>,
+    keys: Keys,
     /// The divider being dragged.
     dragging: Option<ResizeHandle>,
     /// Each notebook has its own tab history (`Notebook::tabHistory_`).
@@ -45,20 +45,13 @@ pub(super) struct WindowUi {
 }
 
 impl WindowUi {
-    fn new() -> Self {
-        Self {
-            splits_have_keyboard: true,
-            ..Self::default()
-        }
-    }
-
     /// A split docked over a browser: no tabs, and a size the browser
     /// side replaces at once.
     fn docked(zoom: f32) -> Self {
         Self {
             notebook: NotebookUi::without_tabs(),
             size: egui::vec2(340.0, 600.0) / zoom,
-            ..Self::new()
+            ..Self::default()
         }
     }
 }
@@ -122,9 +115,11 @@ impl ChatterinoApp {
             (default.width, default.height)
         };
         let uid = window.uid.0;
-        let mut ui = WindowUi::new();
-        // Saved sizes are in logical pixels; egui points shrink with zoom.
-        ui.size = egui::vec2(width as f32, height as f32) / self.ctx.zoom_factor();
+        let ui = WindowUi {
+            // Saved sizes are in logical pixels; egui points shrink with zoom.
+            size: egui::vec2(width as f32, height as f32) / self.ctx.zoom_factor(),
+            ..WindowUi::default()
+        };
         self.window_uis.insert(uid, ui);
         self.focused = window.tabs[0].splits.splits().first().map(|s| s.id);
         self.session.layout.windows.push(window);
@@ -271,7 +266,11 @@ impl ChatterinoApp {
             .focused
             .is_some_and(|f| splits.iter().any(|s| s.id == f))
         {
-            self.focused = splits.first().map(|s| s.id);
+            let keys = self
+                .window_uis
+                .get(&selected)
+                .map_or(&self.keys, |ui| &ui.keys);
+            self.focused = keys.split_among(splits.iter().map(|s| s.id));
         }
         self.active_window = before;
     }
@@ -279,8 +278,7 @@ impl ChatterinoApp {
     /// Swaps a window's runtime state with the app's fields.
     fn swap_window_ui(&mut self, ui: &mut WindowUi) {
         std::mem::swap(&mut self.notebook, &mut ui.notebook);
-        std::mem::swap(&mut self.splits_have_keyboard, &mut ui.splits_have_keyboard);
-        std::mem::swap(&mut self.open_windows, &mut ui.open_windows);
+        std::mem::swap(&mut self.keys, &mut ui.keys);
         std::mem::swap(&mut self.dragging, &mut ui.dragging);
         std::mem::swap(&mut self.tab_history, &mut ui.tab_history);
     }
@@ -346,7 +344,7 @@ impl ChatterinoApp {
                 // A popup restored from the saved layout
                 // (`WindowManager::initialize`).
                 let window = &self.session.layout.windows[index];
-                let mut ui = WindowUi::new();
+                let mut ui = WindowUi::default();
                 let Size { width, height } = self.session.settings.get(&keys::LAST_POPUP_SIZE);
                 ui.size = egui::vec2(width.max(100) as f32, height.max(100) as f32) / zoom;
                 if let Some([x, y, w, h]) = window.geometry {
@@ -411,6 +409,8 @@ impl ChatterinoApp {
                     .show(ui, |ui| self.notebook_ui(ui));
                 if self.shows_window_dialogs() {
                     self.window_dialogs_ui(ui.ctx());
+                } else {
+                    self.track_keys(ui.ctx());
                 }
                 self.notebook_dialogs_ui(ui.ctx());
                 let info = ui.input(|i| i.viewport().clone());
@@ -490,7 +490,8 @@ impl ChatterinoApp {
         }
         if self.focused.is_some_and(|f| gone.contains(&f)) {
             let tab = &self.window().tabs[self.selected_tab_index()];
-            self.focused = tab.splits.splits().first().map(|s| s.id);
+            let splits = tab.splits.splits();
+            self.focused = self.keys.split_among(splits.iter().map(|s| s.id));
         }
         self.sync_channels();
     }
