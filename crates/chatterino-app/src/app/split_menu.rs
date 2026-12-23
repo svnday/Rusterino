@@ -201,9 +201,7 @@ impl ChatterinoApp {
     /// other than its input has the keyboard.
     pub(super) fn hotkey_split(&self, ctx: &egui::Context) -> Option<SplitId> {
         let id = self.focused?;
-        if !self.splits_have_keyboard
-            || self.settings_dialog.is_open()
-            || self.notebook_modal_open()
+        if !self.keys.with_splits() || self.settings_dialog.is_open() || self.notebook_modal_open()
         {
             return None;
         }

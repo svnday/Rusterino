@@ -20,6 +20,8 @@ in the next stable release.
   the box's text. Typing after it no longer replaces what you had written.
 - **Right-clicking a message with several splits open** (egui): the menu closed
   right away.
+- **Typing after a dialog** (egui): when a dialog, a menu or a question closes,
+  the split you were in has the typing again. Before, you had to click it.
 - **Center tab names** (both renderers): Settings > General > Interface has a
   new switch that puts each name in the exact middle of its tab. Without it,
   names sit a little to the left to leave room for the close button.

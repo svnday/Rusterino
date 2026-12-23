@@ -1,4 +1,5 @@
 mod commands;
+mod keyboard;
 mod notebook;
 mod overlay;
 mod pinned_banner;
@@ -16,7 +17,7 @@ use std::time::Instant;
 
 use chatterino_core::channel_pick::{self, ChannelPick};
 use chatterino_core::layout::{
-    Direction, Landing, Placement, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
+    Direction, Landing, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
 };
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
@@ -397,14 +398,8 @@ pub struct ChatterinoApp {
     /// `incremental-search-history` bindings for the input boxes.
     search_hotkeys: std::sync::Arc<[crate::split_input::SearchHotkey]>,
     applied_hotkeys_generation: Option<u64>,
-    /// The last click was on the splits rather than in a popup window, so
-    /// split hotkeys go to the focused split.
-    splits_have_keyboard: bool,
-    /// A click or a popup window took the keys from the focused split's box,
-    /// which gets them back; see `focus_pressed_split`.
-    return_keys: bool,
-    /// The popup windows (egui `Order::Middle` layers) open last frame.
-    open_windows: HashSet<egui::LayerId>,
+    /// Who has the keys: the splits, or a window over them.
+    keys: keyboard::Keys,
     /// Every hotkey, for the shortcut text in menus.
     hotkeys: chatterino_settings::hotkeys::Hotkeys,
     /// The split menu's open "How to..." window.
@@ -536,9 +531,7 @@ impl ChatterinoApp {
             popup_hotkeys: Vec::new(),
             search_hotkeys: Default::default(),
             hotkeys: Default::default(),
-            splits_have_keyboard: true,
-            return_keys: false,
-            open_windows: HashSet::new(),
+            keys: keyboard::Keys::default(),
             tutorial: None,
             notebook: notebook::NotebookUi::default(),
             active_window,
@@ -1053,14 +1046,6 @@ impl ChatterinoApp {
         self.tab_switching_ui(ctx);
     }
 
-    /// Whether a dialog that is typed in is open.
-    fn typing_in_dialog(&self) -> bool {
-        self.quick_switcher.is_open()
-            || self.channel_dialog.is_some()
-            || self.room_mode_prompt_open()
-            || self.notebook_modal_open()
-    }
-
     /// Window hotkeys, then the quick switcher popup.
     fn tab_switching_ui(&mut self, ctx: &egui::Context) {
         let generation = self.session.settings.generation();
@@ -1077,42 +1062,13 @@ impl ChatterinoApp {
                 .collect();
             self.search_hotkeys = crate::split_input::SearchHotkey::load(&self.hotkeys).into();
         }
-        // Qt scopes split hotkeys to the focused split. Here a popup window
-        // (user card, search, …) that opens or is clicked takes them away
-        // from the splits until a split is clicked again or every popup is
-        // closed; menus and tooltips don't count.
-        if let Some(pos) = ctx.input(|i| {
-            i.pointer
-                .primary_pressed()
-                .then(|| i.pointer.interact_pos())
-                .flatten()
-        }) {
-            match ctx.layer_id_at(pos).map(|l| l.order) {
-                None | Some(egui::Order::Background) => self.splits_have_keyboard = true,
-                Some(egui::Order::Middle) => self.splits_have_keyboard = false,
-                Some(_) => {}
-            }
-        }
-        // After the click: a popup the click opened takes the keyboard.
-        let windows: HashSet<egui::LayerId> = ctx
-            .memory(|m| m.areas().visible_layer_ids())
-            .into_iter()
-            .filter(|l| l.order == egui::Order::Middle)
-            .collect();
-        if windows.is_empty() {
-            self.splits_have_keyboard = true;
-            self.return_keys |= !self.open_windows.is_empty();
-        } else if windows.iter().any(|l| !self.open_windows.contains(l)) {
-            self.splits_have_keyboard = false;
-            // Or Enter would send the split's text instead.
-            let input = self.focused.and_then(|id| self.inputs.get(&id));
-            if let Some(id) = input.and_then(SplitInput::text_id) {
-                ctx.memory_mut(|m| m.surrender_focus(id));
-            }
-        }
-        self.open_windows = windows;
+        self.track_keys(ctx);
         let hotkey_split = self.hotkey_split(ctx);
-        if !self.typing_in_dialog() {
+        let typing_in_dialog = self.quick_switcher.is_open()
+            || self.channel_dialog.is_some()
+            || self.room_mode_prompt_open()
+            || self.notebook_modal_open();
+        if !typing_in_dialog {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
@@ -2505,75 +2461,6 @@ impl ChatterinoApp {
         });
     }
 
-    /// A mouse button that goes down anywhere in a split gives it the keys
-    /// (`ChannelView`'s `ClickFocus`, `SplitHeader::mousePressEvent`).
-    /// Called once the splits in `area` are drawn, when egui has handled
-    /// the press: a text box that was clicked has the keys already.
-    fn focus_pressed_split(&mut self, ui: &egui::Ui, area: egui::Rect, placement: &Placement) {
-        let ctx = ui.ctx();
-        // Other widgets don't type.
-        let text_box = ctx
-            .memory(|m| m.focused())
-            .filter(|id| egui::TextEdit::load_state(ctx, *id).is_some());
-        // `focused` can be a split of another window.
-        let focused = self
-            .focused
-            .filter(|f| placement.splits.iter().any(|(id, _)| id == f));
-        if self.return_keys
-            && self.splits_have_keyboard
-            && !self.typing_in_dialog()
-            && !ctx.any_popup_open()
-            && let Some(input) = focused.and_then(|id| self.inputs.get(&id))
-        {
-            if text_box.is_none() {
-                input.focus(ctx);
-            }
-            self.return_keys = text_box.is_some() && text_box != input.text_id();
-        }
-
-        let (pos, pressed, clicked) = ctx.input(|i| {
-            let at = i.pointer.press_origin().or(i.pointer.interact_pos());
-            (at, i.pointer.any_pressed(), i.pointer.any_click())
-        });
-        // Menus and popups over the splits keep their clicks.
-        let Some(pos) =
-            pos.filter(|p| area.contains(*p) && ctx.layer_id_at(*p) == Some(ui.layer_id()))
-        else {
-            return;
-        };
-        let hit =
-            |r: Rect| egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h)).contains(pos);
-        // The dividers' edges lie over the splits: resizing moves no keys.
-        if pressed
-            && !placement.handles.iter().any(|h| hit(h.rect))
-            && let Some((id, _)) = placement.splits.iter().find(|(_, r)| hit(*r))
-        {
-            self.focused = Some(*id);
-            self.splits_have_keyboard = true;
-            let clicked_box = text_box
-                .and_then(|id| ctx.read_response(id))
-                .is_some_and(|r| r.contains_pointer());
-            match self.inputs.get(id) {
-                _ if clicked || clicked_box => {}
-                Some(input) => input.focus(ctx),
-                // No channel yet, so no box: nobody types.
-                None => {
-                    if let Some(id) = text_box {
-                        ctx.memory_mut(|m| m.surrender_focus(id));
-                    }
-                }
-            }
-        }
-        // When a click ends, egui takes the keys from a box that isn't under
-        // the mouse. They go back in the next frame, or when the menu or the
-        // dialog that the click opened has closed. Not in this one: the box
-        // ends an input method's composition only when drawn without them.
-        if clicked {
-            self.return_keys = true;
-            ctx.request_repaint();
-        }
-    }
-
     /// One `Split`: header, messages and input.
     fn split_ui(
         &mut self,
@@ -2956,7 +2843,11 @@ impl ChatterinoApp {
         };
         // The hidden box is the split's focus proxy, so typing in a
         // focused split still goes there.
-        if input_hidden && focused_split && input_ui.ctx().memory(|m| m.focused().is_none()) {
+        if input_hidden
+            && focused_split
+            && self.keys.with_splits()
+            && input_ui.ctx().memory(|m| m.focused().is_none())
+        {
             input_ui.ctx().memory_mut(|m| m.request_focus(input_id));
         }
         if self.focus_input.remove(&id) {
@@ -3543,6 +3434,8 @@ impl ChatterinoApp {
         self.tutorial_ui(&ctx);
         if self.shows_window_dialogs() {
             self.window_dialogs_ui(&ctx);
+        } else {
+            self.track_keys(&ctx);
         }
         // The rename and close dialogs of this window's tabs.
         self.notebook_dialogs_ui(&ctx);
