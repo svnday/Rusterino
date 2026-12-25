@@ -384,6 +384,7 @@ impl ChatWindow {
             .collect();
         self.splits.retain(|id, _| alive.contains(id));
         self.inputs.retain(|id, _| alive.contains(id));
+        self.last_used.retain(|_, id| alive.contains(id));
         self.session.sync_channels(std::iter::empty());
         self.session.save_layout();
         self.focus_input = true;

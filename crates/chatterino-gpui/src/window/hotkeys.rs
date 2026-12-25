@@ -93,6 +93,15 @@ impl PressedKey {
     }
 }
 
+/// Which of a tab's splits gets the keys: the first of `wanted` that is
+/// still in it, else its first split.
+fn split_for_keys(splits: &[SplitId], wanted: [Option<SplitId>; 2]) -> Option<SplitId> {
+    let mut wanted = wanted.into_iter().flatten();
+    wanted
+        .find(|id| splits.contains(id))
+        .or_else(|| splits.first().copied())
+}
+
 impl ChatWindow {
     /// Reads the hotkeys again when the settings changed.
     pub(super) fn load_hotkeys(&mut self) {
@@ -249,6 +258,7 @@ impl ChatWindow {
     /// shown tab that is about to get them keeps its claim.
     pub(super) fn track_focused_split(&mut self, window: &Window, cx: &Context<Self>) {
         let tab = self.window().tabs.get(self.selected_tab());
+        let tab_uid = tab.map(|tab| tab.uid.0);
         let shown = |id| tab.is_some_and(|tab| tab.splits.contains(id));
         if self.focus_input && self.focus_split.is_some_and(shown) {
             return;
@@ -260,7 +270,10 @@ impl ChatWindow {
             .map(|(id, _)| *id)
             .or_else(|| self.searching_emotes_for(window, cx));
         match focused {
-            Some(id) if shown(id) => self.focus_split = focused,
+            Some(id) if shown(id) => {
+                self.focus_split = focused;
+                self.last_used.extend(tab_uid.map(|tab| (tab, id)));
+            }
             // It was dropped in another window, say. An input that isn't
             // drawn hears no keys, so one that is takes over
             // (`SplitContainer::releaseSplit`).
@@ -289,19 +302,16 @@ impl ChatWindow {
         cx.notify();
     }
 
-    /// The split hotkeys act on: the one typing goes to in the shown tab.
-    fn hotkey_split(&self) -> Option<SplitId> {
+    /// The split typing goes to in the shown tab, which hotkeys act on.
+    pub(super) fn typing_split(&self) -> Option<SplitId> {
         let tab = self.window().tabs.get(self.selected_tab())?;
-        let splits = tab.splits.splits();
-        splits
-            .iter()
-            .find(|split| Some(split.id) == self.focus_split)
-            .or(splits.first())
-            .map(|split| split.id)
+        let splits: Vec<SplitId> = tab.splits.splits().iter().map(|split| split.id).collect();
+        let last = self.last_used.get(&tab.uid.0).copied();
+        split_for_keys(&splits, [self.focus_split, last])
     }
 
     fn window_action(&mut self, action: WindowAction, cx: &mut Context<Self>) {
-        let split = self.hotkey_split();
+        let split = self.typing_split();
         match action {
             WindowAction::OpenTab(target) => self.open_tab_by(&target, cx),
             WindowAction::NewTab => self.open_prompt(PromptKind::NewTab, cx),
@@ -487,6 +497,19 @@ impl ChatWindow {
 mod tests {
     use super::*;
     use gpui::Modifiers;
+
+    #[test]
+    fn a_tab_shown_again_gives_the_keys_to_its_last_split() {
+        let splits = [1, 2];
+        // The keys were in another tab's split since.
+        assert_eq!(split_for_keys(&splits, [Some(7), Some(2)]), Some(2));
+        // One of its splits is about to get them.
+        assert_eq!(split_for_keys(&splits, [Some(1), Some(2)]), Some(1));
+        // The last one closed, or none was used yet.
+        assert_eq!(split_for_keys(&splits, [None, Some(9)]), Some(1));
+        assert_eq!(split_for_keys(&splits, [None, None]), Some(1));
+        assert_eq!(split_for_keys(&[], [Some(1), Some(2)]), None);
+    }
 
     #[test]
     fn gpui_keys_get_qt_names() {

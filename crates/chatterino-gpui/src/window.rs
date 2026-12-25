@@ -287,12 +287,15 @@ pub struct ChatWindow {
     layouts: selection::Layouts,
     /// The open emote picker.
     picker: Option<emote_picker::Picker>,
-    /// The shown tab changed: its first split's input takes the keys.
+    /// The shown tab changed: one of its splits' inputs takes the keys.
     focus_input: bool,
     /// The one-line question that is open, if any.
     prompt: Option<manage::Prompt>,
     /// The split whose input gets the keys when focus is handed out.
     focus_split: Option<SplitId>,
+    /// The split that had the keys last in each tab, by tab uid
+    /// (`Notebook::Item::selectedWidget`).
+    last_used: HashMap<u64, SplitId>,
     /// The main window and the popup windows open next to it.
     windows: popups::Windows,
     /// A split or divider being dragged.
@@ -442,6 +445,7 @@ impl ChatWindow {
             focus_input: true,
             prompt: None,
             focus_split: None,
+            last_used: HashMap::new(),
             windows: popups::Windows::default(),
             moving: split_drag::Moving::default(),
             drag_ended: false,
@@ -768,17 +772,9 @@ impl ChatWindow {
         self.start_slides(cx);
     }
 
-    /// Typing goes to the shown tab's first split.
-    fn focus_first_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.selected_tab();
-        let input = self.window().tabs.get(selected).and_then(|tab| {
-            let splits = tab.splits.splits();
-            splits
-                .iter()
-                .find(|split| Some(split.id) == self.focus_split)
-                .or(splits.first())
-                .and_then(|split| self.inputs.get(&split.id))
-        });
+    /// Typing goes to the shown tab's split that had the keys last.
+    fn focus_shown_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.typing_split().and_then(|id| self.inputs.get(&id));
         if let Some(entry) = input {
             window.focus(&entry.input.focus_handle(cx), cx);
         }
@@ -1205,7 +1201,7 @@ impl ChatWindow {
                 && self.prompt.is_none()
                 && !self.overlay_open()
             {
-                self.focus_first_input(window, cx);
+                self.focus_shown_input(window, cx);
             }
         }
         let size = window.viewport_size();
@@ -1366,11 +1362,7 @@ impl CommandHost for ChatWindow {
     /// The shown tab's split that has the keys, else its first, so `/popup`
     /// reaches [`Self::popup_split`] instead of printing its usage.
     fn main_selected_split(&mut self) -> Option<SplitId> {
-        let tab = self.window().tabs.get(self.selected_tab())?;
-        let splits = tab.splits.splits();
-        self.focus_split
-            .filter(|f| splits.iter().any(|s| s.id == *f))
-            .or_else(|| splits.first().map(|s| s.id))
+        self.typing_split()
     }
 
     fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
