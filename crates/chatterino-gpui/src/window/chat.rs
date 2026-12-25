@@ -7,11 +7,13 @@ use std::rc::Rc;
 use chatterino_core::layout::SplitId;
 use chatterino_core::{Channel, Message, threads};
 use gpui::{
-    ClipboardItem, Context, MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px,
+    ClipboardItem, Context, MouseButton, Pixels, Point, SharedString, Window, deferred, div,
+    prelude::*, px,
 };
 
 use chatterino_core::commands::Command;
 use chatterino_session::message_menu::ImageMenu;
+use chatterino_session::names::Names;
 use chatterino_session::people::Sender;
 use chatterino_session::{commands, link_info, message_menu};
 
@@ -48,7 +50,8 @@ enum Item {
         new_tab: bool,
     },
     Streamlink(String),
-    GoToMessage(String),
+    /// To the message with this ID and number.
+    GoToMessage(String, u64),
     ViewThread(String),
     /// "Hide alerts from …" or "Hide all …" on an activity feed line.
     HideActivity(chatterino_session::activity::Hide),
@@ -72,19 +75,19 @@ struct RunCommand {
 }
 
 /// "Copy message" (`CopyMode::OnlyTextAndEmotes`) or, with `full`,
-/// "Copy full message": the name too, after the time in `time_format`
-/// when timestamps are shown.
-pub(super) fn copy_text(msg: &Message, full: bool, time_format: Option<&str>) -> String {
+/// "Copy full message": the name too, as `names` shows it, after the time
+/// in `time_format` when timestamps are shown.
+fn copy_text(msg: &Message, full: Option<&Names>, time_format: Option<&str>) -> String {
     // What the row shows in the text's place.
     let text = if msg.deleted {
         "<message deleted>"
     } else {
         msg.text.trim()
     };
-    if !full {
+    let Some(names) = full else {
         return text.to_owned();
-    }
-    let name = &msg.sender.display_name;
+    };
+    let name = names.shown(msg);
     let line = if let Some(to) = &msg.rare.whisper_to {
         format!("{name} -> {to}: {text}")
     } else if name.is_empty() {
@@ -211,13 +214,18 @@ impl ChatWindow {
         });
         let root = root.as_deref();
         let status = threads::reply_status(msg, root);
-        // Shown greyed out where the message can't be answered.
+        // Shown greyed out where the message can't be answered: also in a
+        // user card, when it is from a chat that `split` doesn't show.
         let id = |msg: &Message| msg.id.as_ref().map(ToString::to_string);
         let target = id(msg);
+        let at_hand = target.as_deref().is_some_and(|id| {
+            let split = self.split_by_id(split);
+            split.is_some_and(|s| self.merged.message(s, &self.session.state, id).is_some())
+        });
         items.push((
             "Reply to message".into(),
-            Item::Reply(target.clone().unwrap_or_default()),
-            status.can_reply() && target.is_some(),
+            Item::Reply(target.unwrap_or_default()),
+            status.can_reply() && at_hand,
         ));
         if status.has_thread()
             && let Some(root) = root.and_then(id)
@@ -253,7 +261,7 @@ impl ChatWindow {
             return;
         }
         if let ChatAction::GoToMessage { message_id } = &action {
-            self.go_to_message(split, message_id, true, cx);
+            self.go_to_message(split, message_id, None, true, cx);
             return;
         }
         self.run_chat_action(split, action, window, cx);
@@ -321,19 +329,25 @@ impl ChatWindow {
             }
             ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::GoToMessage { message_id } => {
-                self.go_to_message(split, &message_id, false, cx);
+                self.go_to_message(split, &message_id, None, false, cx);
             }
             ChatAction::Mention(user) => {
+                // From a dialog, its tab may not have been shown yet.
+                self.show_split(split, cx);
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
                         let text = add_mention(input.text(), &user);
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
-                    self.focus_split_input(split, window, cx);
+                    // The keys stay in a reply that is being written.
+                    if !self.stay_in_reply(window, cx) {
+                        self.focus_split_input(split, window, cx);
+                    }
                     self.update_popup(split, cx);
                 }
             }
             ChatAction::Whisper(user) => {
+                self.show_split(split, cx);
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
                         let text = format!("{}/w {user} ", input.text());
@@ -386,7 +400,7 @@ impl ChatWindow {
     ) -> Vec<(SharedString, Item, bool)> {
         let selection = self.selected_text(cx);
         let msg = self.split_message(split, seq);
-        self.message_items(split, seq, link, shift, msg, selection, false)
+        self.message_items(split, seq, link, shift, msg, selection, None)
     }
 
     /// Opens the right-click menu of message `seq` of dialog `id`, in
@@ -411,7 +425,7 @@ impl ChatWindow {
         let selection = self.dialog_selected_text(id, cx);
         let shift = window.modifiers().shift;
         let mut items = image_items(images);
-        items.extend(self.message_items(split, seq, link, shift, msg, selection, true));
+        items.extend(self.message_items(split, seq, link, shift, msg, selection, Some(id)));
         if !items.is_empty() {
             self.menu = Some(Menu {
                 split,
@@ -424,7 +438,7 @@ impl ChatWindow {
     }
 
     /// The entries for `msg` (message `seq`), with the text selected
-    /// around it; `in_dialog` leaves out what only a split's feed has.
+    /// around it, in `split`'s feed or in the messages of `dialog`.
     #[allow(clippy::too_many_arguments)]
     fn message_items(
         &mut self,
@@ -434,7 +448,7 @@ impl ChatWindow {
         shift: bool,
         msg: Option<std::sync::Arc<Message>>,
         selection: Option<String>,
-        in_dialog: bool,
+        dialog: Option<u64>,
     ) -> Vec<(SharedString, Item, bool)> {
         let mut items = Vec::new();
         // addLinkContextMenuItems
@@ -463,12 +477,18 @@ impl ChatWindow {
                 .then(|| self.style.timestamp_format.to_string());
             items.push((
                 "Copy message".into(),
-                Item::Copy(copy_text(msg, false, None)),
+                Item::Copy(copy_text(msg, None, None)),
                 true,
             ));
-            let full = copy_text(msg, true, time.as_deref());
+            let full = copy_text(msg, Some(&self.style.names), time.as_deref());
             items.push(("Copy full message".into(), Item::Copy(full), true));
-            items.extend(self.reply_items(split, msg));
+            let can_reply = dialog.is_none_or(|id| {
+                let open = self.dialogs.open.get(&id);
+                open.is_some_and(|open| open.dialog.can_reply())
+            });
+            if can_reply {
+                items.extend(self.reply_items(split, msg));
+            }
         }
         // "Search with …" for selected text.
         if let Some(text) = &selection
@@ -502,13 +522,17 @@ impl ChatWindow {
                 }
                 items.push(("Moderate ›".into(), Item::Submenu(moderate), true));
             }
-            let go_to = channel_name == chatterino_core::MENTIONS_CHANNEL
+            let go_to = dialog.is_some()
+                || channel_name == chatterino_core::MENTIONS_CHANNEL
                 || channel_name == chatterino_core::AUTOMOD_CHANNEL
                 || channel_name == chatterino_core::ACTIVITY_CHANNEL;
             if go_to && let Some(id) = msg.id.as_ref().map(ToString::to_string) {
-                items.push(("Go to message".into(), Item::GoToMessage(id), true));
+                // Greyed out where no split shows the message any more.
+                let to = self.split_with_message(split, &id, Some(msg.seq), false);
+                let item = Item::GoToMessage(id, msg.seq);
+                items.push(("Go to message".into(), item, to.is_some()));
             }
-            if let Some(channel) = self.shown_channel(split).filter(|_| !in_dialog) {
+            if let Some(channel) = self.shown_channel(split).filter(|_| dialog.is_none()) {
                 for (label, hide) in chatterino_session::activity::menu_entries(channel, seq, msg) {
                     items.push((label.into(), Item::HideActivity(hide), true));
                 }
@@ -726,9 +750,9 @@ impl ChatWindow {
                                 Item::Streamlink(name) => {
                                     chatterino_session::streamlink::request(name);
                                 }
-                                Item::GoToMessage(id) => {
+                                Item::GoToMessage(id, seq) => {
                                     if let Some(split) = split {
-                                        this.go_to_message(split, id, false, cx);
+                                        this.go_to_message(split, id, Some(*seq), false, cx);
                                     }
                                 }
                                 Item::ViewThread(root) => {
@@ -766,15 +790,15 @@ impl ChatWindow {
             this.menu = None;
             cx.notify();
         });
-        Some(
-            div()
-                .id("menu-backdrop")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_any_mouse_down(close)
-                .child(panel),
-        )
+        let backdrop = div()
+            .id("menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_any_mouse_down(close)
+            .child(panel);
+        // Over the title bar too, as the tabs' menu.
+        Some(deferred(backdrop).with_priority(1))
     }
 }
 
@@ -867,6 +891,10 @@ mod tests {
     #[test]
     fn full_copy_has_time_and_name() {
         let mut msg = Message::system("hello there");
+        let names = Names::default();
+        let copy_text = |msg: &Message, full: bool, time: Option<&str>| {
+            copy_text(msg, full.then_some(&names), time)
+        };
         assert_eq!(copy_text(&msg, false, None), "hello there");
         let full = copy_text(&msg, true, Some("h:mm"));
         assert!(full.ends_with(" hello there"), "{full}");

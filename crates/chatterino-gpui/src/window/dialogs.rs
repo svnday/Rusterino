@@ -11,12 +11,16 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AnyView, AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyDownEvent,
+    AnyElement, AnyView, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
     SharedString, Subscription, WeakEntity, Window, WindowBounds, WindowOptions, div, point,
     prelude::*, px, size,
 };
 
 use chatterino_core::layout::SplitId;
+
+use chatterino_session::hotkeys::{PopupHotkey, PressedInPopup, Sequence};
+use chatterino_session::user_card::CardAction;
+use chatterino_settings::hotkeys::Hotkey;
 
 use super::ChatWindow;
 use super::chatter_list::ChatterListDialog;
@@ -24,7 +28,9 @@ use super::followed::FollowedDialog;
 use super::reply_thread::ThreadDialog;
 use super::search::SearchDialog;
 use super::user_card::CardDialog;
+use crate::input::ChatInput;
 use crate::message::theme_color;
+use crate::pressed_key::PressedKey;
 
 /// What a dialog window shows.
 pub(super) enum Dialog {
@@ -54,6 +60,8 @@ pub(super) struct OpenDialog {
     title: String,
     /// Opened as a borderless rounded window (`ROUNDED_POPUPS`).
     rounded: bool,
+    /// A text field in it was hidden: its window takes the keys.
+    pub(super) refocus: bool,
     pub(super) dialog: Dialog,
 }
 
@@ -68,9 +76,9 @@ pub(super) enum Request {
 pub(super) struct Dialogs {
     pub(super) open: HashMap<u64, OpenDialog>,
     pub(super) requested: Vec<Request>,
-    /// The quick switcher, when open (drawn in the main window).
+    /// The quick switcher, when open (drawn over a chat window).
     pub(super) switcher: Option<super::quick_switcher::QuickSwitcher>,
-    /// The channel picker, when open (drawn in the main window).
+    /// The channel picker, when open (drawn over a chat window).
     pub(super) picker: Option<super::channel_picker::ChannelPicker>,
     next_id: u64,
     /// `UserCards.size`: the size of the user card last drawn, which new
@@ -79,9 +87,23 @@ pub(super) struct Dialogs {
 }
 
 impl Dialogs {
+    /// A chat window closed: what was drawn over it goes too.
+    pub(super) fn forget_window(&mut self, uid: u64) {
+        self.switcher.take_if(|switcher| switcher.window == uid);
+        self.picker.take_if(|picker| picker.window == uid);
+    }
+
     pub(super) fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// The message boxes of the open reply threads.
+    pub(super) fn thread_inputs(&self) -> impl Iterator<Item = Entity<ChatInput>> {
+        self.open.values().filter_map(|open| match &open.dialog {
+            Dialog::Thread(thread) => Some(thread.input()),
+            _ => None,
+        })
     }
 
     pub(super) fn get_mut(&mut self, id: u64) -> Option<&mut Dialog> {
@@ -95,7 +117,8 @@ pub(super) struct DialogRoot {
     main: WeakEntity<ChatWindow>,
     id: u64,
     focus: FocusHandle,
-    focused: bool,
+    /// The popup window hotkeys' keys pressed so far.
+    sequence: Sequence,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -139,16 +162,109 @@ impl DialogRoot {
             main,
             id,
             focus: cx.focus_handle(),
-            focused: false,
+            sequence: Sequence::default(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The next key of a hotkey that was begun, before a text box types
+    /// it.
+    fn capture_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sequence.has_begun() {
+            let pressed = self.popup_hotkey(event, window, cx);
+            self.run(pressed, window, cx);
+        }
+    }
+
+    /// A key that nothing in the window took.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.id;
+        // Escape closes what is open in the window first.
+        let escape = event.keystroke.key == "escape";
+        let closed = escape
+            && (self.main)
+                .update(cx, |main, cx| main.dialog_escape(id, cx))
+                .unwrap_or_default();
+        if closed {
+            self.sequence.reset();
+            return;
+        }
+        let pressed = self.popup_hotkey(event, window, cx);
+        // Other windows have Escape for this only.
+        if escape && pressed.is_none() {
+            window.remove_window();
+            cx.stop_propagation();
+        }
+        let modifiers = event.keystroke.modifiers;
+        let copies = event.keystroke.key == "c"
+            && (modifiers.control || modifiers.platform)
+            && !modifiers.alt
+            && !modifiers.shift;
+        // Ctrl+C with no box focused: the selected messages.
+        if !self.run(pressed, window, cx) && copies {
+            let _ = (self.main).update(cx, |main, cx| main.copy_dialog_selection(id, cx));
+        }
+    }
+
+    /// Does what the hotkey asks for. `false`: the key was none.
+    fn run(
+        &mut self,
+        pressed: Option<PressedInPopup>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = self.id;
+        match pressed {
+            None | Some(PressedInPopup::Nothing) => return false,
+            Some(PressedInPopup::Run(PopupHotkey::Close)) => window.remove_window(),
+            Some(PressedInPopup::Run(hotkey)) => {
+                let _ = (self.main).update(cx, |main, cx| main.dialog_hotkey(id, hotkey, cx));
+            }
+            Some(PressedInPopup::Taken) => {}
+        }
+        cx.stop_propagation();
+        true
+    }
+
+    /// The popup window hotkeys (`UserInfoPopup`'s and
+    /// `ReplyThreadPopup`'s `addShortcuts`). `None`: this window has none.
+    fn popup_hotkey(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PressedInPopup> {
+        let main = self.main.upgrade()?;
+        let main = main.read(cx);
+        let hotkeys = main.dialog_hotkeys(self.id)?;
+        let typing = !self.focus.is_focused(window);
+        let key = PressedKey::in_window(event, window, typing);
+        // While it asks something, keys are the answer.
+        let Some(key) = key.filter(|_| !main.dialog_asks(self.id)) else {
+            self.sequence.reset();
+            return Some(PressedInPopup::Nothing);
+        };
+        let pressed = (self.sequence).press_in_popup(hotkeys, key.press(), event.is_held, typing);
+        Some(pressed)
     }
 }
 
 impl Render for DialogRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !std::mem::replace(&mut self.focused, true) {
+        // At first, and when the text field that had the keys is gone.
+        let refocus = self
+            .main
+            .update(cx, |main, _| main.dialog_refocuses(self.id));
+        if refocus.unwrap_or_default() || window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
+        }
+        if !window.is_window_active() {
+            self.sequence.reset();
         }
         let id = self.id;
         let content = self
@@ -172,33 +288,16 @@ impl Render for DialogRoot {
             .update(cx, |main, cx| main.menu_overlay(Some(id), window, cx))
             .ok()
             .flatten();
+        let zoom = (self.main)
+            .update(cx, |_, cx| ChatWindow::zoom_wheel(None, cx))
+            .ok();
         div()
             .size_full()
             .relative()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                // Ctrl+C with no box focused: the selected messages.
-                if event.keystroke.key == "c"
-                    && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
-                {
-                    let id = this.id;
-                    let _ = this
-                        .main
-                        .update(cx, |main, cx| main.copy_dialog_selection(id, cx));
-                    return;
-                }
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                let id = this.id;
-                let close = this
-                    .main
-                    .update(cx, |main, cx| main.dialog_escape(id, cx))
-                    .unwrap_or(true);
-                if close {
-                    window.remove_window();
-                }
-            }))
+            .capture_key_down(cx.listener(Self::capture_key_down))
+            .on_key_down(cx.listener(Self::key_down))
+            .children(zoom)
             .child(content)
             .children(menu)
     }
@@ -233,6 +332,7 @@ impl ChatWindow {
                 window: None,
                 title: title.clone(),
                 rounded,
+                refocus: false,
                 dialog,
             },
         );
@@ -360,28 +460,69 @@ impl ChatWindow {
         })
     }
 
-    /// Escape in a dialog: `true` closes it, unless something inside it
-    /// takes the key first.
+    /// Whether the dialog's window takes the keys back from a text field
+    /// in it that is hidden now.
+    fn dialog_refocuses(&mut self, id: u64) -> bool {
+        let open = self.dialogs.open.get_mut(&id);
+        open.is_some_and(|open| std::mem::take(&mut open.refocus))
+    }
+
+    /// The popup window hotkeys the dialog has.
+    fn dialog_hotkeys(&self, id: u64) -> Option<&[Hotkey]> {
+        match &self.dialogs.open.get(&id)?.dialog {
+            Dialog::UserCard(_) => Some(&self.hotkeys.popup.user_card),
+            Dialog::Thread(_) => Some(&self.hotkeys.popup.reply_window),
+            Dialog::Search(_) | Dialog::ChatterList(_) | Dialog::Followed(_) => None,
+        }
+    }
+
+    /// Whether a menu or a question in the dialog waits for an answer.
+    fn dialog_asks(&self, id: u64) -> bool {
+        self.menu.as_ref().is_some_and(|m| m.dialog == Some(id))
+            || matches!(
+                self.dialogs.open.get(&id).map(|open| &open.dialog),
+                Some(Dialog::UserCard(card)) if card.asking() || card.menu_open()
+            )
+    }
+
+    fn dialog_hotkey(&mut self, id: u64, hotkey: PopupHotkey, cx: &mut Context<Self>) {
+        match (hotkey, self.dialogs.get_mut(id)) {
+            (PopupHotkey::Pin, Some(Dialog::UserCard(card))) => card.toggle_pinned(),
+            (PopupHotkey::Pin, Some(Dialog::Thread(thread))) => thread.toggle_pinned(),
+            (PopupHotkey::ScrollPage { up }, Some(dialog)) => {
+                let Some(messages) = dialog.messages() else {
+                    return;
+                };
+                super::wheel::scroll_page(messages.list, up);
+            }
+            (PopupHotkey::Moderate(arguments), Some(Dialog::UserCard(card))) => {
+                match self.session.card_hotkey(card.info(), &arguments) {
+                    Ok(CardAction::ConfirmBan) => card.ask_ban(),
+                    Ok(action) => self.card_action(action, cx),
+                    Err(err) => tracing::warn!("{err}"),
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Escape closes what is open in the dialog. `false`: nothing was.
     fn dialog_escape(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
         // A message's menu closes first.
-        if self.menu.as_ref().is_some_and(|m| m.dialog == Some(id)) {
-            self.menu = None;
+        let menu = self.menu.take_if(|menu| menu.dialog == Some(id));
+        let closed = menu.is_some()
+            || match self.dialogs.get_mut(id) {
+                Some(Dialog::UserCard(card)) => !card.escape(),
+                Some(Dialog::Followed(followed)) => !followed.escape(),
+                Some(Dialog::Search(_) | Dialog::ChatterList(_) | Dialog::Thread(_)) | None => {
+                    false
+                }
+            };
+        if closed {
             cx.notify();
-            return false;
         }
-        match self.dialogs.get_mut(id) {
-            Some(Dialog::UserCard(card)) => {
-                let close = card.escape();
-                cx.notify();
-                close
-            }
-            Some(Dialog::Followed(followed)) => {
-                let close = followed.escape();
-                cx.notify();
-                close
-            }
-            Some(Dialog::Search(_) | Dialog::ChatterList(_) | Dialog::Thread(_)) | None => true,
-        }
+        closed
     }
 
     fn dialog_closes_on_focus_loss(&mut self, id: u64) -> bool {

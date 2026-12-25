@@ -3,7 +3,6 @@
 //! there are and most of what they do is shared with egui in
 //! `chatterino_session::split_menu`.
 
-use chatterino_core::Message;
 use chatterino_core::layout::{Split, SplitId};
 use chatterino_core::split_menu::{MenuAction, MenuEntry};
 use chatterino_session::pinned::{PinMenuPick, UNPIN_AFTER};
@@ -341,14 +340,6 @@ impl ChatWindow {
                 self.toggle_overlay_inertia(id, arg.as_deref(), cx);
             }
             SplitCommand::SetFilters => self.open_filter_picker(id, cx),
-        }
-    }
-
-    /// A system message in the split's channel.
-    pub(super) fn split_notice(&mut self, split: SplitId, text: &str) {
-        let name = self.split_by_id(split).and_then(split_channel_name);
-        if let Some(channel) = name.and_then(|name| self.session.state.channel_mut(&name)) {
-            channel.push(Message::system(text));
         }
     }
 

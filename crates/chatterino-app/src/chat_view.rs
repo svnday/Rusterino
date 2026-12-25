@@ -32,6 +32,7 @@ use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
 use chatterino_core::multi_channel::Marks;
 use chatterino_core::pause::{self, PauseReason, Pauses};
 use chatterino_core::platform::{self, Platform};
+use chatterino_core::selection::{EndRows, follow_ends};
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
@@ -40,6 +41,7 @@ use chatterino_core::{
 };
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
+use chatterino_session::names::Names;
 use chatterino_session::people::Sender;
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use chatterino_settings::{Settings, keys};
@@ -175,7 +177,11 @@ pub enum ChatAction {
     JumpToChannel(String),
     /// "Go to message" (`WindowManager::scrollToMessage`, or the view's
     /// own split): scroll a split showing the message's channel to it.
-    GoToMessage { message_id: String },
+    /// `seq` is the message's number, unless a link says only its ID.
+    GoToMessage {
+        message_id: String,
+        seq: Option<u64>,
+    },
     /// A moderation button was clicked (`Link::UserAction`): run its
     /// command with the message's `{user.name}`, `{msg.id}` and
     /// `{msg.text}`.
@@ -384,7 +390,7 @@ impl PaintOptions {
 
 /// Settings that change how emotes and links are laid out
 /// (`emoteScale`, `enableEmoteImages`, `lowercaseDomains`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ElementOptions {
     pub emote_scale: f32,
     /// `MessageElementFlag::EmoteImages`: without it emotes are their names.
@@ -407,8 +413,8 @@ pub struct ElementOptions {
     /// `collpseMessagesMinLines`: chat messages longer than this many
     /// lines are cut off; 0 never.
     pub collapse_lines: i32,
-    /// `usernameDisplayMode`: how chat names show.
-    pub name_mode: chatterino_core::pinned::NameMode,
+    /// `usernameDisplayMode` and the nicknames: how chat names show.
+    pub names: Names,
 }
 
 impl Default for ElementOptions {
@@ -424,13 +430,13 @@ impl Default for ElementOptions {
             twitch_gif_scale: 1.0,
             wrap_ascii_art: false,
             collapse_lines: 0,
-            name_mode: Default::default(),
+            names: Names::default(),
         }
     }
 }
 
 impl ElementOptions {
-    pub fn from_settings(settings: &Settings) -> Self {
+    pub fn new(settings: &Settings, names: &Names) -> Self {
         Self {
             emote_scale: settings.get(&keys::EMOTE_SCALE),
             emote_images: settings.get(&keys::ENABLE_EMOTE_IMAGES),
@@ -442,7 +448,7 @@ impl ElementOptions {
             twitch_gif_scale: settings.get(&keys::TWITCH_GIF_SCALE),
             wrap_ascii_art: settings.get(&keys::WRAP_ASCII_ART),
             collapse_lines: settings.get(&keys::COLLPSE_MESSAGES_MIN_LINES),
-            name_mode: chatterino_session::pinned::name_mode(settings),
+            names: names.clone(),
         }
     }
 }
@@ -489,8 +495,9 @@ struct SplitView {
     /// different one means the user scrolled.
     expected_start: Option<f32>,
     /// "Go to message" (`scrollToMessageLayout`): the message to scroll
-    /// to the top of the view, and frames left to try.
-    jump: Option<(String, u8)>,
+    /// to the top of the view, its number, if known, and frames left to
+    /// try.
+    jump: Option<(String, Option<u64>, u8)>,
     /// The message flashing after "Go to message" (`highlightedMessage_`)
     /// and when the flash began, set once it's drawn.
     flash: Option<(String, Option<f64>)>,
@@ -717,6 +724,10 @@ impl Layout {
 #[derive(Default)]
 struct SelectState {
     selection: Selection,
+    /// The rows of its ends in the list as it is.
+    rows: EndRows,
+    /// How many rows at the top never leave the list.
+    fixed: usize,
     /// `isLeftMouseDown_`: dragging selects characters.
     left_down: bool,
     /// `isDoubleClick_`: dragging selects whole words.
@@ -739,6 +750,40 @@ struct SelectState {
     pressed_on: Option<u64>,
     /// A left press set the selection anew; [`ChatView::take_new_selection`].
     renewed: bool,
+}
+
+impl SelectState {
+    /// Finds the selection again after the list changed. One that is over
+    /// ends the drag that made it, too. The first `fixed` rows never leave.
+    fn follow(&mut self, channel: &Channel, index: &MessageIndex, fixed: usize) {
+        self.fixed = fixed;
+        let dragging = self.left_down || self.double_click;
+        if self.selection.is_empty() && !dragging {
+            return;
+        }
+        let Selection { start, end } = &mut self.selection;
+        let mut ends = [start.seq, end.seq];
+        let row = |seq| index.find(seq);
+        match follow_ends(&mut ends, self.rows, row, Some(channel), fixed) {
+            Some(rows) => {
+                [start.seq, end.seq] = ends;
+                self.rows = rows;
+            }
+            None => {
+                self.selection = Selection::default();
+                self.left_down = false;
+                self.double_click = false;
+            }
+        }
+        let word = &mut self.double_click_selection;
+        if self.double_click
+            && index.find(word.start.seq).is_none()
+            && let Some(now) = channel.replacement_of(word.start.seq)
+        {
+            word.start.seq = now;
+            word.end.seq = now;
+        }
+    }
 }
 
 /// Where a pointer is in a view: a message, its layout and the position
@@ -824,6 +869,9 @@ pub struct ChatView {
     menu: Option<MenuTarget>,
     /// Per split, the text selection and the mouse state making it.
     selections: HashMap<u64, SelectState>,
+    /// The rows at the top that stay when messages leave there: the start
+    /// of a reply thread.
+    pub fixed_rows: usize,
     /// `fadeMessageHistory`: draw history from recent-messages faded.
     pub fade_history: bool,
     pub paint: PaintOptions,
@@ -926,6 +974,7 @@ impl Default for ChatView {
             badge_options: BadgeOptions::default(),
             menu: None,
             selections: HashMap::new(),
+            fixed_rows: 0,
             fade_history: false,
             paint: PaintOptions::default(),
             color_usernames: true,
@@ -1025,9 +1074,9 @@ impl ChatView {
 
     /// Uses new emote and link settings, laying messages out again if they
     /// changed.
-    pub fn set_element_options(&mut self, options: ElementOptions) {
-        if options != self.elements {
-            self.elements = options;
+    pub fn set_element_options(&mut self, options: &ElementOptions) {
+        if *options != self.elements {
+            self.elements = options.clone();
             self.splits.clear();
         }
     }
@@ -1065,10 +1114,11 @@ impl ChatView {
 
     /// `ChannelView::scrollToMessageId`: scrolls `split` to the message
     /// and flashes it. Whether the split's channel has it is for the
-    /// caller to know (`Channel::find_message`).
-    pub fn scroll_to_message(&mut self, split: u64, id: &str) {
+    /// caller to know (`Channel::find_message`). One that is only on disk
+    /// is found by its number.
+    pub fn scroll_to_message(&mut self, split: u64, id: &str, seq: Option<u64>) {
         let view = self.views.entry(split).or_default();
-        view.jump = Some((id.to_owned(), 4));
+        view.jump = Some((id.to_owned(), seq, 4));
         view.flash = Some((id.to_owned(), None));
     }
 
@@ -1146,7 +1196,7 @@ impl ChatView {
         self.set_reply_options(main.replies);
         self.set_header_options(main.headers);
         self.set_timestamp_options(&main.timestamps);
-        self.set_element_options(main.elements);
+        self.set_element_options(&main.elements);
         self.set_hidden_messages(main.hidden);
         self.set_badge_options(main.badge_options);
         self.set_my_login(main.my_login.as_deref());
@@ -1174,6 +1224,11 @@ impl ChatView {
         self.selections
             .get_mut(&split)
             .is_some_and(|s| std::mem::take(&mut s.renewed))
+    }
+
+    /// Ends the selection in `split`, which shows other messages now.
+    pub fn clear_selection(&mut self, split: u64) {
+        self.selections.remove(&split);
     }
 
     /// Hides the messages a split shows now; new ones still appear
@@ -1390,7 +1445,7 @@ impl ChatView {
                     headers: self.headers,
                     show_timestamps,
                     timestamp_format: &self.timestamps.format,
-                    elements: self.elements,
+                    elements: &self.elements,
                     hidden: self.hidden,
                     moderation_actions: if moderation {
                         &self.moderation_actions
@@ -1421,7 +1476,10 @@ impl ChatView {
                 });
                 // Lay out what's in view, keeping it still while real
                 // heights replace guesses.
-                let follow = viewport.max.y >= view.memory.total - 1.0;
+                // The bottom is where it was last frame: a view that got
+                // smaller since then still starts there.
+                let follow = viewport.max.y >= view.memory.total - 1.0
+                    || viewport.min.y >= view.last_max - 1.0;
                 let expanded = &view.expanded;
                 let settled = message_view::settle(
                     &mut view.index,
@@ -1499,10 +1557,11 @@ impl ChatView {
                 }
                 // "Go to message": the message at the top of the view, or
                 // as far down as the view goes.
-                if let Some((id, tries)) = &mut view.jump {
+                if let Some((id, seq, tries)) = &mut view.jump {
                     let target = view
                         .index
                         .key_of_id(channel, id)
+                        .or(*seq)
                         .and_then(|key| view.index.find(key));
                     if let Some(i) = target {
                         let bottom = (view.index.total_height() - viewport.height()).max(0.0);
@@ -1545,7 +1604,9 @@ impl ChatView {
                 // egui only draws the bar when the messages don't fit.
                 let scrollbar =
                     !self.overlay && !self.paint.hide_scrollbar && total > viewport.height();
-                let copy = handle_selection(ctx.ui, rect, &order, cache, select, split, scrollbar);
+                select.follow(channel, index, self.fixed_rows);
+                let copy =
+                    handle_selection(ctx.ui, rect, &order, index, cache, select, split, scrollbar);
                 let double_clicked = std::mem::take(&mut select.double_clicked);
                 // `mousePressEvent`: with "Double click to open links" a
                 // press pauses the chat briefly.
@@ -1559,15 +1620,8 @@ impl ChatView {
                     );
                 }
                 if copy {
-                    let text = full_selection_text(
-                        &select.selection,
-                        index,
-                        channel,
-                        cache,
-                        &mut ctx,
-                        key,
-                        expanded,
-                    );
+                    let text =
+                        full_selection_text(select, index, channel, cache, &mut ctx, key, expanded);
                     ctx.ui.ctx().copy_text(text);
                 }
                 let painter = ctx.ui.painter_at(ctx.ui.clip_rect());
@@ -1585,6 +1639,7 @@ impl ChatView {
                 let fade_history = self.fade_history;
                 let backgrounds = self.paint;
                 let last_read = view.last_read;
+                let selected = select.selection.span(select.rows, select.fixed);
                 let clients = client_view();
                 // Channel::shouldIgnoreHighlights, as in the layout.
                 let ignore_highlights =
@@ -1646,8 +1701,8 @@ impl ChatView {
                         let frame = animation.frame(img);
                         painter.image(frame.texture, icon, frame.uv, Color32::WHITE);
                     }
-                    let selected = selection::last_index(&layout.sels);
-                    let selected = select.selection.range_in(seq, selected);
+                    let selected = selected
+                        .and_then(|span| span.range_in(i, selection::last_index(&layout.sels)));
                     for item in &layout.items {
                         match item {
                             Item::Text {
@@ -1925,7 +1980,10 @@ impl ChatView {
                         // `Link::JumpToMessage`: this view's split, or the
                         // split a search or popup belongs to.
                         Some(ElementLink::JumpToMessage(message_id)) => {
-                            actions.push(ChatAction::GoToMessage { message_id });
+                            actions.push(ChatAction::GoToMessage {
+                                message_id,
+                                seq: None,
+                            });
                         }
                         // The chat may have moved since the button was
                         // pressed, and it is about whoever is under it.
@@ -1985,13 +2043,7 @@ impl ChatView {
                         };
                         let selection = (!select.selection.is_empty()).then(|| {
                             full_selection_text(
-                                &select.selection,
-                                index,
-                                channel,
-                                cache,
-                                &mut ctx,
-                                key,
-                                expanded,
+                                select, index, channel, cache, &mut ctx, key, expanded,
                             )
                         });
                         *menu = Some(MenuTarget {
@@ -2344,7 +2396,10 @@ fn context_menu(
         && let Some(id) = msg.id.as_ref().map(ToString::to_string)
         && ui.button("Go to message").clicked()
     {
-        actions.push(ChatAction::GoToMessage { message_id: id });
+        actions.push(ChatAction::GoToMessage {
+            message_id: id,
+            seq: Some(msg.seq),
+        });
         ui.close();
     }
     if !place.activity.is_empty() {
@@ -2489,30 +2544,10 @@ struct CopyTexts {
     full: String,
 }
 
-/// `ChannelView::getSelectedText`: the selected part of each message,
-/// one per line.
-fn selected_text(
-    selection: &Selection,
-    order: &[(u64, f32)],
-    cache: &HashMap<u64, Layout>,
-) -> String {
-    let mut lines = Vec::new();
-    for (seq, _) in order {
-        let Some(layout) = cache.get(seq) else {
-            continue;
-        };
-        let last = selection::last_index(&layout.sels);
-        if let Some((from, to)) = selection.range_in(*seq, last) {
-            lines.push(layout.text(from, to, CopyMode::Everything));
-        }
-    }
-    lines.join("\n")
-}
-
-/// The selected text, laying out selected messages that are out of view
-/// for it.
+/// `ChannelView::getSelectedText`: the selected part of each message, one
+/// per line, laying out selected messages that are out of view for it.
 fn full_selection_text(
-    selection: &Selection,
+    select: &SelectState,
     index: &MessageIndex,
     channel: &Channel,
     cache: &mut HashMap<u64, Layout>,
@@ -2520,20 +2555,26 @@ fn full_selection_text(
     key: (u32, u64),
     expanded: &HashSet<u64>,
 ) -> String {
-    let (min, max) = (selection.min().seq, selection.max().seq);
-    let mut order = Vec::new();
-    for i in 0..index.len() {
-        let seq = index.seq(i);
-        order.push((seq, 0.0));
-        if (min..=max).contains(&seq)
-            && cache.get(&seq).is_none_or(|l| l.key != key)
-            && let Some(msg) = index.message(channel, i)
+    let Some(span) = select.selection.span(select.rows, select.fixed) else {
+        return String::new();
+    };
+    let mut lines = Vec::new();
+    for row in span.rows() {
+        let seq = index.seq(row);
+        if cache.get(&seq).is_none_or(|l| l.key != key)
+            && let Some(msg) = index.message(channel, row)
         {
             ctx.expand = expanded.contains(&seq);
             cache.insert(seq, ctx.layout(&msg, key));
         }
+        let Some(layout) = cache.get(&seq) else {
+            continue;
+        };
+        if let Some((from, to)) = span.range_in(row, selection::last_index(&layout.sels)) {
+            lines.push(layout.text(from, to, CopyMode::Everything));
+        }
     }
-    selected_text(selection, &order, cache)
+    lines.join("\n")
 }
 
 /// The message under `p` (absolute), if any.
@@ -2565,10 +2606,12 @@ fn selection_owner_id() -> egui::Id {
 /// (`copySelectedText`). Presses and releases are taken from the input
 /// events, in order, so that a quick double click within one frame still
 /// counts.
+#[allow(clippy::too_many_arguments)]
 fn handle_selection(
     ui: &egui::Ui,
     rect: Rect,
     order: &[(u64, f32)],
+    index: &MessageIndex,
     cache: &HashMap<u64, Layout>,
     state: &mut SelectState,
     split: u64,
@@ -2597,6 +2640,7 @@ fn handle_selection(
         )
     });
     let double_delay = ctx.options(|o| o.input_options.max_double_click_delay);
+    let before = state.selection;
     let mut clip = ui.clip_rect();
     // The scrollbar floats over the messages' right edge; pressing it
     // drags the bar and must not start a selection (in C++ it is its own
@@ -2641,8 +2685,13 @@ fn handle_selection(
                 SelectionItem::new(hit.seq, start),
                 SelectionItem::new(hit.seq, end),
             );
-            state.selection = state.double_click_selection.union(&word);
+            state.selection = state
+                .double_click_selection
+                .union(&word, |seq| index.find(seq));
         }
+    }
+    if state.selection != before || state.left_down || state.double_click {
+        state.rows = state.selection.rows(|seq| index.find(seq));
     }
 
     // Ctrl+C copies the selection of the view last clicked, unless a text
@@ -3075,7 +3124,7 @@ struct LayoutCtx<'a> {
     /// while live) and the `timestampFormat` every timestamp uses.
     show_timestamps: bool,
     timestamp_format: &'a str,
-    elements: ElementOptions,
+    elements: &'a ElementOptions,
     hidden: HiddenMessages,
     /// The buttons to put in front of messages; empty outside moderation
     /// mode.
@@ -3384,7 +3433,7 @@ impl LayoutCtx<'_> {
 
     /// `MessageBuilder::parseThread`: the curve, "Replying to", the
     /// parent's name and its text cut to one line, then a line break.
-    fn reply_context_line(&self, lines: &mut Lines, reply: &Reply) {
+    fn reply_context_line(&self, lines: &mut Lines, msg: &Message, reply: &Reply) {
         let colors = self.colors;
         let small = self.fonts.small.clone();
         let height = self.galley_in("Ag".into(), colors.text, &small).size().y;
@@ -3408,7 +3457,8 @@ impl LayoutCtx<'_> {
             &small,
         );
         if !reply.name.is_empty() {
-            let name = format!("@{}{}", reply.name, if reply.is_action { "" } else { ":" });
+            let name = self.elements.names.replied_to(msg, reply);
+            let name = format!("@{name}{}", if reply.is_action { "" } else { ":" });
             let color = reply.color.map_or(colors.text, rgb);
             let link = Some(ElementLink::UserInfo(reply.login.clone()));
             self.text_with_link(lines, &name, color, true, link, &small);
@@ -3819,7 +3869,7 @@ impl LayoutCtx<'_> {
             && msg.kind == MessageKind::Chat
             && let Some(reply) = &msg.reply
         {
-            self.reply_context_line(&mut lines, reply);
+            self.reply_context_line(&mut lines, msg, reply);
         }
         // TimestampElement draws in the system color.
         let timestamp = self.fonts.timestamp.clone();
@@ -3868,7 +3918,7 @@ impl LayoutCtx<'_> {
             // Usernames are `ChatMediumBold`.
             let bold = self.fonts.bold.clone();
             let user = msg.card_user();
-            let shown = msg.shown_name(self.elements.name_mode);
+            let shown = self.elements.names.shown(msg);
             if let Some(to) = &msg.rare.whisper_to {
                 // appendUsername for a received whisper: `sender -> me:`,
                 // the sender linked as Link::UserWhisper.
@@ -4992,6 +5042,110 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_at_the_bottom_stays_there_when_its_size_or_the_zoom_changes() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut channel = Channel::with_limit("forsen", 100);
+        for i in 0..40 {
+            let words = "some words that wrap differently ".repeat(1 + i % 5);
+            channel.push(Message::system(&words));
+        }
+        // Whether the chat still shows its newest message once it is drawn
+        // smaller, after it was scrolled up by `wheel`.
+        let stays = |size: Vec2, zoom: f32, wheel: f32| {
+            let ctx = egui::Context::default();
+            let mut images = cost::test_images(&ctx, &rt, "cv-resize-test");
+            let badges = Badges::default();
+            let mut view = ChatView::default();
+            let mut time = 0.0;
+            let mut frames = |size: Vec2, wheel: f32| {
+                for _ in 0..10 {
+                    time += 0.1;
+                    let mut events = vec![egui::Event::PointerMoved(pos2(50.0, 50.0))];
+                    if wheel != 0.0 {
+                        events.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, wheel),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                            source: egui::MouseWheelSource::Unknown,
+                        });
+                    }
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+                    });
+                    out.textures_delta.clear();
+                }
+                view.views[&1].at_bottom.is_some()
+            };
+            let big = vec2(400.0, 300.0);
+            frames(big, 0.0);
+            assert_eq!(frames(big, wheel), wheel == 0.0);
+            ctx.set_zoom_factor(zoom);
+            frames(size, 0.0)
+        };
+        assert!(stays(vec2(300.0, 200.0), 1.0, 0.0));
+        assert!(stays(vec2(400.0, 200.0), 1.0, 0.0));
+        assert!(stays(vec2(500.0, 200.0), 1.0, 0.0));
+        assert!(stays(vec2(400.0, 300.0), 1.3, 0.0));
+        assert!(stays(vec2(400.0, 300.0), 0.8, 0.0));
+        // One that was scrolled up doesn't jump down.
+        assert!(!stays(vec2(300.0, 200.0), 1.0, 30.0));
+        assert!(!stays(vec2(400.0, 300.0), 1.3, 30.0));
+    }
+
+    #[test]
+    fn a_chat_at_the_bottom_stays_there_when_zoomed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = cost::test_images(&ctx, &rt, "cv-zoom-test");
+        let badges = Badges::default();
+        let mut view = ChatView::default();
+        let state = youtube_chat(40);
+        let mut time = 0.0;
+        // Scrolled up, it keeps its place instead.
+        for (zoom, wheel, bottom) in [
+            (1.0, 0.0, true),
+            (1.3, 0.0, true),
+            (0.8, 0.0, true),
+            (0.8, 30.0, false),
+            (1.3, 0.0, false),
+        ] {
+            ctx.set_zoom_factor(zoom);
+            for frame in 0..20 {
+                time += 0.1;
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0) / zoom);
+                let mut input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pos2(50.0, 50.0))],
+                    ..Default::default()
+                };
+                if frame == 0 && wheel != 0.0 {
+                    input.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, wheel),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                        source: egui::MouseWheelSource::Unknown,
+                    });
+                }
+                let mut out = ctx.run_ui(input, |ui| {
+                    let channel = state.channel(YOUTUBE).unwrap();
+                    view.show(ui, 1, channel, &mut images, &badges, 0, None);
+                });
+                out.textures_delta.clear();
+            }
+            assert_eq!(view.views[&1].at_bottom.is_some(), bottom, "at {zoom}");
+        }
+    }
+
+    #[test]
     fn a_moderation_button_needs_press_and_release_on_the_same_message() {
         let mut state = youtube_chat(20);
         let extra = youtube_chat(1).channel(YOUTUBE).unwrap().messages[0].clone();
@@ -5842,6 +5996,12 @@ mod cost {
 
     /// Selects a one-message view's whole message and copies it.
     fn copy_all(view: &mut ChatView, channel: &Channel) -> String {
+        copy_dragged(view, channel, 0, 0)
+    }
+
+    /// Drags from the start of row `from` to the end of row `to`, both on
+    /// screen, and copies what that selects.
+    fn copy_dragged(view: &mut ChatView, channel: &Channel, from: usize, to: usize) -> String {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ctx = egui::Context::default();
         let mut images = test_images(&ctx, &rt, "cv-test");
@@ -5867,8 +6027,9 @@ mod cost {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let end = view.views[&1].index.top(1);
-        let (from, to) = (pos2(1.0, 2.0), pos2(399.0, end - 2.0));
+        let index = &view.views[&1].index;
+        let from = pos2(1.0, index.top(from) + 2.0);
+        let to = pos2(399.0, index.top(to + 1) - 2.0);
         frame(
             view,
             vec![egui::Event::PointerMoved(from), button(from, true)],
@@ -5882,6 +6043,293 @@ mod cost {
                 _ => None,
             })
             .expect("copied the message")
+    }
+
+    /// The numbers of the "lineN" lines in copied text.
+    fn copied_lines(text: &str) -> Vec<usize> {
+        let line = |l: &str| l.rsplit_once("line")?.1.trim().parse().ok();
+        text.lines().filter_map(line).collect()
+    }
+
+    /// The history of the chat that loads second has lower numbers than
+    /// all of the first one's, whose messages it lies between.
+    #[test]
+    fn selects_the_rows_between_the_ends_in_a_merged_split() {
+        use chatterino_core::multi_channel::{IndicatorMode, MultiChannel};
+        let line = |i: usize| {
+            let mut msg = Message::system(&format!("line{i}"));
+            msg.time += chrono::TimeDelta::seconds(i as i64);
+            msg
+        };
+        let history = |name: &str, first: usize| {
+            let mut channel = Channel::with_limit(name, 100);
+            channel.add_messages_at_start((first..12).step_by(2).map(line).collect());
+            channel
+        };
+        let chats = [history("a", 0), history("b", 1)];
+        let mut multi =
+            MultiChannel::new(vec!["a".into(), "b".into()], IndicatorMode::default(), 0);
+        multi.sync(|name| chats.iter().find(|c| c.name == name));
+        let copy = |from, to| {
+            copied_lines(&copy_dragged(
+                &mut ChatView::default(),
+                &multi.channel,
+                from,
+                to,
+            ))
+        };
+        // Both ends in one chat, then in each.
+        assert_eq!(copy(4, 8), [4, 5, 6, 7, 8]);
+        assert_eq!(copy(4, 7), [4, 5, 6, 7]);
+        assert_eq!(copy(5, 8), [5, 6, 7, 8]);
+    }
+
+    /// History that fills the gap of a reconnect has the newest numbers,
+    /// in the middle of the chat.
+    #[test]
+    fn selects_the_rows_between_the_ends_across_filled_in_history() {
+        let line = |i: usize| {
+            let mut msg = chat_message(&format!("line{i}"));
+            msg.id = Some(format!("id{i}").into());
+            msg.time = chrono::Local::now() + chrono::TimeDelta::seconds(i as i64);
+            msg
+        };
+        let mut channel = Channel::with_limit("forsen", 100);
+        for i in [0, 1, 4, 5] {
+            channel.push(line(i));
+        }
+        channel.fill_in_missing_messages(vec![line(2), line(3)]);
+        let copy =
+            |from, to| copied_lines(&copy_dragged(&mut ChatView::default(), &channel, from, to));
+        assert_eq!(copy(1, 4), [1, 2, 3, 4]);
+        assert_eq!(copy(1, 2), [1, 2]);
+        assert_eq!(copy(3, 5), [3, 4, 5]);
+    }
+
+    /// A view with a pointer, for a chat that goes on meanwhile.
+    struct Screen {
+        images: ImageStore,
+        ctx: egui::Context,
+        view: ChatView,
+        _rt: tokio::runtime::Runtime,
+    }
+
+    impl Screen {
+        fn new() -> Self {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let ctx = egui::Context::default();
+            Self {
+                images: test_images(&ctx, &rt, "cv-test"),
+                ctx,
+                view: ChatView::default(),
+                _rt: rt,
+            }
+        }
+
+        /// Draws the chat, without the lines `hide` is in; returns what
+        /// was copied.
+        fn frame(
+            &mut self,
+            channel: &Channel,
+            hide: Option<&str>,
+            events: Vec<egui::Event>,
+        ) -> Option<String> {
+            let includes = |m: &Message| hide.is_none_or(|hide| !m.text.contains(hide));
+            let filter = hide.map(|_| (&includes as &dyn Fn(&Message) -> bool, 1));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let badges = Badges::default();
+            let mut out = self.ctx.run_ui(input, |ui| {
+                self.view
+                    .show(ui, 1, channel, &mut self.images, &badges, 0, filter);
+            });
+            out.textures_delta.clear();
+            let mut commands = out.platform_output.commands.into_iter();
+            commands.find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+        }
+
+        fn button(&mut self, channel: &Channel, at: Pos2, pressed: bool) {
+            let button = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(channel, None, vec![egui::Event::PointerMoved(at), button]);
+        }
+
+        fn move_to(&mut self, channel: &Channel, at: Pos2) {
+            self.frame(channel, None, vec![egui::Event::PointerMoved(at)]);
+        }
+
+        /// The start of row `row`.
+        fn start_of(&self, row: usize) -> Pos2 {
+            pos2(1.0, self.view.views[&1].index.top(row) + 2.0)
+        }
+
+        /// The end of row `row`.
+        fn end_of(&self, row: usize) -> Pos2 {
+            pos2(399.0, self.view.views[&1].index.top(row + 1) - 2.0)
+        }
+
+        /// Drags over the rows `from` to `to` of a chat drawn anew.
+        fn drag(&mut self, channel: &Channel, from: usize, to: usize) {
+            for _ in 0..3 {
+                self.frame(channel, None, vec![]);
+            }
+            let (from, to) = if from <= to {
+                (self.start_of(from), self.end_of(to))
+            } else {
+                (self.end_of(from), self.start_of(to))
+            };
+            self.button(channel, from, true);
+            self.move_to(channel, to);
+            self.button(channel, to, false);
+        }
+
+        fn copy(&mut self, channel: &Channel, hide: Option<&str>) -> Option<String> {
+            self.frame(channel, hide, vec![egui::Event::Copy])
+        }
+    }
+
+    /// A line whose time is always as wide.
+    fn system_line(i: usize) -> Message {
+        let mut line = Message::system(&format!("line{i}"));
+        line.time = line_time();
+        line
+    }
+
+    fn line_time() -> chrono::DateTime<chrono::Local> {
+        let time = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2024, 5, 6, 15, 4, 9);
+        time.single().unwrap()
+    }
+
+    /// Lines 0 to 2, a timeout, and lines 4 and 5.
+    fn chat_with_a_timeout() -> Channel {
+        let mut channel = Channel::with_limit("forsen", 6);
+        for i in 0..6 {
+            if i == 3 {
+                time_out(&mut channel);
+            } else {
+                channel.push(system_line(i));
+            }
+        }
+        channel
+    }
+
+    /// Times one out, again and again in the same line.
+    fn time_out(channel: &mut Channel) {
+        use chatterino_core::moderation::{TimeoutStackStyle, timeout_message};
+        let line = timeout_message("xqc", Some(600), line_time());
+        channel.add_or_replace_timeout(line, TimeoutStackStyle::StackHard);
+    }
+
+    #[test]
+    fn a_selection_goes_on_to_the_line_in_place_of_its_end() {
+        for (from, to, lines) in [(1, 3, vec![1, 2]), (3, 1, vec![1, 2]), (3, 4, vec![4])] {
+            let mut channel = chat_with_a_timeout();
+            let mut screen = Screen::new();
+            screen.drag(&channel, from, to);
+            for _ in 0..3 {
+                time_out(&mut channel);
+                time_out(&mut channel);
+                let copied = screen.copy(&channel, None).unwrap();
+                assert_eq!(copied_lines(&copied), lines, "{copied:?}");
+                assert!(copied.contains("xqc has been timed out"), "{copied:?}");
+            }
+        }
+    }
+
+    /// A user card or a reply thread makes a channel of what it shows of
+    /// a chat, every time it is drawn.
+    #[test]
+    fn a_selection_in_a_popup_goes_on_to_the_line_in_place_of_its_end() {
+        let mut channel = chat_with_a_timeout();
+        let shown = |channel: &Channel| {
+            let mut shown = Channel::new("forsen");
+            shown.share_replacements_of(channel);
+            shown.messages = channel.messages.clone();
+            shown
+        };
+        let mut screen = Screen::new();
+        screen.drag(&shown(&channel), 3, 1);
+        time_out(&mut channel);
+        let copied = screen.copy(&shown(&channel), None).unwrap();
+        assert_eq!(copied_lines(&copied), [1, 2], "{copied:?}");
+        assert!(copied.contains("timed out"), "{copied:?}");
+    }
+
+    #[test]
+    fn a_drag_goes_on_from_the_line_in_place_of_its_start() {
+        for clicks in [1, 2] {
+            let mut channel = chat_with_a_timeout();
+            let mut screen = Screen::new();
+            screen.drag(&channel, 5, 5);
+            // In the second word of the line.
+            let start = screen.start_of(3) + vec2(75.0, 10.0);
+            for click in 1..=clicks {
+                screen.button(&channel, start, true);
+                if click < clicks {
+                    screen.button(&channel, start, false);
+                }
+            }
+            for row in [4, 5, 4] {
+                time_out(&mut channel);
+                screen.move_to(&channel, screen.start_of(row) + vec2(57.0, 10.0));
+            }
+            let copied = screen.copy(&channel, None).unwrap();
+            let line = copied.lines().next().unwrap();
+            assert!(
+                line.ends_with("been timed out for 10m. (4 times) "),
+                "{copied:?}"
+            );
+            assert_eq!(copied.lines().count(), 2, "{copied:?}");
+            // A double click takes whole words.
+            assert_eq!(copied.starts_with("has"), clicks == 2, "{copied:?}");
+            assert_eq!(copied.ends_with("line4"), clicks == 2, "{copied:?}");
+        }
+    }
+
+    #[test]
+    fn a_selection_whose_start_left_at_the_top_starts_there() {
+        for (from, to) in [(1, 4), (4, 1)] {
+            let mut channel = chat_with_a_timeout();
+            let mut screen = Screen::new();
+            screen.drag(&channel, from, to);
+            for (i, lines) in [(6, vec![1, 2, 4]), (7, vec![2, 4]), (8, vec![4])] {
+                channel.push(system_line(i));
+                let copied = screen.copy(&channel, None).unwrap();
+                assert_eq!(copied_lines(&copied), lines, "{copied:?}");
+            }
+            channel.push(system_line(9));
+            channel.push(system_line(10));
+            assert_eq!(screen.copy(&channel, None), None);
+        }
+    }
+
+    #[test]
+    fn a_selection_ends_when_one_of_its_ends_is_hidden() {
+        for (from, to) in [(2, 4), (4, 2)] {
+            for hide in ["line2", "line4"] {
+                let channel = chat_with_a_timeout();
+                let mut screen = Screen::new();
+                screen.drag(&channel, from, to);
+                assert_eq!(screen.copy(&channel, Some(hide)), None, "{from} {hide}");
+                assert_eq!(screen.copy(&channel, None), None, "{from} {hide}");
+            }
+            // One between them doesn't matter.
+            let channel = chat_with_a_timeout();
+            let mut screen = Screen::new();
+            screen.drag(&channel, from, to);
+            let copied = screen.copy(&channel, Some("xqc")).unwrap();
+            assert_eq!(copied_lines(&copied), [2, 4]);
+        }
     }
 
     fn chat_message(text: &str) -> Message {
@@ -5908,7 +6356,7 @@ mod cost {
         let mut channel = Channel::with_limit("forsen", 10);
         channel.push(msg);
         let mut view = ChatView::default();
-        view.set_element_options(options);
+        view.set_element_options(&options);
         for _ in 0..3 {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
@@ -5932,6 +6380,43 @@ mod cost {
         (sizes, copied)
     }
 
+    /// A nickname stands where the name was, also for a list that changed
+    /// while the message was shown.
+    #[test]
+    fn nicknames_are_drawn() {
+        use chatterino_settings::nicknames::{Nickname, store};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-test");
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("forsen", 10);
+        channel.push(chat_message("hello"));
+        let mut view = ChatView::default();
+        let mut names = Names::default();
+        let mut settings = Settings::in_memory();
+        let mut copied = |list: &[Nickname]| {
+            store(&mut settings, list);
+            names.update(&settings);
+            view.set_element_options(&ElementOptions::new(&settings, &names));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            copy_all(&mut view, &channel)
+        };
+        let real = copied(&[]);
+        assert!(!real.contains("Nick:"), "{real}");
+        let name = chat_message("").sender.display_name.to_string();
+        let nick = copied(&[Nickname::new(&name, "Nick", false, false)]);
+        assert_eq!(nick, real.replace(&format!("{name}:"), "Nick:"));
+        assert!(nick.contains("Nick: hello"), "{nick}");
+        assert_eq!(copied(&[]), real);
+    }
+
     /// `collpseMessagesMinLines` cuts long chat messages off with "...";
     /// a click opens one. Marking a split read puts the last read line
     /// under its newest message.
@@ -5944,9 +6429,8 @@ mod cost {
         let mut channel = Channel::with_limit("forsen", 10);
         channel.push(chat_message(&"word ".repeat(80)));
         let mut view = ChatView::default();
-        view.set_element_options(ElementOptions {
+        view.set_element_options(&ElementOptions {
             collapse_lines: 2,
-            name_mode: Default::default(),
             ..ElementOptions::default()
         });
         let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {
@@ -6310,6 +6794,43 @@ mod cost {
             frame(&mut view, &channel, vec![]);
         }
         assert_ne!(anchor(&view), before);
+    }
+
+    /// "Go to message" for one whose ID is only on disk.
+    #[test]
+    fn goes_to_a_message_on_disk_by_its_number() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-cold-test");
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("c", 5000);
+        channel.use_cold_storage(None, 40);
+        for i in 0..3000 {
+            channel.push(message(i));
+        }
+        let mut view = ChatView::default();
+        let mut frame = |view: &mut ChatView| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut view);
+        }
+        let seq = view.views[&1].index.seq(700);
+        assert!(channel.find_message("m700").is_none());
+        view.scroll_to_message(1, "m700", Some(seq));
+        for _ in 0..6 {
+            frame(&mut view);
+        }
+        let anchor = view.views[&1].memory.anchor;
+        assert_eq!(anchor.map(|(seq, _)| seq), Some(seq));
+        assert!(view.views[&1].jump.is_none());
     }
 
     /// Scrolling up past the messages in memory shows the ones kept on

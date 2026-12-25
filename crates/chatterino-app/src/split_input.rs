@@ -2,8 +2,8 @@
 //!
 //! Ported from `widgets/splits/SplitInput.cpp`, the completion parts of
 //! `widgets/helper/ResizingTextEdit.cpp`,
-//! `widgets/splits/InputCompletionPopup.cpp` and the default "Split input
-//! box" hotkeys in `HotkeyController.cpp`:
+//! `widgets/splits/InputCompletionPopup.cpp`. All but Tab are the "Split
+//! input box" hotkeys of the settings, by default:
 //!
 //! | Keys                              | Action                        |
 //! | --------------------------------- | ----------------------------- |
@@ -29,9 +29,11 @@ use chatterino_core::completion::{
 };
 use chatterino_core::input_history::{HistorySearch, InputHistory, SearchStatus};
 use chatterino_core::{Channel, Message};
+use chatterino_session::hotkeys::{InputHotkey, Pressed, Sequence, input_hotkey};
 use chatterino_session::settings_pages::tabs::Preference;
 use chatterino_session::{Placeholder, message_limit};
 use chatterino_settings::enums::MessageOverflow;
+use chatterino_settings::hotkeys::Hotkey;
 use eframe::egui::{self, Key, Modifiers, vec2};
 
 use crate::emote_popup::EmotePopup;
@@ -103,73 +105,6 @@ fn color_spans(
 enum SpanKind {
     ReplyPrefix,
     Overflow,
-}
-
-/// A key bound to `incremental-search-history` and its arguments.
-#[derive(Debug, Clone)]
-pub struct SearchHotkey {
-    pub combo: chatterino_settings::hotkeys::KeyCombo,
-    pub backwards: bool,
-    pub loop_around: bool,
-}
-
-impl SearchHotkey {
-    /// The split input hotkeys bound to `incremental-search-history`
-    /// (`<forward/backward> <loop/noloop>`). C++ binds none by default.
-    pub fn load(hotkeys: &chatterino_settings::hotkeys::Hotkeys) -> Vec<Self> {
-        use chatterino_settings::hotkeys::Category;
-        hotkeys
-            .all()
-            .iter()
-            .filter(|h| h.category == Category::SplitInput)
-            .filter(|h| h.action == "incremental-search-history")
-            .filter(|h| h.key_sequence.0.len() == 1)
-            .map(|h| Self {
-                combo: h.key_sequence.0[0].clone(),
-                backwards: h.arguments.first().is_some_and(|a| a == "backward"),
-                loop_around: h.arguments.get(1).is_some_and(|a| a == "loop"),
-            })
-            .collect()
-    }
-}
-
-/// The search hotkey pressed this frame, consuming its key event.
-fn take_search_hotkey(ui: &egui::Ui, keys: &[SearchHotkey]) -> Option<(bool, bool)> {
-    if keys.is_empty() {
-        return None;
-    }
-    ui.input_mut(|i| {
-        let mut found = None;
-        i.events.retain(|event| {
-            let egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = event
-            else {
-                return true;
-            };
-            let Some(name) = crate::settings_dialog::hotkeys::qt_key_name(*key) else {
-                return true;
-            };
-            let hit = keys.iter().find(|k| {
-                k.combo.key.eq_ignore_ascii_case(name)
-                    && k.combo.ctrl == modifiers.ctrl
-                    && k.combo.alt == modifiers.alt
-                    && k.combo.shift == modifiers.shift
-                    && !k.combo.meta
-            });
-            match hit {
-                Some(k) if found.is_none() => {
-                    found = Some((k.backwards, k.loop_around));
-                    false
-                }
-                _ => true,
-            }
-        });
-        found
-    })
 }
 
 /// What the user asked the input box to do this frame.
@@ -289,6 +224,8 @@ struct Popup {
     kind: CompletionKind,
     items: Vec<PopupItem>,
     selected: usize,
+    /// The picked row the list last scrolled to.
+    revealed: Option<usize>,
 }
 
 /// The tallest the input's text gets before it scrolls
@@ -323,8 +260,12 @@ pub struct SplitInput {
     search_failed: bool,
     /// Ask for focus on the search box next frame.
     search_focus: bool,
-    /// The bound `incremental-search-history` hotkeys; set by the app.
-    pub search_hotkeys: std::sync::Arc<[SearchHotkey]>,
+    /// The message box hotkeys from the settings; set by the app.
+    pub hotkeys: std::sync::Arc<[Hotkey]>,
+    /// Their keys pressed so far.
+    sequence: Sequence,
+    /// The cursor was moved: scroll to it.
+    show_cursor: bool,
     /// The reply was picked with Ctrl+Up/Down (`replyNavigationTarget_`),
     /// so the chat outlines it.
     navigated: bool,
@@ -549,18 +490,17 @@ impl SplitInput {
         let focused = ctx.memory(|m| m.has_focus(id));
         let search_id = id.with("history-search");
         let search_focused = ctx.memory(|m| m.has_focus(search_id));
-        // `incremental-search-history`: starts the search, or moves to the
-        // next match while searching.
-        if (focused || search_focused)
-            && let Some((backwards, loop_around)) = take_search_hotkey(ui, &self.search_hotkeys)
-        {
-            self.start_history_search(backwards, loop_around);
-        }
         let mut action = None;
         if focused {
             action = self.handle_keys(ui, id, completion.as_mut());
         } else {
             self.popup = None;
+            if !search_focused {
+                self.sequence.reset();
+            }
+        }
+        if search_focused {
+            self.search_keys(ui);
         }
         self.history_search_bar(ui, id, search_id);
         if self.reply_bar(ui) {
@@ -657,20 +597,35 @@ impl SplitInput {
                     })
                     .desired_width(width)
                     .layouter(&mut layouter)
-                    .lock_focus(true)
+                    // Escape is a hotkey here: the box keeps the keys.
+                    .event_filter(egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    })
                     .return_key(None);
                 let edit = match background {
                     Some(color) => edit.background_color(color),
                     None => edit,
                 };
                 // Past the tallest the box gets, the text scrolls.
+                let show_cursor = std::mem::take(&mut self.show_cursor);
                 let response = if scrolls {
                     egui::ScrollArea::vertical()
                         .id_salt(id.with("scroll"))
                         .max_height(MAX_TEXT_HEIGHT)
                         .min_scrolled_height(MAX_TEXT_HEIGHT)
                         .max_width(width)
-                        .show(ui, |ui| ui.add(edit))
+                        .show(ui, |ui| {
+                            let shown = edit.show(ui);
+                            if show_cursor && let Some(range) = shown.cursor_range {
+                                let at = shown.galley.pos_from_cursor(range.primary);
+                                let at = at.translate(shown.galley_pos.to_vec2());
+                                ui.scroll_to_rect(at.expand(7.0), None);
+                            }
+                            shown.response.response
+                        })
                         .inner
                 } else {
                     let shown = edit.show(ui);
@@ -805,15 +760,7 @@ impl SplitInput {
         // The popup sees keys first (`InputCompletionPopup::eventFilter`).
         if let Some(popup) = self.popup.as_mut().filter(|p| !p.items.is_empty()) {
             let n = popup.items.len();
-            let (up, down, accept, close) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.consume_key(Modifiers::NONE, Key::Enter)
-                        || i.consume_key(Modifiers::NONE, Key::Tab),
-                    i.consume_key(Modifiers::NONE, Key::Escape),
-                )
-            });
+            let (up, down, accept, close) = ui.input_mut(|i| take_list_keys(&mut i.events));
             if up {
                 popup.selected = (popup.selected + n - 1) % n;
             }
@@ -822,34 +769,14 @@ impl SplitInput {
             }
             if close {
                 self.popup = None;
-            } else if accept {
-                if let Some(c) = completion.as_deref() {
-                    self.accept_popup(&ctx, id, c.settings);
-                }
+            } else if accept && let Some(c) = completion.as_deref() {
+                self.accept_popup(&ctx, id, c.settings);
+            }
+            // Hotkeys wait until it closes (`SplitInput::eventFilter`).
+            if !close {
+                self.sequence.reset();
                 return None;
             }
-        }
-
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::E)) {
-            self.emote_popup.open();
-        }
-
-        // cancelReply; disabled in reply thread popups.
-        if self.reply.is_some()
-            && !self.in_thread_popup
-            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            self.set_reply(&ctx, None);
-        }
-        // selectReplyTarget (Ctrl+Up / Ctrl+Down), before plain Up/Down.
-        let (older, newer) = ui.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::COMMAND, Key::ArrowUp),
-                i.consume_key(Modifiers::COMMAND, Key::ArrowDown),
-            )
-        });
-        if (older || newer) && !self.in_thread_popup {
-            return Some(InputAction::SelectReplyTarget { older });
         }
 
         // Tab / Shift+Tab without Ctrl (`ResizingTextEdit::keyPressEvent`).
@@ -863,34 +790,161 @@ impl SplitInput {
             self.tab_complete(&ctx, id, c, tab);
         }
 
-        ui.input_mut(|i| {
-            // Ctrl first: consume_key ignores extra Shift, not extra Ctrl.
-            if i.consume_key(Modifiers::COMMAND, Key::Enter) {
-                action = Some(InputAction::Send { keep_input: true });
-            } else if i.consume_key(Modifiers::NONE, Key::Enter) {
-                action = Some(InputAction::Send { keep_input: false });
-            }
-        });
-        let up = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
-        let down = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
-        let step = if up {
-            self.history.previous(&self.text)
-        } else if down {
-            self.history.next(&self.text)
-        } else {
-            None
-        };
-        if let Some(step) = step {
-            if let Some(text) = step.text {
-                self.text = text;
-                self.tab = None;
-            }
-            if step.cursor_to_end {
-                self.popup = None;
-                self.set_text_cursor(&ctx, id, self.text.chars().count());
+        for (hotkey, repeat) in self.take_hotkeys(ui, |_| true) {
+            match hotkey {
+                // Holding the key would send the text over and over.
+                InputHotkey::Send { keep_input: true } if repeat => {}
+                InputHotkey::Send { keep_input } => {
+                    action = Some(InputAction::Send { keep_input });
+                }
+                InputHotkey::SelectReplyTarget { older } => {
+                    action = Some(InputAction::SelectReplyTarget { older });
+                }
+                hotkey => self.run_hotkey(ui, id, hotkey),
             }
         }
         action
+    }
+
+    /// The hotkeys pressed this frame and whether the key was held. Their
+    /// keys are gone for the text box then.
+    fn take_hotkeys(
+        &mut self,
+        ui: &egui::Ui,
+        wanted: impl Fn(InputHotkey) -> bool,
+    ) -> Vec<(InputHotkey, bool)> {
+        // The reply is what a thread popup's box is for, and Escape closes
+        // that popup.
+        let (replying, in_thread) = (self.reply.is_some(), self.in_thread_popup);
+        let useful = |hotkey| {
+            wanted(hotkey)
+                && match hotkey {
+                    InputHotkey::CancelReply => replying && !in_thread,
+                    InputHotkey::SelectReplyTarget { .. } => !in_thread,
+                    _ => true,
+                }
+        };
+        let Self {
+            hotkeys, sequence, ..
+        } = self;
+        let mut taken = Vec::new();
+        ui.input_mut(|i| {
+            // The next key of a hotkey goes to another window.
+            if !i.focused {
+                sequence.reset();
+            }
+            crate::settings_dialog::hotkeys::take_presses(&mut i.events, |press, held| {
+                match sequence.press_in_box(hotkeys, press) {
+                    Pressed::Hotkeys(found) => {
+                        let hotkey = found.iter().filter_map(input_hotkey).find(|h| useful(*h));
+                        taken.extend(hotkey.map(|hotkey| (hotkey, held)));
+                        hotkey.is_some()
+                    }
+                    Pressed::Part => true,
+                    Pressed::Nothing => false,
+                }
+            });
+        });
+        taken
+    }
+
+    /// Whether Escape closes something of the box's: the completion list
+    /// or the history search.
+    pub fn has_list_open(&self) -> bool {
+        self.search.is_some() || self.popup.as_ref().is_some_and(|p| !p.items.is_empty())
+    }
+
+    /// Whether no hotkey of the window's may take the next key: it ends or
+    /// goes on with one of the box's, or is for the completion list
+    /// (`SplitInput::eventFilter`).
+    pub fn wants_next_key(&self) -> bool {
+        let list = self.popup.as_ref();
+        self.sequence.has_begun() || list.is_some_and(|p| !p.items.is_empty())
+    }
+
+    fn run_hotkey(&mut self, ui: &egui::Ui, id: egui::Id, hotkey: InputHotkey) {
+        let ctx = ui.ctx();
+        let end = self.text.chars().count();
+        match hotkey {
+            InputHotkey::OpenEmotes => self.emote_popup.open(),
+            InputHotkey::CancelReply => self.set_reply(ctx, None),
+            InputHotkey::PreviousMessage => {
+                let step = self.history.previous(&self.text);
+                self.show_from_history(ctx, id, step);
+            }
+            InputHotkey::NextMessage => {
+                let step = self.history.next(&self.text);
+                self.show_from_history(ctx, id, step);
+            }
+            InputHotkey::CursorToStart { select } => {
+                move_cursor(ctx, id, 0, select);
+                self.show_cursor = true;
+            }
+            InputHotkey::CursorToEnd { select } => {
+                move_cursor(ctx, id, end, select);
+                self.show_cursor = true;
+            }
+            // The selected messages may be drawn already.
+            InputHotkey::Copy | InputHotkey::CopyFromChat => {
+                crate::clipboard_keys::press(ctx, Key::Copy);
+            }
+            InputHotkey::Paste => crate::clipboard_keys::press(ctx, Key::Paste),
+            InputHotkey::Undo => press_in_text(ui, Key::Z),
+            InputHotkey::Redo => press_in_text(ui, Key::Y),
+            InputHotkey::Clear => {
+                self.clear();
+                self.set_text_cursor(ctx, id, 0);
+            }
+            InputHotkey::SelectAll => {
+                set_cursor(ctx, id, 0);
+                move_cursor(ctx, id, end, true);
+            }
+            InputHotkey::SelectWord => {
+                let at = cursor(ctx, id).unwrap_or(end);
+                let word = word_at(&self.text, at);
+                set_cursor(ctx, id, word.start);
+                move_cursor(ctx, id, word.end, true);
+            }
+            InputHotkey::SearchHistory {
+                backwards,
+                loop_around,
+            } => self.start_history_search(backwards, loop_around),
+            // The app does these.
+            InputHotkey::Send { .. } | InputHotkey::SelectReplyTarget { .. } => {}
+        }
+    }
+
+    /// `incremental-search-history` while searching: the next match.
+    fn search_keys(&mut self, ui: &egui::Ui) {
+        let search = |hotkey| matches!(hotkey, InputHotkey::SearchHistory { .. });
+        for (hotkey, _) in self.take_hotkeys(ui, search) {
+            if let InputHotkey::SearchHistory {
+                backwards,
+                loop_around,
+            } = hotkey
+            {
+                self.start_history_search(backwards, loop_around);
+            }
+        }
+    }
+
+    fn show_from_history(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        step: Option<chatterino_core::input_history::HistoryStep>,
+    ) {
+        let Some(step) = step else {
+            return;
+        };
+        if let Some(text) = step.text {
+            self.text = text;
+            self.tab = None;
+        }
+        if step.cursor_to_end {
+            self.popup = None;
+            self.set_text_cursor(ctx, id, self.text.chars().count());
+        }
     }
 
     fn tab_complete(
@@ -965,6 +1019,7 @@ impl SplitInput {
             kind,
             items,
             selected: 0,
+            revealed: None,
         });
     }
 
@@ -1038,7 +1093,9 @@ impl SplitInput {
                                         ui.selectable_label(selected, &item.text)
                                     })
                                     .inner;
-                                if selected {
+                                // Only a new pick: the wheel moves the
+                                // list away from it (issue 227).
+                                if selected && popup.revealed != Some(i) {
                                     response.scroll_to_me(None);
                                 }
                                 if response.clicked() {
@@ -1048,6 +1105,7 @@ impl SplitInput {
                         });
                 });
             });
+        popup.revealed = Some(popup.selected);
         if let Some(i) = clicked {
             popup.selected = i;
             self.accept_popup(&ctx, id, c.settings);
@@ -1253,6 +1311,195 @@ pub fn set_cursor(ctx: &egui::Context, id: egui::Id, char_index: usize) {
         .cursor
         .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
     state.store(ctx, id);
+}
+
+/// The keys of the completion list, whatever is held with them
+/// (`GenericListView::eventFilter`): up, down, accept and close.
+fn take_list_keys(events: &mut Vec<egui::Event>) -> (bool, bool, bool, bool) {
+    let (mut up, mut down, mut accept, mut close) = (false, false, false, false);
+    events.retain(|event| {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        match key {
+            Key::ArrowUp => up = true,
+            Key::ArrowDown => down = true,
+            Key::Enter => accept = true,
+            // Shift+Tab is another key for Qt.
+            Key::Tab if !modifiers.shift => accept = true,
+            Key::Escape => close = true,
+            _ => return true,
+        }
+        false
+    });
+    (up, down, accept, close)
+}
+
+/// Ctrl and `key`, for the text box about to be drawn.
+fn press_in_text(ui: &egui::Ui, key: Key) {
+    let event = egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+    };
+    ui.input_mut(|i| i.events.push(event));
+}
+
+/// Moves the text cursor of the text box `id`; with `select` the other end
+/// of the selection stays.
+fn move_cursor(ctx: &egui::Context, id: egui::Id, char_index: usize, select: bool) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let to = egui::text::CCursor::new(char_index);
+    let mut range = egui::text::CCursorRange::one(to);
+    if select && let Some(old) = state.cursor.char_range() {
+        range.secondary = old.secondary;
+    }
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, id);
+}
+
+/// The characters of the word at a character index
+/// (`QTextCursor::WordUnderCursor`).
+fn word_at(text: &str, at: usize) -> std::ops::Range<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let at = at.min(chars.len());
+    let in_word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let before = chars[..at].iter().rev().take_while(|c| in_word(c)).count();
+    let after = chars[at..].iter().take_while(|c| in_word(c)).count();
+    at - before..at + after
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+    use chatterino_settings::hotkeys::Category;
+
+    /// What the box does with `keys`, one frame each, with these hotkeys.
+    fn press(input: &mut SplitInput, keys: &[(Key, Modifiers)]) -> Vec<Option<InputAction>> {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("box");
+        let hint = plain_hint("");
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut action = None;
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.memory_mut(|m| m.request_focus(id));
+                action = input.show(ui, id, &hint, None);
+            });
+            out.textures_delta.clear();
+            action
+        };
+        frame(Vec::new());
+        keys.iter()
+            .map(|(key, modifiers)| {
+                frame(vec![egui::Event::Key {
+                    key: *key,
+                    physical_key: Some(*key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: *modifiers,
+                }])
+            })
+            .collect()
+    }
+
+    fn with_hotkeys(hotkeys: &[(&str, &str, &[&str])]) -> SplitInput {
+        let hotkeys: Vec<_> = hotkeys
+            .iter()
+            .map(|(keys, action, args)| Hotkey::new(Category::SplitInput, keys, action, args, keys))
+            .collect();
+        SplitInput {
+            hotkeys: hotkeys.into(),
+            ..SplitInput::default()
+        }
+    }
+
+    #[test]
+    fn the_box_follows_changed_hotkeys() {
+        let mut input = with_hotkeys(&[
+            ("Ctrl+Return", "sendMessage", &[]),
+            ("F2", "openEmotesPopup", &[]),
+            ("F3", "clear", &[]),
+        ]);
+        input.text = "hello".to_owned();
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let sent = press(
+            &mut input,
+            &[
+                (Key::Enter, Modifiers::NONE),
+                (Key::Enter, ctrl),
+                (Key::E, ctrl),
+            ],
+        );
+        // Enter and Ctrl+E lost their hotkeys.
+        assert_eq!(
+            sent,
+            [None, Some(InputAction::Send { keep_input: false }), None]
+        );
+        assert!(!input.emote_picker_open());
+        press(&mut input, &[(Key::F2, Modifiers::NONE)]);
+        assert!(input.emote_picker_open());
+        assert_eq!(input.text, "hello");
+        press(&mut input, &[(Key::F3, Modifiers::NONE)]);
+        assert_eq!(input.text, "");
+    }
+
+    #[test]
+    fn the_next_key_of_a_hotkey_is_the_boxs() {
+        let mut input = with_hotkeys(&[("Ctrl+K, Ctrl+W", "clear", &[])]);
+        input.text = "hello".to_owned();
+        press(&mut input, &[(Key::K, Modifiers::CTRL)]);
+        assert!(input.wants_next_key());
+        input = with_hotkeys(&[("Ctrl+K, Ctrl+W", "clear", &[])]);
+        input.text = "hello".to_owned();
+        let keys = [(Key::K, Modifiers::CTRL), (Key::W, Modifiers::CTRL)];
+        press(&mut input, &keys);
+        assert!(!input.wants_next_key());
+        assert_eq!(input.text, "");
+    }
+
+    #[test]
+    fn the_completion_list_has_its_keys_whatever_is_held() {
+        let taken = |key, modifiers| {
+            let mut events = vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }];
+            (take_list_keys(&mut events), events.is_empty())
+        };
+        for held in [Modifiers::NONE, Modifiers::CTRL, Modifiers::ALT] {
+            assert_eq!(taken(Key::ArrowUp, held).0, (true, false, false, false));
+            assert_eq!(taken(Key::ArrowDown, held).0, (false, true, false, false));
+            assert_eq!(taken(Key::Enter, held).0, (false, false, true, false));
+            assert_eq!(taken(Key::Tab, held).0, (false, false, true, false));
+            assert_eq!(taken(Key::Escape, held).0, (false, false, false, true));
+        }
+        let none = (false, false, false, false);
+        assert_eq!(taken(Key::Tab, Modifiers::SHIFT), (none, false));
+        assert_eq!(taken(Key::W, Modifiers::CTRL), (none, false));
+    }
+
+    #[test]
+    fn the_word_at_the_cursor() {
+        assert_eq!(word_at("hi there", 5), 3..8);
+        assert_eq!(word_at("hi there", 8), 3..8);
+        assert_eq!(word_at("a  b", 2), 2..2);
+        assert_eq!(word_at("", 0), 0..0);
+    }
 }
 
 #[cfg(test)]

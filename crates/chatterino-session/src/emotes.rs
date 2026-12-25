@@ -469,7 +469,8 @@ impl EmoteLoader {
 
     /// The `reloadEmotes` split action and "Reload channel emotes"
     /// (`SplitHeader::reloadChannelEmotes`): fetches the channel's FFZ,
-    /// BTTV and 7TV emotes again and says how it went in the channel.
+    /// BTTV and 7TV emotes again, on Kick only 7TV's, and says how it went
+    /// in the channel.
     /// Does nothing within [`RELOAD_COOLDOWN`] of the last reload, or
     /// before the channel's room ID is known. Returns whether it reloaded.
     pub fn reload_channel_emotes(&mut self, channel: &str, now: Instant) -> bool {
@@ -485,7 +486,10 @@ impl EmoteLoader {
         }
         self.last_reload.insert(channel.to_owned(), now);
 
-        if self.providers.ffz_channel {
+        // The others have no emotes for Kick channels: there the number is
+        // someone else's.
+        let is_kick = Platform::of(channel) == Platform::Kick;
+        if self.providers.ffz_channel && !is_kick {
             let (c, id, client) = (channel.to_owned(), room_id.clone(), self.client.clone());
             self.spawn_reload(async move {
                 let room = ffz::fetch_room(&client, &id).await.map(|room| {
@@ -496,7 +500,7 @@ impl EmoteLoader {
                 reloaded(c, "FrankerFaceZ", room)
             });
         }
-        if self.providers.bttv_channel {
+        if self.providers.bttv_channel && !is_kick {
             let (c, id, client) = (channel.to_owned(), room_id.clone(), self.client.clone());
             self.spawn_reload(async move {
                 let emotes = bttv::fetch_channel(&client, &id, &c).await.map(|emotes| {
@@ -518,7 +522,12 @@ impl EmoteLoader {
         if self.providers.seventv_channel {
             let (c, id, client) = (channel.to_owned(), room_id.clone(), self.client.clone());
             self.spawn_reload(async move {
-                let emotes = seventv::fetch_channel(&client, &id).await.map(|emotes| {
+                let emotes = if is_kick {
+                    seventv::fetch_kick_channel(&client, &id).await
+                } else {
+                    seventv::fetch_channel(&client, &id).await
+                };
+                let emotes = emotes.map(|emotes| {
                     let has = !emotes.is_empty();
                     let channel = c.clone();
                     let provider = Provider::SevenTv;
@@ -583,6 +592,12 @@ impl EmoteLoader {
                     .map(|badges| Loaded::ChannelBadges { channel: c, badges })
             });
         }
+    }
+
+    /// Call when `channel` is opened: one that was open before starts
+    /// without the emotes it had, so they load again.
+    pub fn channel_opened(&mut self, channel: &str) {
+        self.rooms.remove(channel);
     }
 
     /// Loads the emotes of the Kick chat `key`, whose streamer has this
@@ -776,6 +791,31 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_that_is_opened_again_loads_again() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut loader = EmoteLoader::new(
+            runtime.handle().clone(),
+            chatterino_providers::http_client(),
+            crate::Repaint::new(|_| {}),
+        );
+        // The runtime never runs, so what is asked for stays waiting.
+        let waiting = || runtime.metrics().num_alive_tasks();
+        let before = waiting();
+        loader.channel_opened("forsen");
+        loader.load_channel("forsen", "1");
+        let asked = waiting() - before;
+        assert!(asked > 0);
+        // Twitch says the room's ID again with every room mode change.
+        loader.load_channel("forsen", "1");
+        assert_eq!(waiting() - before, asked);
+        loader.channel_opened("forsen");
+        loader.load_channel("forsen", "1");
+        assert_eq!(waiting() - before, 2 * asked);
+    }
+
+    #[test]
     fn provider_toggles_clear_and_ignore_emotes() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -819,5 +859,49 @@ mod tests {
         assert!(state.global_emotes.bttv.is_empty());
         loader.apply(&mut state, Loaded::GlobalEmotes(Provider::Ffz, map("LilZ")));
         assert_eq!(state.global_emotes.ffz.len(), 1);
+    }
+
+    #[test]
+    fn a_kick_channels_emotes_are_reloaded_from_7tv_alone() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Nothing can be reached through this, so every site asked is named
+        // in a line that says so.
+        chatterino_twitch::install_crypto_provider();
+        let nowhere = reqwest::Proxy::all("http://127.0.0.1:9").unwrap();
+        let http = reqwest::Client::builder().proxy(nowhere).build().unwrap();
+        let mut loader =
+            EmoteLoader::new(runtime.handle().clone(), http, crate::Repaint::new(|_| {}));
+        let mut state = ChatState::default();
+        let wait = |ms| {
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(ms)).await });
+        };
+        let mut asked = |channel: &str, sites: usize| {
+            state.open(channel);
+            loader.rooms.insert(channel.to_owned(), "7".to_owned());
+            assert!(loader.reload_channel_emotes(channel, Instant::now()));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while state.channel(channel).unwrap().messages.len() < sites {
+                assert!(Instant::now() < deadline, "{channel}");
+                wait(5);
+                loader.poll(&mut state);
+            }
+            // Whatever else was asked fails just as fast.
+            wait(50);
+            loader.poll(&mut state);
+            let messages = &state.channel(channel).unwrap().messages;
+            let mut lines: Vec<String> = messages.iter().map(|m| m.text.to_string()).collect();
+            lines.sort();
+            lines
+        };
+        let kick = asked("kick:xqc", 1);
+        assert_eq!(kick.len(), 1, "{kick:?}");
+        assert!(kick[0].starts_with("Failed to fetch 7TV"), "{kick:?}");
+        assert!(kick[0].contains("/users/kick/7"), "{kick:?}");
+        let twitch = asked("xqc", 3);
+        assert_eq!(twitch.len(), 3, "{twitch:?}");
+        assert!(twitch[0].contains("/users/twitch/7"), "{twitch:?}");
     }
 }

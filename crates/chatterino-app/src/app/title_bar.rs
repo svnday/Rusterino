@@ -250,7 +250,8 @@ impl ChatterinoApp {
             self.session
                 .settings
                 .set(&keys::RENDERER, chatterino_settings::enums::Renderer::Gpui);
-            if self.session.settings.save() == chatterino_settings::SaveResult::Success {
+            // The setting may say it already, with egui for this run only.
+            if self.session.settings.save() != chatterino_settings::SaveResult::Failed {
                 self.restart_into_gpui();
             } else {
                 self.session

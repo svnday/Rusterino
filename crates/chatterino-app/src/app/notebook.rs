@@ -11,14 +11,16 @@ use chatterino_core::notebook_layout::{
 use chatterino_core::platform::Platform;
 use chatterino_core::tab_groups::{self, Drag, StripItem};
 use chatterino_core::tab_highlight::HighlightState;
+use chatterino_session::tab_group_colors;
 use chatterino_settings::enums::{
     NotebookTabLocation, NotebookTabVisibility, TabGroupLabel, TabStyle,
 };
 use chatterino_settings::hotkeys::Category;
-use chatterino_settings::keys;
+use chatterino_settings::{clamped_ui_scale, keys};
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, pos2, vec2};
 
 use super::{ChatterinoApp, rgba, split_channel_names};
+use crate::fonts::wheel_zoom;
 use crate::settings_dialog::Preference;
 
 /// Wheel movement, in points, that switches one tab (a trackpad's small
@@ -570,6 +572,13 @@ impl ChatterinoApp {
                     })
                     .sum::<f32>()
             });
+        } else {
+            // `BaseWindow::wheelEvent`: Ctrl+wheel anywhere else in the
+            // window zooms.
+            let change = ui.input(|i| wheel_zoom(&i.events, i.modifiers));
+            if change != 0.0 {
+                self.zoom_ui(clamped_ui_scale(&self.session.settings) + change);
+            }
         }
 
         // The buttons, in the order they were measured.
@@ -830,7 +839,7 @@ impl ChatterinoApp {
                         let over_tab = rects.iter().any(|r| r.contains(p));
                         let out_of_panel = self.notebook.from_panel
                             && !self.notebook.panel.is_some_and(|(_, r)| r.contains(p));
-                        let loose = !over_tab && (in_band || out_of_panel);
+                        let loose = !menu.locked && !over_tab && (in_band || out_of_panel);
                         let drop = self.notebook.drop.map(|(d, _)| d);
                         if let Some(hint) = tab_groups::drop_hint(
                             &self.window().tabs,
@@ -858,6 +867,9 @@ impl ChatterinoApp {
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             let dropped = self.notebook.drop.take();
+            if dropped.is_some() {
+                self.session.forget_ended_group_colors();
+            }
             if let (Some((dragged, _)), Some((drop, _))) = (&self.notebook.dragging, dropped)
                 && !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
             {
@@ -917,7 +929,7 @@ impl ChatterinoApp {
                 let removed = events
                     .iter()
                     .any(|e| matches!(e, Event::SetGroup(u, None) if u == uid));
-                if dropped.is_none() && !on_tab && !removed {
+                if dropped.is_none() && !on_tab && !removed && !menu.locked {
                     events.push(Event::SetGroup(*uid, None));
                 }
                 self.notebook.panel_open = None;
@@ -1070,6 +1082,7 @@ impl ChatterinoApp {
                     });
             });
         if group {
+            self.session.forget_ended_group_colors();
             tab_groups::group_many(&mut self.window_mut().tabs, &picks);
         }
         if ungroup {
@@ -1311,9 +1324,7 @@ impl ChatterinoApp {
                 });
             }
             Event::GroupColor(name, color) => {
-                let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-                let new = tab_groups::with_group_color(&saved, &name, color);
-                self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
+                tab_group_colors::set(&mut self.session.settings, &name, color);
             }
             Event::TogglePin(uid) => {
                 if let Some(index) = self.tab_index_of(uid) {
@@ -1463,15 +1474,16 @@ impl ChatterinoApp {
     /// `Notebook::removePage`: picks the tab to select first, like a web
     /// browser (the next visible tab, else the previous one).
     pub(super) fn close_tab(&mut self, index: usize) {
-        if index >= self.window().tabs.len() {
+        // One docked over a browser keeps its split.
+        if index >= self.window().tabs.len() || self.window().docked.is_some() {
             return;
         }
         let visible = self.visible_tabs();
         let was_selected = self.window().tabs[index].selected;
         let next = nb::selection_after_remove(&visible, index);
-        let uid = self.window_mut().tabs.remove(index).uid.0;
-        // A group left with one tab ends.
-        tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
+        let uid = tab_groups::remove_tab(&mut self.window_mut().tabs, index)
+            .uid
+            .0;
         self.tab_history.remove_page(uid);
         let window = self.window_mut();
         // The Rust layout always keeps one tab.
@@ -1483,7 +1495,7 @@ impl ChatterinoApp {
             for (i, tab) in window.tabs.iter_mut().enumerate() {
                 tab.selected = i == next;
             }
-            self.focused = window.tabs[next].splits.splits().first().map(|s| s.id);
+            self.focus_selected_tab();
         }
         self.sync_channels();
     }
@@ -1580,19 +1592,12 @@ impl ChatterinoApp {
                             }
                         }
                         RenameTarget::Group(from) => {
-                            if tab_groups::rename_group(
-                                &mut self.window_mut().tabs,
-                                &from,
-                                &rename.text,
-                            ) {
-                                let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-                                let new =
-                                    tab_groups::rename_group_color(&saved, &from, &rename.text);
-                                self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
-                                if self.notebook.expanded.remove(&from) {
-                                    let to = rename.text.trim().to_owned();
-                                    self.notebook.expanded.insert(to);
-                                }
+                            let window = self.window().uid;
+                            if self.session.rename_tab_group(window, &from, &rename.text)
+                                && self.notebook.expanded.remove(&from)
+                            {
+                                let to = rename.text.trim().to_owned();
+                                self.notebook.expanded.insert(to);
                             }
                         }
                         RenameTarget::NewGroup(uid) => {
@@ -1643,11 +1648,10 @@ impl ChatterinoApp {
                             // Only the tabs the group shows, like "Close
                             // Multiple Tabs". Highest index first, so the
                             // others keep their places.
-                            let visible = self.visible_tabs();
-                            for i in tab_groups::members_descending(&self.window().tabs, &name) {
-                                if visible[i] {
-                                    self.close_tab(i);
-                                }
+                            let shown = self.visible_tabs();
+                            let tabs = &self.window().tabs;
+                            for i in tab_groups::shown_members_descending(tabs, &name, &shown) {
+                                self.close_tab(i);
                             }
                         }
                     }
@@ -2170,6 +2174,7 @@ impl ChatterinoApp {
                             // own group above or below it, from elsewhere
                             // into the group.
                             if let (Some(from), Some(p)) = (dragged, pointer)
+                                && !group.menu.locked
                                 && from != tab.uid
                                 && chip.contains(p)
                             {
@@ -2301,10 +2306,10 @@ impl ChatterinoApp {
         let Some(index) = self.tab_index_of(uid) else {
             return;
         };
+        self.session.forget_ended_group_colors();
         // A locked layout keeps the tab where it is.
         if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
-            self.window_mut().tabs[index].group = group;
-            tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
+            tab_groups::set_group_in_place(&mut self.window_mut().tabs, index, group);
             return;
         }
         tab_groups::set_group(&mut self.window_mut().tabs, index, group);

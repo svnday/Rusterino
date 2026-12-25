@@ -109,6 +109,19 @@ impl KeyCombo {
         Some(combo)
     }
 
+    /// Whether one key press can be both. The Shift that types a sign may
+    /// be written down or not (`Ctrl++` and `Ctrl+Shift++`), and a key
+    /// pressed with Shift goes by two names (`Shift+2` and `Shift+@`).
+    pub fn same_press(&self, other: &Self) -> bool {
+        let shift = |combo: &Self| combo.shift && !is_shifted_sign(&combo.key);
+        (self.ctrl, self.alt, self.meta) == (other.ctrl, other.alt, other.meta)
+            && if same_key(&self.key, &other.key) {
+                shift(self) == shift(other)
+            } else {
+                self.shift && other.shift && shifted_name(&self.key) == Some(other.key.as_str())
+            }
+    }
+
     /// Whether Ctrl, Alt or Meta is held (`EditHotkeyDialog::afterEdit`).
     pub fn has_modifier(&self) -> bool {
         self.ctrl || self.alt || self.meta
@@ -132,6 +145,95 @@ impl std::fmt::Display for KeyCombo {
         }
         f.write_str(&self.key)
     }
+}
+
+/// Whether `key` is a sign (`|`, `+`), not a letter, digit or named key.
+pub fn is_sign(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none()
+}
+
+/// The signs Shift makes of a US keyboard's keys, as Windows and Qt know
+/// keys without a layout of their own.
+const SHIFTED: [(&str, &str); 21] = [
+    ("1", "!"),
+    ("2", "@"),
+    ("3", "#"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "^"),
+    ("7", "&"),
+    ("8", "*"),
+    ("9", "("),
+    ("0", ")"),
+    ("-", "_"),
+    ("=", "+"),
+    ("[", "{"),
+    ("]", "}"),
+    ("\\", "|"),
+    (";", ":"),
+    ("'", "\""),
+    (",", "<"),
+    (".", ">"),
+    ("/", "?"),
+    ("`", "~"),
+];
+
+fn is_shifted_sign(key: &str) -> bool {
+    SHIFTED.iter().any(|(_, sign)| *sign == key)
+}
+
+/// The other name of a key that is pressed with Shift: hotkeys were saved
+/// as `Ctrl+Shift+2` and as `Ctrl+Shift+@`.
+pub fn shifted_name(key: &str) -> Option<&'static str> {
+    SHIFTED.iter().find_map(|&(plain, sign)| {
+        if key == plain {
+            Some(sign)
+        } else {
+            (key == sign).then_some(plain)
+        }
+    })
+}
+
+/// Whether two key names mean one key, whatever the letter case.
+pub fn same_key(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
+/// The upper case of a key's letter, where that is one letter: `ß` stays.
+pub fn upper_case(letter: char) -> char {
+    let mut upper = letter.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(upper), None) => upper,
+        _ => letter,
+    }
+}
+
+/// Whether a hotkey can be on the key with this name. Shift, Ctrl and
+/// the like only come with another key.
+pub fn is_key(name: &str) -> bool {
+    canonical_key(name).is_some()
+}
+
+/// The names egui has for Shift, Ctrl and the like. Up to 0.4.1 a hotkey
+/// recorded in the egui renderer was saved with them in front
+/// (`ShiftRight, Shift+|`).
+const MODIFIER_KEYS: [&str; 8] = [
+    "ShiftLeft",
+    "ShiftRight",
+    "ControlLeft",
+    "ControlRight",
+    "AltLeft",
+    "AltRight",
+    "SuperLeft",
+    "SuperRight",
+];
+
+/// Whether `part` of a saved hotkey is only a Shift, Ctrl or the like,
+/// held or not (`Shift+ControlLeft`).
+fn only_modifiers(part: &str) -> bool {
+    let key = part.rsplit('+').next().unwrap_or(part).trim();
+    MODIFIER_KEYS.contains(&key)
 }
 
 /// Qt's key names (`QKeySequence` `keyname` table), case-insensitive, with
@@ -175,7 +277,7 @@ fn canonical_key(key: &str) -> Option<String> {
     }
     let mut chars = key.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => Some(c.to_uppercase().collect()),
+        (Some(c), None) => Some(upper_case(c).to_string()),
         _ => None,
     }
 }
@@ -193,6 +295,9 @@ impl KeySequence {
         }
         let mut combos = Vec::new();
         for part in split_chords(text) {
+            if only_modifiers(part) {
+                continue;
+            }
             match KeyCombo::parse(part) {
                 Some(c) => combos.push(c),
                 None => return Self::default(),
@@ -206,11 +311,15 @@ impl KeySequence {
         self.0.is_empty()
     }
 
-    /// `normalizeKeySequence`: the numpad Enter counts as Return.
+    /// `normalizeKeySequence`: the numpad Enter counts as Return. Qt also
+    /// has a name of its own for Shift+Tab.
     pub fn normalized(mut self) -> Self {
         for combo in &mut self.0 {
             if combo.key == "Enter" {
                 combo.key = "Return".to_owned();
+            } else if combo.key == "Backtab" {
+                combo.key = "Tab".to_owned();
+                combo.shift = true;
             }
         }
         self
@@ -219,8 +328,18 @@ impl KeySequence {
     /// `QKeySequence::matches(seq) != NoMatch`: whether `self` (the search)
     /// is `other` or the start of it.
     pub fn matches(&self, other: &KeySequence) -> bool {
-        !self.0.is_empty() && other.0.len() >= self.0.len() && other.0.starts_with(&self.0)
+        let start = other.0.get(..self.0.len());
+        !self.0.is_empty() && start.is_some_and(|start| same_presses(&self.0, start))
     }
+
+    /// Whether the same key presses can be both.
+    pub fn same_presses(&self, other: &KeySequence) -> bool {
+        self.0.len() == other.0.len() && same_presses(&self.0, &other.0)
+    }
+}
+
+fn same_presses(a: &[KeyCombo], b: &[KeyCombo]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.same_press(b))
 }
 
 /// Splits `Ctrl+K, Ctrl+C` into its key presses; a `,` key stays a key.
@@ -1072,7 +1191,7 @@ impl Hotkeys {
             h.name != ignore_named
                 && h.name != hotkey.name
                 && h.category == hotkey.category
-                && h.key_sequence == hotkey.key_sequence
+                && h.key_sequence.same_presses(&hotkey.key_sequence)
         })
     }
 
@@ -1254,6 +1373,20 @@ mod tests {
         );
         assert_eq!(KeySequence::parse("Ctrl+,").to_string(), "Ctrl+,");
         assert!(KeySequence::parse("Ctrl+Nonsense").is_empty());
+        assert_eq!(KeySequence::parse("Shift+|").to_string(), "Shift+|");
+        assert_eq!(
+            KeySequence::parse("Ctrl+Shift++").to_string(),
+            "Ctrl+Shift++"
+        );
+        // Saved by the egui renderer up to 0.4.1 (issue 229).
+        assert_eq!(
+            KeySequence::parse("ShiftRight, Shift+|").to_string(),
+            "Shift+|"
+        );
+        assert_eq!(
+            KeySequence::parse("Ctrl+ControlLeft, Ctrl+Shift+ShiftLeft, Ctrl+Shift+T").to_string(),
+            "Ctrl+Shift+T"
+        );
         assert_eq!(
             KeySequence::parse("Ctrl+Enter").normalized(),
             KeySequence::parse("Ctrl+Return")
@@ -1267,6 +1400,12 @@ mod tests {
         assert!(!query.matches(&KeySequence::parse("Ctrl+Shift+F")));
         assert!(!query.matches(&KeySequence::parse("Ctrl+F5")));
         assert!(query.matches(&KeySequence::parse("Ctrl+F, Ctrl+G")));
+        assert!(!KeySequence::parse("Ctrl+F, Ctrl+G").matches(&query));
+        // One press of the same key, whether or not it takes Shift.
+        let plus = KeySequence::parse("Ctrl+Shift++");
+        assert!(plus.matches(&KeySequence::parse("Ctrl++")));
+        assert!(KeySequence::parse("Ctrl++").same_presses(&plus));
+        assert!(!KeySequence::parse("Ctrl+T").same_presses(&KeySequence::parse("Ctrl+Shift+T")));
     }
 
     #[test]

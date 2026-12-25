@@ -23,6 +23,9 @@ const MOD_COMMANDS: [&str; 6] = [
     "/delete",
 ];
 
+/// What else goes by a name alone, on every site.
+const HIDE_COMMANDS: [&str; 2] = ["/hide", "/unhide"];
+
 /// Whether `word` is a mod command with a dot, such as ".ban", which Twitch
 /// takes for "/ban".
 fn is_dotted_mod_command(word: &str) -> bool {
@@ -115,9 +118,9 @@ fn refuse_whisper(host: &mut dyn CommandHost, ctx: &CommandContext) -> bool {
 }
 
 /// Why `text`, typed in the chat `channel`, is refused: it runs one of the
-/// user's own commands that is a mod command without some of the words. A
-/// name on Twitch or Kick is one word, but on YouTube "/t Bob Smith" must not
-/// time out Bob.
+/// user's own commands that is a mod command, or hides someone, without some
+/// of the words. A name on Twitch or Kick is one word, but on YouTube
+/// "/t Bob Smith" must not time out Bob.
 pub(super) fn left_out(custom: &[Command], channel: &str, text: &str) -> Option<String> {
     let mut words = text.split(' ').filter(|word| !word.is_empty());
     let name = words.next()?;
@@ -125,7 +128,8 @@ pub(super) fn left_out(custom: &[Command], channel: &str, text: &str) -> Option<
     let runs = command.func.trim_start().split(' ').next()?;
     let words: Vec<&str> = words.collect();
     let clicked = words.first().is_some_and(|word| word.starts_with("id:"));
-    if Platform::of(channel) != Platform::YouTube || !MOD_COMMANDS.contains(&runs) || clicked {
+    let about_someone = MOD_COMMANDS.contains(&runs) || HIDE_COMMANDS.contains(&runs);
+    if Platform::of(channel) != Platform::YouTube || !about_someone || clicked {
         return None;
     }
     let used = words_used(&command.func)?;
@@ -205,16 +209,21 @@ mod tests {
             Command::new("/t2", "/timeout {1} {2;10m}"),
             Command::new("/b", "/ban {1+}"),
             Command::new("/hi", "hello {1}"),
+            Command::new("/h", "/hide {1}"),
+            Command::new("/uh", "/unhide {1}"),
         ];
         let refused = |channel: &str, text: &str| left_out(&custom, channel, text).is_some();
         let key = "youtube:@owner";
         assert!(refused(key, "/t Bob Smith"));
         assert!(refused(key, "/t2 Bob Smith 5m"));
+        assert!(refused(key, "/h Bob Smith"));
+        assert!(refused(key, "/uh Bob Smith"));
         for text in [
             "/t Bob",
             "/t2 Bob 5m",
             "/b Bob Smith",
             "/hi Bob Smith",
+            "/h Bob",
             "/t id:UC1 what they wrote",
             "/timeout Bob Smith",
             "hi there",
@@ -223,6 +232,7 @@ mod tests {
             assert!(!refused(key, text), "{text}");
         }
         assert!(!refused("owner", "/t bob spam"));
+        assert!(!refused("owner", "/h bob spam"));
         assert!(!refused("kick:owner", "/t bob spam"));
     }
 }

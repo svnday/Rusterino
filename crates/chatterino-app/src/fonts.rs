@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use chatterino_settings::{ZOOM_STEP, wheel_zoom_step};
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId};
 
 /// `DEFAULT_FONT_FAMILY` / `DEFAULT_FONT_SIZE` from `Settings.hpp`.
@@ -252,29 +253,48 @@ fn load_face(db: &fontdb::Database, family: &str, weight: i32, italic: bool) -> 
 pub const MIN_ZOOM: f32 = 0.2;
 pub const MAX_ZOOM: f32 = 10.0;
 
-/// The `zoom` hotkey (`Ctrl++`, `Ctrl+-`, `Ctrl+0`): the new `uiScale`, or
-/// `None` if no zoom key was pressed. Steps are 0.1, clamped.
-pub fn zoom_hotkeys(ctx: &egui::Context, current: f32) -> Option<f32> {
-    use egui::{Key, KeyboardShortcut, Modifiers};
-    let pressed = |key| {
-        ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key)))
+/// The `uiScale` after a `zoom` hotkey with the argument `in`, `out` or
+/// `reset`. Steps are 0.1, clamped.
+pub fn zoomed(current: f32, arg: Option<&str>) -> Option<f32> {
+    let zoom = match arg? {
+        "in" => current + ZOOM_STEP,
+        "out" => current - ZOOM_STEP,
+        "reset" => 1.0,
+        _ => return None,
     };
-    if pressed(Key::Num0) {
-        return Some(1.0);
-    }
-    let change = if pressed(Key::Plus) || pressed(Key::Equals) {
-        0.1
-    } else if pressed(Key::Minus) {
-        -0.1
-    } else {
-        return None;
+    Some(zoom.clamp(MIN_ZOOM, MAX_ZOOM))
+}
+
+/// How the frame's Ctrl+wheel `events` change a scale.
+pub fn wheel_zoom(events: &[egui::Event], held: egui::Modifiers) -> f32 {
+    let step = |event: &egui::Event| match event {
+        egui::Event::MouseWheel {
+            delta, modifiers, ..
+        } if modifiers.ctrl || held.ctrl => wheel_zoom_step(delta.x, delta.y),
+        _ => None,
     };
-    Some((current + change).clamp(MIN_ZOOM, MAX_ZOOM))
+    events.iter().filter_map(step).sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_ctrl_wheel_event_is_one_zoom_step() {
+        let wheel = |x: f32, y: f32, modifiers| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(x, y),
+            phase: egui::TouchPhase::Move,
+            modifiers,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let (none, ctrl) = (egui::Modifiers::NONE, egui::Modifiers::CTRL);
+        assert_eq!(wheel_zoom(&[wheel(0.0, 3.0, ctrl)], none), ZOOM_STEP);
+        assert_eq!(wheel_zoom(&[wheel(0.0, -1.0, none)], ctrl), -ZOOM_STEP);
+        assert_eq!(wheel_zoom(&[wheel(0.0, 1.0, none)], none), 0.0);
+        assert_eq!(wheel_zoom(&[wheel(1.0, 0.0, ctrl)], ctrl), 0.0);
+    }
 
     #[test]
     fn bold_scale_maps_like_qt() {

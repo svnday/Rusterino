@@ -52,8 +52,9 @@ const WHEEL_STEP: f32 = 20.0;
 /// The tab bars' state between frames.
 #[derive(Default)]
 pub(super) struct Notebook {
-    /// "Hide all tabs" (`showTabs_`), until the app restarts.
-    tabs_hidden: bool,
+    /// The windows (by uid) with "Hide all tabs" on (`showTabs_`), until
+    /// the app restarts.
+    tabs_hidden: HashSet<u64>,
     /// The tab groups shown open in each window's strip (by window uid),
     /// until the app restarts.
     expanded: HashMap<u64, HashSet<String>>,
@@ -118,6 +119,16 @@ enum Dragged {
     Tab(u64),
     /// A whole group, by name.
     Group(String),
+}
+
+/// What a press on a strip item picks up; `uid` is the item's own.
+fn dragged_by(item: &StripItem, uid: u64) -> Dragged {
+    match item {
+        StripItem::Tab(_) => Dragged::Tab(uid),
+        StripItem::Group { name, .. } | StripItem::GroupHeader { name, .. } => {
+            Dragged::Group(name.clone())
+        }
+    }
 }
 
 /// What a tab shows.
@@ -193,6 +204,21 @@ pub(super) struct NotebookView {
     panel: Option<panel::PanelView>,
 }
 
+impl Notebook {
+    /// Forgets the hidden pins of the window's groups that ended or were
+    /// renamed; `names` are the ones it has.
+    fn keep_collapsed(&mut self, window: u64, names: &[String]) {
+        self.collapsed
+            .retain(|(uid, name)| *uid != window || names.contains(name));
+    }
+
+    /// A window closed.
+    pub(super) fn forget_window(&mut self, uid: u64) {
+        self.tabs_hidden.remove(&uid);
+        self.keep_collapsed(uid, &[]);
+    }
+}
+
 impl NotebookView {
     /// Where the splits go, in the window.
     pub(super) fn page(&self) -> Rect {
@@ -216,6 +242,14 @@ impl ChatWindow {
             .get(&uid)
             .copied()
             .unwrap_or_else(|| point(px(0.0), px(tab_height(self.style.zoom))))
+    }
+
+    /// Whether `at` is on the tab strip of the window `uid`.
+    pub(super) fn over_tab_strip(&self, uid: u64, at: Point<Pixels>) -> bool {
+        self.notebook
+            .bars
+            .get(&uid)
+            .is_some_and(|(strip, _)| contains(strip, (at.x.into(), at.y.into())))
     }
 
     /// The current window's tabs, as the strip shows them.
@@ -254,15 +288,19 @@ impl ChatWindow {
             .collect()
     }
 
+    /// Which tabs the `tabVisibilityFilter_` lets through.
+    pub(super) fn filter_passes(&self) -> Vec<bool> {
+        let visibility = self.filter_visibility();
+        self.tab_infos()
+            .iter()
+            .map(|t| nb::passes_filter(visibility, t.always_show, t.live.live))
+            .collect()
+    }
+
     /// `selectNextTab` / `selectPreviousTab`, skipping tabs the filter
     /// hides.
     pub(super) fn select_neighbor_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let visibility = self.filter_visibility();
-        let passes: Vec<bool> = self
-            .tab_infos()
-            .iter()
-            .map(|t| nb::passes_filter(visibility, t.always_show, t.live.live))
-            .collect();
+        let passes = self.filter_passes();
         if let Some(i) = nb::neighbor(&passes, self.selected_tab(), forward) {
             self.select_tab(i, cx);
         }
@@ -421,7 +459,7 @@ impl ChatWindow {
         let strip = tab_groups::expand_groups(tab_groups::strip_items(&groups, &shown), |n| {
             expanded.contains(n)
         });
-        self.notebook.collapsed.retain(|(_, n)| names.contains(n));
+        self.notebook.keep_collapsed(uid, &names);
         let collapsed = self.notebook.collapsed.clone();
         let strip = tab_groups::pin_items(strip, |i| {
             tabs[i].pinned
@@ -486,7 +524,7 @@ impl ChatWindow {
             scale: if docked { 1.0 } else { zoom },
             tab_widths: &widths,
             buttons: &button_widths,
-            show_tabs: !self.notebook.tabs_hidden && !docked,
+            show_tabs: !self.tabs_hidden() && !docked,
             grow_lines,
         });
         shift_down(&mut layout, top);
@@ -688,8 +726,9 @@ impl ChatWindow {
                                 (contains(strip, pos), rects.iter().any(|r| contains(r, pos)))
                             },
                         );
-                        let loose =
-                            !over_tab && (on_strip || (d.from_panel && !self.on_panel(uid, pos)));
+                        let loose = !self.tabs_locked()
+                            && !over_tab
+                            && (on_strip || (d.from_panel && !self.on_panel(uid, pos)));
                         tabs.iter().position(|t| t.uid.0 == *dragged).and_then(|i| {
                             tab_groups::drop_hint(tabs, &tab_groups::Drag::Tab(i), drop, loose)
                         })
@@ -863,6 +902,7 @@ impl ChatWindow {
             .child(SharedString::from(format!("{} chats picked", picks.len())))
             .child(button("multi-group", "Group them").on_click(cx.listener(
                 move |this, _, _, cx| {
+                    this.session.forget_ended_group_colors();
                     tab_groups::group_many(&mut this.window_mut().tabs, &group_picks);
                     this.notebook.multi = None;
                     this.session.save_layout();
@@ -1025,9 +1065,7 @@ impl ChatWindow {
                 && d.moving()
                 && match &d.dragged {
                     Dragged::Tab(u) => *u == info.uid,
-                    Dragged::Group(name) => {
-                        matches!(item, StripItem::Group { name: n, .. } if n == name)
-                    }
+                    group => *group == dragged_by(item, info.uid),
                 }
         });
         let group_name = SharedString::from(format!("tab-{window_uid}-{i}"));
@@ -1144,10 +1182,7 @@ impl ChatWindow {
             );
         }
         let size = (rect.w, rect.h);
-        let dragged = match (item, &info.group) {
-            (StripItem::Group { name, .. }, _) => Dragged::Group(name.clone()),
-            _ => Dragged::Tab(uid),
-        };
+        let dragged = dragged_by(item, uid);
         // What a drag passing over this item moves to: the first tab of a
         // group or header, else the tab. Inside an open group only its own
         // tabs reorder.
@@ -1263,20 +1298,18 @@ impl ChatWindow {
         event: &ClickEvent,
         cx: &mut Context<Self>,
     ) {
+        // Not after a drag that let go over the group.
+        let moved = match event {
+            ClickEvent::Mouse(click) => {
+                let d = click.up.position - click.down.position;
+                d.x.abs() > px(4.0) || d.y.abs() > px(4.0)
+            }
+            _ => false,
+        };
         match item {
             StripItem::Tab(_) => {}
+            _ if moved => return,
             StripItem::Group { name, .. } => {
-                // Not after a drag that let go over the group.
-                let moved = match event {
-                    ClickEvent::Mouse(click) => {
-                        let d = click.up.position - click.down.position;
-                        d.x.abs() > px(4.0) || d.y.abs() > px(4.0)
-                    }
-                    _ => false,
-                };
-                if moved {
-                    return;
-                }
                 // The arrow (the tab's right end) collapses or shows the
                 // pinned tabs; the name opens the list.
                 let on_arrow = match event {
@@ -1341,11 +1374,10 @@ impl ChatWindow {
             }
             return;
         }
-        let locked = self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT);
         let Some(drag) = &self.notebook.drag else {
             return;
         };
-        if drag.window != window_uid || locked {
+        if drag.window != window_uid || self.tabs_locked() {
             return;
         }
         let x = event.position.x.as_f32() - rect.x;
@@ -1399,18 +1431,31 @@ impl ChatWindow {
         }
     }
 
+    /// "Lock Tab Layout": dragging moves no tabs.
+    fn tabs_locked(&self) -> bool {
+        self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
+    }
+
     /// The left button came up: a tab drag ends.
     pub(super) fn tab_drag_released(&mut self, pos: (f32, f32), cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.notebook.drag.take() else {
             return false;
         };
-        // A click on a chat in a group's panel pins it (or puts it back).
-        if drag.from_panel && !drag.moving() {
-            if let Dragged::Tab(uid) = drag.dragged {
+        // Too short for a drag is a click. The press can have moved another
+        // tab under the pointer, so nothing lands there.
+        if !drag.moving() {
+            // On a chat in a group's panel it pins it (or puts it back).
+            if let Dragged::Tab(uid) = drag.dragged
+                && drag.from_panel
+            {
                 self.with_window(drag.window, |this| this.toggle_pin(uid, cx));
             }
             return true;
         }
+        if self.tabs_locked() {
+            return true;
+        }
+        self.session.forget_ended_group_colors();
         let out_of_panel = drag.from_panel && !self.on_panel(drag.window, pos);
         let over_tab = self
             .notebook
@@ -1657,7 +1702,7 @@ fn tab_location(location: NotebookTabLocation) -> TabLocation {
     }
 }
 
-/// Every channel a split shows, for its tab's live indicator.
+/// Every channel a split shows.
 pub(super) fn split_channels(split: &Split) -> Vec<String> {
     match (&split.multi, split.kind.as_str()) {
         (Some(m), "multi") => m.children.clone(),
@@ -1749,5 +1794,39 @@ fn ghost_offset(location: TabLocation, w: f32, h: f32) -> (f32, f32) {
         TabLocation::Bottom => (0.0, -h * 0.8),
         TabLocation::Left => (w * 0.6, 0.0),
         TabLocation::Right => (-w * 0.6, 0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_groups_header_drags_the_group() {
+        let (name, members) = ("g".to_owned(), vec![0, 1]);
+        let header = StripItem::GroupHeader {
+            name: name.clone(),
+            members: members.clone(),
+        };
+        let closed = StripItem::Group { name, members };
+        let group = Dragged::Group("g".to_owned());
+        assert!(dragged_by(&header, 7) == group);
+        assert!(dragged_by(&closed, 7) == group);
+        assert!(dragged_by(&StripItem::Tab(0), 7) == Dragged::Tab(7));
+    }
+
+    #[test]
+    fn hidden_pins_belong_to_a_windows_group() {
+        let mut notebook = Notebook::default();
+        let hidden = |window, name: &str| (window, name.to_owned());
+        notebook.collapsed = HashSet::from([hidden(1, "a"), hidden(1, "b"), hidden(2, "a")]);
+        // Another window without a group of that name is drawn.
+        notebook.keep_collapsed(3, &[]);
+        assert_eq!(notebook.collapsed.len(), 3);
+        // "b" ended.
+        notebook.keep_collapsed(1, &["a".to_owned()]);
+        assert!(notebook.collapsed == HashSet::from([hidden(1, "a"), hidden(2, "a")]));
+        notebook.forget_window(1);
+        assert!(notebook.collapsed == HashSet::from([hidden(2, "a")]));
     }
 }

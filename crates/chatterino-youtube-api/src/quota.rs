@@ -120,6 +120,46 @@ impl Quota {
         self.left(now, limit) / call.cost()
     }
 
+    /// Drops the count for a day after the one of `now`: this computer's
+    /// clock was ahead when it was made, and nothing of today would count
+    /// until that day comes.
+    pub fn drop_future(&mut self, now: DateTime<Utc>) {
+        if self.day.is_some_and(|day| day > pacific_date(now)) {
+            *self = Self::default();
+        }
+    }
+
+    /// This count and `theirs`, that of another running copy of the app with
+    /// the same project. Both went on from `before`.
+    pub fn merged(&self, before: &Self, theirs: &Self, now: DateTime<Utc>) -> Self {
+        let (mut mine, mut theirs) = (self.clone(), theirs.clone());
+        mine.drop_future(now);
+        theirs.drop_future(now);
+        if mine.day != theirs.day {
+            return if mine.day > theirs.day { mine } else { theirs };
+        }
+        // What was counted before is of another day.
+        let start = Self::default();
+        let before = if before.day == mine.day {
+            before
+        } else {
+            &start
+        };
+        let added = mine.used.saturating_sub(before.used);
+        Self {
+            day: mine.day,
+            used: theirs.used.saturating_add(added),
+            at_most: if mine.at_most == before.at_most {
+                theirs.at_most
+            } else if theirs.at_most == before.at_most {
+                mine.at_most
+            } else {
+                // The least that either was told.
+                [mine.at_most, theirs.at_most].into_iter().flatten().min()
+            },
+        }
+    }
+
     /// Starts over when the day has changed.
     fn roll(&mut self, now: DateTime<Utc>) {
         let today = pacific_date(now);
@@ -283,6 +323,72 @@ mod tests {
             assert_eq!(pacific_date(before), pacific_date(now), "{now}");
             now += TimeDelta::hours(1);
         }
+    }
+
+    #[test]
+    fn two_running_copies_add_up() {
+        let now = utc("2026-12-22T03:00:00Z");
+        let count = |start: &Quota, calls: &[Call]| {
+            let mut quota = start.clone();
+            calls.iter().for_each(|call| quota.spend(now, *call));
+            quota
+        };
+        let before = count(&Quota::default(), &[Call::Send]);
+        let mine = count(&before, &[Call::Ban]);
+        let theirs = count(&before, &[Call::Ban, Call::Ban]);
+        assert_eq!(mine.merged(&before, &theirs, now).used(now), 620);
+        assert_eq!(theirs.merged(&before, &mine, now).used(now), 620);
+        assert_eq!(before.merged(&before, &theirs, now), theirs);
+        assert_eq!(mine.merged(&before, &before, now), mine);
+
+        // A new day: only what was used on it counts.
+        let next = utc("2026-12-22T09:00:00Z");
+        let mut mine = before.clone();
+        mine.spend(next, Call::Send);
+        assert_eq!(mine.merged(&before, &theirs, next), mine);
+        assert_eq!(theirs.merged(&before, &mine, next), mine);
+        let mut theirs = theirs;
+        theirs.spend(next, Call::Ban);
+        assert_eq!(mine.merged(&before, &theirs, next).used(next), 220);
+    }
+
+    #[test]
+    fn a_day_that_has_not_come_counts_for_nothing() {
+        let now = utc("2026-12-22T03:00:00Z");
+        let mut ahead = Quota::default();
+        ahead.spend(now + TimeDelta::days(2), Call::Ban);
+        let mut mine = ahead.clone();
+        mine.spend(now, Call::Send);
+        assert_eq!(mine.merged(&ahead, &ahead, now), mine);
+        assert_eq!(ahead.merged(&ahead, &mine, now), mine);
+        assert_eq!(ahead.merged(&ahead, &ahead, now), Quota::default());
+        // It does once it is that day.
+        let then = now + TimeDelta::days(2);
+        assert_eq!(mine.merged(&mine, &ahead, then), ahead);
+    }
+
+    #[test]
+    fn a_refusal_counts_for_both_copies() {
+        let now = utc("2026-12-22T03:00:00Z");
+        let fresh = Quota::default();
+        let refused = |call| {
+            let mut quota = Quota::default();
+            quota.refused(now, call);
+            quota
+        };
+        let mut spent = Quota::default();
+        spent.spend(now, Call::Send);
+        let both = spent.merged(&fresh, &refused(Call::Ban), now);
+        assert_eq!((both.used(now), both.left(now, 10_000)), (20, 199));
+        assert_eq!(refused(Call::Ban).merged(&fresh, &spent, now), both);
+        let both = refused(Call::Ban).merged(&fresh, &refused(Call::Send), now);
+        assert_eq!(both.left(now, 10_000), 19);
+
+        // One of them got a ban through after all.
+        let before = refused(Call::Ban);
+        let mut mine = before.clone();
+        mine.took(now, Call::Ban);
+        assert!(!mine.merged(&before, &before, now).is_refused(now));
     }
 
     #[test]

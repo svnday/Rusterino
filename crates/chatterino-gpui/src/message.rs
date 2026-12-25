@@ -125,8 +125,8 @@ pub struct Style {
     /// `colorUsernames` and `boldUsernames`, for @mentions.
     pub color_usernames: bool,
     pub bold_usernames: bool,
-    /// `usernameDisplayMode`: how chat names show.
-    pub name_mode: chatterino_core::pinned::NameMode,
+    /// `usernameDisplayMode` and the nicknames: how chat names show.
+    pub names: chatterino_session::names::Names,
 }
 
 /// The moderation buttons of a split in moderation mode
@@ -246,9 +246,19 @@ enum RightClick {
     },
 }
 
-/// Where a row reports the bounds of its items, in the order they were
-/// added, once it is laid out: message `seq`, then one box per item.
-pub type OnLayout = Rc<dyn Fn(u64, Vec<Bounds<Pixels>>)>;
+/// Where a row was drawn.
+#[derive(Clone, Debug, Default)]
+pub struct RowLayout {
+    /// One box per item, in the order they were added.
+    pub items: Vec<Bounds<Pixels>>,
+    /// How many of them come before the message itself: the timestamp,
+    /// the badges, the name (`getFirstMessageCharacterIndex`).
+    pub lead: usize,
+}
+
+/// Where a row reports its layout once it has one: message `seq`, then
+/// where its items are.
+pub type OnLayout = Rc<dyn Fn(u64, RowLayout)>;
 
 /// Where a row's clicks go.
 pub type OnAction = Rc<dyn Fn(ChatAction, &mut Window, &mut App)>;
@@ -500,7 +510,7 @@ impl Style {
             gigantified_scale: 4.0,
             color_usernames: true,
             bold_usernames: true,
-            name_mode: Default::default(),
+            names: Default::default(),
         }
     }
 
@@ -881,6 +891,8 @@ struct Row<'a, 'b> {
     image_hit: Rc<std::cell::RefCell<Vec<ImageMenu>>>,
     /// How many items the row has so far.
     count: usize,
+    /// See [`RowLayout::lead`], once the message itself starts.
+    lead: Option<usize>,
     /// The next item shapes the row (a line break, the reply line): it
     /// is never drawn as selected.
     structural: bool,
@@ -1023,8 +1035,15 @@ impl Row<'_, '_> {
             && !msg.channel.is_empty()
             && !msg.channel.starts_with('/')
         {
+            self.message_starts();
             self.text(&platform::tag(&msg.channel), self.style.system);
         }
+    }
+
+    /// A triple click selects from the next item on, unless it already
+    /// does from an earlier one.
+    fn message_starts(&mut self) {
+        self.lead.get_or_insert(self.count);
     }
 
     /// `getTwitchBadge`: a site's logo, for multi-channel splits.
@@ -1362,13 +1381,14 @@ impl Row<'_, '_> {
         word
     }
 
-    /// `TwitchModerationElement::addToContainer`: a 16×16 button per
-    /// moderation action of a split in moderation mode.
+    /// `TwitchModerationElement::addToContainer`: a button per moderation
+    /// action of a split in moderation mode, 16×16 at zoom 1.
     fn moderation_buttons(&mut self, msg: &Message) {
         let Some(moderation) = &self.style.moderation else {
             return;
         };
         let style = self.style;
+        let size = px(16.0 * style.zoom);
         for (i, action) in moderation.actions.iter().enumerate() {
             let image = action.image().and_then(|image| match image {
                 ActionImage::Url(url) => match self.assets.images.get(url) {
@@ -1379,9 +1399,9 @@ impl Row<'_, '_> {
             });
             let mut button = div()
                 .flex_none()
-                .size(px(16.0))
+                .size(size)
                 // Centered on the text line.
-                .mb((style.line_height() - px(16.0)).max(px(0.0)) / 2.0);
+                .mb((style.line_height() - size).max(px(0.0)) / 2.0);
             button = match image {
                 Some(loaded) => button.child(img(loaded.image).id(("moderation", i)).size_full()),
                 // No icon: two short lines, such as "10" over "m".
@@ -1390,8 +1410,8 @@ impl Row<'_, '_> {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .text_size(px(8.0))
-                    .line_height(px(8.0))
+                    .text_size(size / 2.0)
+                    .line_height(size / 2.0)
                     .text_color(style.ink(style.system))
                     .child(SharedString::from(action.line1.clone()))
                     .child(SharedString::from(action.line2.clone())),
@@ -1448,7 +1468,7 @@ impl Row<'_, '_> {
 
     /// The "Replying to @name: text" line above a reply
     /// (`MessageBuilder::parseThread`), on one line of its own.
-    fn reply_context(&mut self, reply: &Reply) {
+    fn reply_context(&mut self, msg: &Message, reply: &Reply) {
         let style = self.style;
         let small = style.font_size * 0.85;
         let mut line = div()
@@ -1471,7 +1491,8 @@ impl Row<'_, '_> {
             None => line.child(lead),
         };
         if !reply.name.is_empty() {
-            let name = format!("@{}{}", reply.name, if reply.is_action { "" } else { ":" });
+            let name = style.names.replied_to(msg, reply);
+            let name = format!("@{name}{}", if reply.is_action { "" } else { ":" });
             let color = reply.color.map_or(style.text, rgb);
             let word = div()
                 .flex_none()
@@ -1804,7 +1825,10 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
         ));
     }
     if let Some(on_layout) = out.assets.on_layout.cloned() {
-        row = row.on_children_prepainted(move |bounds, _, _| on_layout(seq, bounds));
+        let lead = out.lead.unwrap_or(0);
+        row = row.on_children_prepainted(move |items, _, _| {
+            on_layout(seq, RowLayout { items, lead });
+        });
     }
     let on = out.assets.on_action.clone();
     let hit = out.link_hit.clone();
@@ -1847,8 +1871,8 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
                 }
                 on(ChatAction::Menu { seq, link, images }, window, cx);
             });
-    // `MessageLayout::paint`: the client icon, 16 px at the right edge,
-    // left of the scrollbar padding.
+    // `MessageLayout::paint`: the client icon, 16 px at zoom 1, at the
+    // right edge, left of the scrollbar padding.
     let icon = client_icon(style, msg.client).filter(|_| style.shadow.is_none());
     let row: AnyElement = match icon {
         Some(icon) => div()
@@ -1862,7 +1886,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
                     .right(px(20.0))
                     .flex()
                     .items_center()
-                    .child(gpui::img(icon).size(px(16.0))),
+                    .child(gpui::img(icon).size(px(16.0 * style.zoom))),
             )
             .into_any_element(),
         None => row.into_any_element(),
@@ -1966,6 +1990,7 @@ fn build<'a, 'b>(
         link_hit: Rc::default(),
         image_hit: Rc::default(),
         count: 0,
+        lead: None,
         structural: false,
         next_text: None,
         texts: texts.then(Vec::new),
@@ -2016,13 +2041,14 @@ fn build<'a, 'b>(
         }
     }
     if let Some(reply) = reply {
-        out.reply_context(reply);
+        out.reply_context(msg, reply);
         out.origin(msg);
     }
     if !msg.is_redemption_line() && style.timestamps {
         out.text(&style.timestamp(msg.time), style.system);
     }
     if msg.kind == MessageKind::System {
+        out.message_starts();
         // System lines are one color, links included, and have no emotes.
         for word in &msg.words {
             if !matches!(word, Word::Emote { .. }) {
@@ -2041,7 +2067,7 @@ fn build<'a, 'b>(
         out.badges(msg);
         let name_color = rgb(msg.name_color);
         let user = &msg.card_user();
-        let shown = msg.shown_name(style.name_mode);
+        let shown = style.names.shown(msg);
         let mention = out.sender_right_click(msg, msg.name_to_mention());
         if let Some(to) = &msg.rare.whisper_to {
             let whisper =
@@ -2055,6 +2081,7 @@ fn build<'a, 'b>(
             let name = format!("{shown}:");
             out.name(&name, name_color, user, mention, true);
         }
+        out.message_starts();
         if msg.deleted {
             out.text("<message deleted>", style.text);
         } else {

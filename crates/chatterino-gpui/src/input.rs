@@ -6,16 +6,21 @@
 //! asks for. The editing itself is in [`crate::edit`].
 
 use std::ops::Range;
+use std::rc::Rc;
 
+use chatterino_session::hotkeys::{InputHotkey, Pressed, Sequence, input_hotkey};
+use chatterino_settings::hotkeys::Hotkey;
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    Action, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, InspectorElementId, KeyBinding, KeyDownEvent, Keystroke, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
+    prelude::*, px, relative, size,
 };
 
 use crate::edit::Editor;
+use crate::pressed_key::PressedKey;
 
 actions!(
     chat_input,
@@ -46,21 +51,29 @@ actions!(
         CompletePrevious,
         HistoryPrevious,
         HistoryNext,
-        EmotePicker,
-        ReplyOlder,
-        ReplyNewer,
     ]
 );
 
 const KEY_CONTEXT: &str = "ChatInput";
 
+/// A split's or reply thread's message box: its hotkeys come from the
+/// settings ([`ChatInput::hotkeys`]).
+const MESSAGE_BOX_CONTEXT: &str = "ChatInput MessageBox";
+
+/// Every input but the message boxes.
+const FIELD_CONTEXT: &str = "ChatInput && !MessageBox";
+
 /// What a [`ChatInput::masked`] input draws for each character.
 const MASK: char = '•';
 
-/// The input's keys. Call once, when the app starts.
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
+const CURSOR_WIDTH: Pixels = px(1.5);
+
+/// The keys that edit the text, the same in every input. Bindings come
+/// before all key listeners, and a message box's hotkeys come before
+/// these: it looks them up itself.
+fn editing_keys() -> Vec<KeyBinding> {
+    let context = Some(FIELD_CONTEXT);
+    vec![
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
         KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
@@ -81,15 +94,35 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-c", Copy, context),
         KeyBinding::new("ctrl-x", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
-        KeyBinding::new("enter", Send, context),
         KeyBinding::new("escape", Cancel, context),
         KeyBinding::new("tab", CompleteNext, context),
         KeyBinding::new("shift-tab", CompletePrevious, context),
+    ]
+}
+
+thread_local! {
+    static EDITING_KEYS: Vec<KeyBinding> = editing_keys();
+}
+
+/// The action of an editing key.
+fn editing_action(key: &Keystroke) -> Option<Box<dyn Action>> {
+    EDITING_KEYS.with(|keys| {
+        let key = std::slice::from_ref(key);
+        let mut keys = keys.iter();
+        let binding = keys.find(|binding| binding.match_keystrokes(key) == Some(false))?;
+        Some(binding.action().boxed_clone())
+    })
+}
+
+/// The input's keys. Call once, when the app starts.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(FIELD_CONTEXT);
+    cx.bind_keys(editing_keys());
+    // A message box has hotkeys for these.
+    cx.bind_keys([
+        KeyBinding::new("enter", Send, context),
         KeyBinding::new("up", HistoryPrevious, context),
         KeyBinding::new("down", HistoryNext, context),
-        KeyBinding::new("ctrl-e", EmotePicker, context),
-        KeyBinding::new("ctrl-up", ReplyOlder, context),
-        KeyBinding::new("ctrl-down", ReplyNewer, context),
     ]);
 }
 
@@ -102,19 +135,21 @@ pub struct Cancelled;
 /// A key the input leaves to its owner, or a change it reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
+    /// Send the text and leave it in the box (`sendMessage keepInput`).
+    SendAndKeep,
     /// Tab (`true`) or Shift+Tab.
     Complete(bool),
     /// Up (`true`) or Down.
     History(bool),
     /// The user changed the text or moved the cursor.
     Edited,
-    /// Ctrl+E.
     EmotePicker,
+    CancelReply,
     /// Enter while [`ChatInput::enter_accepts`] is set.
     Accept,
     /// Ctrl+C with no text selected in the input.
     Copy,
-    /// Ctrl+Up (`true`) or Ctrl+Down: reply to an older or newer message.
+    /// Reply to an older (`true`) or newer message.
     ReplyTarget(bool),
 }
 
@@ -133,15 +168,27 @@ pub struct ChatInput {
     /// A password field: every character is drawn as a bullet, and the
     /// text can't be copied or cut (`QLineEdit::Password`).
     pub masked: bool,
-    /// The text as last drawn, and where, for clicks and input methods.
+    /// The text as last drawn, and where, for clicks and input methods:
+    /// with more rows than fit, `bounds` goes past the box.
     line: Option<WrappedLine>,
     bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
+    /// How far text taller than the box is scrolled up.
+    scroll: Pixels,
     /// The mouse is held down, selecting.
     selecting: bool,
     /// Enter emits [`InputEvent::Accept`] and leaves the text alone:
     /// set while the owner shows a list Enter picks from.
     pub enter_accepts: bool,
+    /// The message box hotkeys from the settings; `None` for other text
+    /// fields, whose keys are fixed.
+    pub hotkeys: Option<Rc<[Hotkey]>>,
+    sequence: Sequence,
+    /// A reply window's message box: always the same reply, and Escape is
+    /// the window's.
+    in_thread: bool,
+    /// Escape is the window's, not a [`Cancelled`].
+    pub passes_escape: bool,
     /// `messageOverflow`: text past this many characters is drawn in
     /// the color (Highlight), or can't be typed (Prevent).
     pub limit: Option<(usize, Rgba)>,
@@ -170,12 +217,33 @@ impl ChatInput {
             masked: false,
             line: None,
             enter_accepts: false,
+            hotkeys: None,
+            sequence: Sequence::default(),
+            in_thread: false,
+            passes_escape: false,
             limit: None,
             prevent_overflow: false,
             moved: false,
             bounds: None,
             line_height: px(0.0),
+            scroll: px(0.0),
             selecting: false,
+        }
+    }
+
+    /// A split's or reply thread's box, with the message box hotkeys.
+    pub fn message_box(colors: InputColors, hotkeys: Rc<[Hotkey]>, cx: &mut Context<Self>) -> Self {
+        Self {
+            hotkeys: Some(hotkeys),
+            ..Self::new(colors, cx)
+        }
+    }
+
+    /// A reply window's message box.
+    pub fn thread_box(colors: InputColors, hotkeys: Rc<[Hotkey]>, cx: &mut Context<Self>) -> Self {
+        Self {
+            in_thread: true,
+            ..Self::message_box(colors, hotkeys, cx)
         }
     }
 
@@ -316,6 +384,113 @@ impl ChatInput {
         cx.emit(Submit(text));
     }
 
+    /// A key of a message box: a hotkey, or one that edits.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hotkeys) = self.hotkeys.clone() else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        // The list sees the keys first, and hotkeys wait until it closes
+        // (`SplitInput::eventFilter`).
+        if self.enter_accepts {
+            self.sequence.reset();
+            match key {
+                "enter" => self.key(InputEvent::Accept, cx),
+                // Shift+Tab is another key for Qt.
+                "tab" if !event.keystroke.modifiers.shift => self.key(InputEvent::Accept, cx),
+                "up" | "down" => self.key(InputEvent::History(key == "up"), cx),
+                "escape" => cx.emit(Cancelled),
+                _ => return self.editing_key(event, window, cx),
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let pressed = PressedKey::in_window(event, window, true)
+            .map(|key| self.sequence.press_in_box(&hotkeys, key.press()));
+        match pressed {
+            Some(Pressed::Hotkeys(found)) => {
+                let asked: Vec<InputHotkey> = found.iter().filter_map(input_hotkey).collect();
+                match asked.iter().find(|hotkey| self.has_use_for(hotkey)) {
+                    Some(hotkey) => self.run_hotkey(*hotkey, event.is_held, window, cx),
+                    None if asked.is_empty() => {}
+                    None => return self.editing_key(event, window, cx),
+                }
+            }
+            Some(Pressed::Part) => {}
+            Some(Pressed::Nothing) | None => return self.editing_key(event, window, cx),
+        }
+        cx.stop_propagation();
+    }
+
+    /// Whether no hotkey of the window's may take the next key: it ends or
+    /// goes on with one of the box's, or is for the completion list
+    /// (`SplitInput::eventFilter`).
+    pub fn wants_next_key(&self) -> bool {
+        self.sequence.has_begun() || self.enter_accepts
+    }
+
+    fn has_use_for(&self, hotkey: &InputHotkey) -> bool {
+        let about_replies = matches!(
+            hotkey,
+            InputHotkey::CancelReply | InputHotkey::SelectReplyTarget { .. }
+        );
+        !(self.in_thread && about_replies)
+    }
+
+    /// The keys of a message box that no hotkey is on.
+    fn editing_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if self.in_thread && key == "escape" {
+            return;
+        }
+        match editing_action(&event.keystroke) {
+            Some(action) => window.dispatch_action(action, cx),
+            // Without a hotkey, Enter types nothing.
+            None if key == "enter" => {}
+            None => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn run_hotkey(
+        &mut self,
+        hotkey: InputHotkey,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match hotkey {
+            InputHotkey::Send { keep_input: false } => self.send(&Send, window, cx),
+            // Holding the key would send the text over and over.
+            InputHotkey::Send { keep_input: true } if held => {}
+            InputHotkey::Send { keep_input: true } => self.key(InputEvent::SendAndKeep, cx),
+            InputHotkey::OpenEmotes => self.key(InputEvent::EmotePicker, cx),
+            InputHotkey::CancelReply => self.key(InputEvent::CancelReply, cx),
+            InputHotkey::SelectReplyTarget { older } => {
+                self.key(InputEvent::ReplyTarget(older), cx);
+            }
+            InputHotkey::PreviousMessage => self.key(InputEvent::History(true), cx),
+            InputHotkey::NextMessage => self.key(InputEvent::History(false), cx),
+            InputHotkey::CursorToStart { select } => {
+                self.edit(window, cx, |e| e.move_to(0, select));
+            }
+            InputHotkey::CursorToEnd { select } => {
+                self.edit(window, cx, |e| e.move_to(usize::MAX, select));
+            }
+            InputHotkey::Copy => self.copy(&Copy, window, cx),
+            InputHotkey::CopyFromChat => self.key(InputEvent::Copy, cx),
+            // As the action, for the image uploader's sake.
+            InputHotkey::Paste => window.dispatch_action(Box::new(Paste), cx),
+            InputHotkey::Clear => self.edit(window, cx, |e| e.set("", 0)),
+            InputHotkey::SelectAll => self.edit(window, cx, Editor::select_all),
+            InputHotkey::SelectWord => {
+                self.edit(window, cx, |e| e.select_word(e.cursor()));
+            }
+            // This box has none of these.
+            InputHotkey::Undo | InputHotkey::Redo | InputHotkey::SearchHistory { .. } => {}
+        }
+    }
+
     /// The text offset under a point in the window.
     fn offset_at(&self, position: Point<Pixels>) -> usize {
         let (Some(bounds), Some(line)) = (self.bounds, &self.line) else {
@@ -342,12 +517,15 @@ impl ChatInput {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.selecting = true;
+        // The mouse can move a little before the button comes up again:
+        // what a double or triple click selects stays.
+        self.selecting = event.click_count < 2;
         let offset = self.offset_at(event.position);
-        if event.click_count >= 2 {
-            self.edit(window, cx, Editor::select_all);
-        } else {
-            self.edit(window, cx, |e| e.move_to(offset, event.modifiers.shift));
+        match event.click_count {
+            0 | 1 => self.edit(window, cx, |e| e.move_to(offset, event.modifiers.shift)),
+            // A hidden text doesn't show where its words are.
+            2 if !self.masked => self.edit(window, cx, |e| e.select_word(offset)),
+            _ => self.edit(window, cx, Editor::select_all),
         }
     }
 
@@ -481,6 +659,10 @@ impl Render for ChatInput {
         if std::mem::take(&mut self.moved) {
             window.invalidate_character_coordinates();
         }
+        // The next key of a hotkey isn't typed here any more.
+        if !(self.focus.is_focused(window) && window.is_window_active()) {
+            self.sequence.reset();
+        }
         fn on<A: gpui::Action>(
             cx: &mut Context<ChatInput>,
             edit: fn(&mut Editor),
@@ -489,8 +671,15 @@ impl Render for ChatInput {
         }
         div()
             .w_full()
-            .key_context(KEY_CONTEXT)
+            // Passes the height a full box has left on to the text.
+            .flex()
+            .key_context(if self.hotkeys.is_some() {
+                MESSAGE_BOX_CONTEXT
+            } else {
+                KEY_CONTEXT
+            })
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
             .cursor(CursorStyle::IBeam)
             .on_action(on::<Backspace>(cx, Editor::backspace))
             .on_action(on::<Delete>(cx, Editor::delete))
@@ -513,7 +702,13 @@ impl Render for ChatInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::send))
-            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(Cancelled)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                if this.passes_escape {
+                    cx.propagate();
+                } else {
+                    cx.emit(Cancelled);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CompleteNext, _, cx| {
                 this.key(InputEvent::Complete(true), cx);
             }))
@@ -525,15 +720,6 @@ impl Render for ChatInput {
             }))
             .on_action(cx.listener(|this, _: &HistoryNext, _, cx| {
                 this.key(InputEvent::History(false), cx);
-            }))
-            .on_action(cx.listener(|this, _: &ReplyOlder, _, cx| {
-                this.key(InputEvent::ReplyTarget(true), cx);
-            }))
-            .on_action(cx.listener(|this, _: &ReplyNewer, _, cx| {
-                this.key(InputEvent::ReplyTarget(false), cx);
-            }))
-            .on_action(cx.listener(|this, _: &EmotePicker, _, cx| {
-                this.key(InputEvent::EmotePicker, cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -559,6 +745,20 @@ fn unmasked_offset(text: &str, offset: usize) -> usize {
 /// where typed text goes.
 struct Line {
     input: Entity<ChatInput>,
+}
+
+/// How far to scroll text of the height `text` in a box of the height
+/// `visible`, from `scroll`, so that the cursor's row (at `row`) is in
+/// view.
+fn scroll_to_row(
+    scroll: Pixels,
+    row: Pixels,
+    line_height: Pixels,
+    text: Pixels,
+    visible: Pixels,
+) -> Pixels {
+    let scroll = scroll.max(row + line_height - visible).min(row);
+    scroll.min(text - visible).max(px(0.0))
 }
 
 /// The rows a selection covers, as rectangles from the text's top left.
@@ -732,53 +932,79 @@ impl Element for Line {
         let line_height = window.line_height();
         let line = line.take();
         let input = self.input.read(cx);
-        let focus = input.focus.clone();
-        let colors = input.colors;
-        let selection = input.editor.selection();
-        let selection =
-            input.text_to_display(selection.start)..input.text_to_display(selection.end);
-        let cursor = input.text_to_display(input.editor.cursor());
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
         let position = |index: usize| {
             line.as_ref()
                 .and_then(|line| line.position_for_index(index.min(line.len()), line_height))
                 .unwrap_or_default()
         };
-        if !selection.is_empty() {
-            let rows = selection_rows(
-                position(selection.start),
-                position(selection.end),
-                bounds.size.width,
-                line_height,
-            );
-            for row in rows {
+        let text_height = line
+            .as_ref()
+            .map_or(line_height, |line| line.size(line_height).height)
+            .max(line_height);
+        let cursor = input.text_to_display(input.editor.cursor());
+        let scroll = scroll_to_row(
+            input.scroll,
+            position(cursor).y,
+            line_height,
+            text_height,
+            bounds.size.height,
+        );
+        // The rows out of view are cut off; the cursor may stand past the
+        // end of a row.
+        let mask = (text_height > bounds.size.height).then(|| ContentMask {
+            bounds: Bounds::new(bounds.origin, bounds.size + size(CURSOR_WIDTH, px(0.0))),
+        });
+        let bounds = Bounds::new(
+            bounds.origin - point(px(0.0), scroll),
+            size(bounds.size.width, text_height),
+        );
+        let focus = input.focus.clone();
+        let colors = input.colors;
+        let selection = input.editor.selection();
+        let selection =
+            input.text_to_display(selection.start)..input.text_to_display(selection.end);
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.input.clone()),
+            cx,
+        );
+        window.with_content_mask(mask, |window| {
+            if !selection.is_empty() {
+                let rows = selection_rows(
+                    position(selection.start),
+                    position(selection.end),
+                    bounds.size.width,
+                    line_height,
+                );
+                for row in rows {
+                    window.paint_quad(fill(
+                        Bounds::new(bounds.origin + row.origin, row.size),
+                        colors.selection,
+                    ));
+                }
+            }
+            if let Some(line) = &line {
+                let _ = line.paint(
+                    bounds.origin,
+                    line_height,
+                    gpui::TextAlign::Left,
+                    Some(bounds),
+                    window,
+                    cx,
+                );
+            }
+            if focus.is_focused(window) {
                 window.paint_quad(fill(
-                    Bounds::new(bounds.origin + row.origin, row.size),
-                    colors.selection,
+                    Bounds::new(
+                        bounds.origin + position(cursor),
+                        size(CURSOR_WIDTH, line_height),
+                    ),
+                    colors.cursor,
                 ));
             }
-        }
-        if let Some(line) = &line {
-            let _ = line.paint(
-                bounds.origin,
-                line_height,
-                gpui::TextAlign::Left,
-                Some(bounds),
-                window,
-                cx,
-            );
-        }
-        if focus.is_focused(window) {
-            window.paint_quad(fill(
-                Bounds::new(bounds.origin + position(cursor), size(px(1.5), line_height)),
-                colors.cursor,
-            ));
-        }
+        });
         self.input.update(cx, |input, _| {
+            input.scroll = scroll;
             input.line = line;
             input.bounds = Some(bounds);
             input.line_height = line_height;
@@ -803,6 +1029,31 @@ mod tests {
             assert_eq!(unmasked_offset(text, masked_offset(text, offset)), offset);
         }
         assert_eq!(unmasked_offset(text, 100), text.len());
+    }
+
+    #[test]
+    fn tall_text_scrolls_to_the_cursor() {
+        // Rows of 10 px in a box of 35.
+        let to = |scroll: f32, row: f32, text: f32| {
+            f32::from(scroll_to_row(
+                px(scroll),
+                px(row),
+                px(10.0),
+                px(text),
+                px(35.0),
+            ))
+        };
+        // Text that fits stays where it is.
+        assert_eq!(to(0.0, 20.0, 30.0), 0.0);
+        // Typing at the end shows the last rows.
+        assert_eq!(to(0.0, 90.0, 100.0), 65.0);
+        // Home shows the first one, and a row in view moves nothing.
+        assert_eq!(to(65.0, 0.0, 100.0), 0.0);
+        assert_eq!(to(65.0, 70.0, 100.0), 65.0);
+        assert_eq!(to(65.0, 50.0, 100.0), 50.0);
+        // Deleted text pulls the rest down, up to all of it.
+        assert_eq!(to(65.0, 40.0, 50.0), 15.0);
+        assert_eq!(to(65.0, 0.0, 10.0), 0.0);
     }
 
     #[test]

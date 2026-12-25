@@ -6,10 +6,11 @@
 //! and `builtin/Misc.cpp` (`openLogs`), with chatterino7's error texts.
 
 use chatterino_core::commands::{strip_channel_name, strip_user_name};
-use chatterino_core::platform::is_twitch_name;
+use chatterino_core::highlights::{Highlight, HighlightSettings, Kind};
+use chatterino_core::platform::{Platform, is_twitch_name};
 use chatterino_helix::ChannelUser;
 use chatterino_providers::ivr::{self, IvrUser};
-use chatterino_settings::keys;
+use chatterino_settings::{Settings, keys};
 
 use super::CommandContext;
 use super::CommandHost;
@@ -206,39 +207,58 @@ pub fn unhide_user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     set_hidden(app, ctx, false)
 }
 
+/// Whom `words`, typed after `/hide` in the chat `channel`, are about, as
+/// the list of hidden users has them.
+fn hidden_name(channel: &str, words: &[String]) -> String {
+    // Names on YouTube can have spaces: "/hide Bob Smith" must not hide Bob.
+    let name = match Platform::of(channel) {
+        Platform::YouTube => words.join(" "),
+        _ => words[0].clone(),
+    };
+    strip_user_name(strip_channel_name(&name)).to_lowercase()
+}
+
 fn set_hidden(app: &mut dyn CommandHost, ctx: &CommandContext, hide: bool) -> String {
     let name = if hide { "/hide" } else { "/unhide" };
     if ctx.words.len() < 2 {
         app.add_system_message(&ctx.channel, &format!("Usage: {name} <user>"));
         return String::new();
     }
-    let login = strip_user_name(strip_channel_name(&ctx.words[1])).to_lowercase();
-    let settings = &mut app.session_mut().settings;
+    let login = hidden_name(&ctx.channel, &ctx.words[1..]);
+    let text = set_user_hidden(&mut app.session_mut().settings, &login, hide);
+    app.add_system_message(&ctx.channel, &text);
+    String::new()
+}
+
+/// Returns what to say about it. Cancel in the settings doesn't undo it, or
+/// the chat would have said something wrong.
+fn set_user_hidden(settings: &mut Settings, login: &str, hide: bool) -> String {
+    settings.change_for_good(|s| change_hidden(s, login, hide))
+}
+
+fn change_hidden(settings: &mut Settings, login: &str, hide: bool) -> String {
     let mut users: Vec<String> = settings.get_serde(keys::HIDDEN_USERS);
-    let present = users.iter().any(|u| u.eq_ignore_ascii_case(&login));
-    let text = match (hide, present) {
+    let present = users.iter().any(|u| u.eq_ignore_ascii_case(login));
+    match (hide, present) {
         (true, true) => format!("{login} is already hidden."),
         (true, false) => {
-            users.push(login.clone());
+            users.push(login.to_owned());
             settings.set_serde(keys::HIDDEN_USERS, &users);
             format!("Hid {login}. Their messages, and messages tagging them, are hidden.")
         }
         (false, false) => format!("{login} is not hidden."),
         (false, true) => {
-            users.retain(|u| !u.eq_ignore_ascii_case(&login));
+            users.retain(|u| !u.eq_ignore_ascii_case(login));
             settings.set_serde(keys::HIDDEN_USERS, &users);
             format!("{login} is no longer hidden.")
         }
-    };
-    app.add_system_message(&ctx.channel, &text);
-    String::new()
+    }
 }
 
 /// Moltorino's Chatty import as a command: `/importchatty <file>` reads a
 /// Chatty highlight list and adds each rule as a regex message highlight.
 pub fn import_chatty(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     use chatterino_core::chatty_import;
-    use chatterino_core::highlights::{Highlight, HighlightSettings, Kind};
 
     if ctx.words.len() < 2 {
         app.add_system_message(
@@ -271,24 +291,7 @@ pub fn import_chatty(app: &mut dyn CommandHost, ctx: &CommandContext) -> String 
     };
     let result = chatty_import::import(&text);
     if !result.regexes.is_empty() {
-        let settings = &mut app.session_mut().settings;
-        let mut current = HighlightSettings::from_values(
-            settings.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
-            settings.get_raw(HighlightSettings::BLACKLIST_PATH),
-        );
-        for regex in &result.regexes {
-            current
-                .highlights
-                .push(Highlight::user_defined(Kind::Message {
-                    pattern: regex.clone(),
-                    regex: Some(true),
-                    case_sensitive: Some(true),
-                }));
-        }
-        settings.set_raw(
-            HighlightSettings::HIGHLIGHTS_PATH,
-            current.highlights_value(),
-        );
+        add_highlights(&mut app.session_mut().settings, &result.regexes);
     }
     let mut summary = format!(
         "Imported {} Chatty highlight(s) ({} exact, {} adjusted); skipped {} duplicate(s), {} unsupported, {} invalid.",
@@ -309,6 +312,33 @@ pub fn import_chatty(app: &mut dyn CommandHost, ctx: &CommandContext) -> String 
     String::new()
 }
 
+/// Adds a message highlight for each regex. Cancel in the settings doesn't
+/// undo it: the chat says that they were imported.
+fn add_highlights(settings: &mut Settings, regexes: &[String]) {
+    let added: Vec<Highlight> = regexes
+        .iter()
+        .map(|regex| {
+            Highlight::user_defined(Kind::Message {
+                pattern: regex.clone(),
+                regex: Some(true),
+                case_sensitive: Some(true),
+            })
+        })
+        .collect();
+    let add = |settings: &mut Settings| {
+        let mut current = HighlightSettings::from_values(
+            settings.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
+            settings.get_raw(HighlightSettings::BLACKLIST_PATH),
+        );
+        current.highlights.extend(added.iter().cloned());
+        settings.set_raw(
+            HighlightSettings::HIGHLIGHTS_PATH,
+            current.highlights_value(),
+        );
+    };
+    settings.change_for_good(add);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +349,65 @@ mod tests {
         let (prefix, _) = list_or(users, "VIPs", "none").unwrap();
         assert_eq!(prefix, "The VIPs (1) of this channel are");
         assert_eq!(list_or(Vec::new(), "VIPs", "none"), Err("none".to_owned()));
+    }
+
+    #[test]
+    fn hiding_takes_a_youtube_name_with_all_its_words() {
+        let name = |channel: &str, text: &str| {
+            let words: Vec<String> = text.split(' ').map(str::to_owned).collect();
+            hidden_name(channel, &words)
+        };
+        assert_eq!(name("youtube:@owner", "Bob Smith"), "bob smith");
+        assert_eq!(name("youtube:@owner", "@Bob Smith,"), "bob smith");
+        assert_eq!(name("youtube:@owner", "@Bob"), "bob");
+        // Names have no spaces there.
+        assert_eq!(name("owner", "@Bob, for a while"), "bob");
+        assert_eq!(name("kick:owner", "Bob for a while"), "bob");
+
+        let hidden = chatterino_core::ignores::IgnoreSettings {
+            hidden_users: [name("youtube:@owner", "Bob Smith")].into(),
+            ..Default::default()
+        };
+        assert!(hidden.hides_user("Bob Smith", "hi"));
+        assert!(!hidden.hides_user("bob", "hi"));
+        assert!(!hidden.hides_user("al", "hi @bob"));
+    }
+
+    #[test]
+    fn cancel_in_the_settings_leaves_imported_highlights() {
+        let highlights = |settings: &Settings| -> Vec<String> {
+            let highlights = settings.get_raw(HighlightSettings::HIGHLIGHTS_PATH);
+            let highlights = HighlightSettings::from_values(highlights, None).highlights;
+            let patterns = highlights.into_iter().filter_map(|h| match h.kind {
+                Kind::Message { pattern, .. } => Some(pattern),
+                _ => None,
+            });
+            patterns.collect()
+        };
+        let mut settings = Settings::in_memory();
+        settings.save_snapshot();
+        add_highlights(&mut settings, &["typed in the dialog".to_owned()]);
+        settings.save_snapshot();
+        settings.set(&keys::SHOW_JOINS, true);
+        add_highlights(&mut settings, &["one".to_owned(), "two".to_owned()]);
+        settings.restore_snapshot();
+        assert!(!settings.get(&keys::SHOW_JOINS));
+        assert_eq!(highlights(&settings), ["typed in the dialog", "one", "two"]);
+    }
+
+    #[test]
+    fn cancel_in_the_settings_leaves_hidden_users() {
+        let mut settings = Settings::in_memory();
+        set_user_hidden(&mut settings, "old", true);
+        settings.save_snapshot();
+        settings.set(&keys::SHOW_JOINS, true);
+        set_user_hidden(&mut settings, "old", false);
+        let text = set_user_hidden(&mut settings, "someone", true);
+        assert!(text.starts_with("Hid someone."));
+        settings.restore_snapshot();
+
+        assert!(!settings.get(&keys::SHOW_JOINS));
+        let users: Vec<String> = settings.get_serde(keys::HIDDEN_USERS);
+        assert_eq!(users, ["someone"]);
     }
 }

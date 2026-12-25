@@ -5,6 +5,9 @@
 //! at [`keys::NICKNAMES`] (`/nicknames`), each entry
 //! `{"name", "replace", "isRegex", "isCaseSensitive"}`.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
 use fancy_regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -40,7 +43,7 @@ impl Nickname {
     }
 
     /// `Nickname::match` without a cached regex; see [`Nicknames`] for the
-    /// fast path used while building messages.
+    /// fast path used while drawing messages.
     pub fn matches(&self, username: &str) -> Option<String> {
         CompiledNickname::new(self.clone()).matches(username)
     }
@@ -56,6 +59,7 @@ fn lenient_bool<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
     })
 }
 
+#[derive(Debug)]
 struct CompiledNickname {
     nickname: Nickname,
     /// `None` when not a regex, `Some(None)` when the regex is invalid.
@@ -137,25 +141,51 @@ fn qt_replacement(after: &str) -> String {
     out
 }
 
-/// The nickname list, compiled once and rebuilt when settings change.
-/// Port of `Settings::matchNickname`.
-#[derive(Default)]
+/// How many names [`Nicknames`] remembers before it starts over.
+const REMEMBERED: usize = 2000;
+
+/// The nickname list, compiled once.
+#[derive(Debug, Default)]
 pub struct Nicknames {
-    generation: Option<u64>,
-    list: Vec<CompiledNickname>,
+    rows: Vec<CompiledNickname>,
+    /// The names already looked for: chats ask for a name each time they
+    /// draw it.
+    found: Mutex<HashMap<String, Option<String>>>,
 }
 
 impl Nicknames {
-    /// The nickname for `username`, from the first matching row.
-    pub fn match_nickname(&mut self, settings: &Settings, username: &str) -> Option<String> {
-        if self.generation != Some(settings.generation()) {
-            self.generation = Some(settings.generation());
-            self.list = load(settings)
-                .into_iter()
-                .map(CompiledNickname::new)
-                .collect();
+    pub fn new(list: Vec<Nickname>) -> Self {
+        Self {
+            rows: list.into_iter().map(CompiledNickname::new).collect(),
+            found: Mutex::default(),
         }
-        self.list.iter().find_map(|n| n.matches(username))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Whether this is the list compiled here.
+    pub fn is_of(&self, list: &[Nickname]) -> bool {
+        self.rows.iter().map(|row| &row.nickname).eq(list)
+    }
+
+    /// The nickname for `username`, from the first matching row
+    /// (`Settings::matchNickname`).
+    pub fn match_nickname(&self, username: &str) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(nickname) = found.get(username) {
+            return nickname.clone();
+        }
+        let nickname = self.rows.iter().find_map(|row| row.matches(username));
+        if found.len() >= REMEMBERED {
+            found.clear();
+        }
+        found.insert(username.to_owned(), nickname.clone());
+        nickname
     }
 }
 

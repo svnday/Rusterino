@@ -8,11 +8,14 @@ use std::sync::Arc;
 
 use chatterino_core::completion::{CommandItem, CompletionSettings};
 use chatterino_core::{Channel, Message, platform};
+use chatterino_session::hotkeys::{PopupHotkey, Sequence};
+use chatterino_settings::hotkeys::Hotkey;
 use eframe::egui;
 
 use crate::chat_view::{ChatAction, ChatView, ReplyViewOptions};
 use crate::emotes::Badges;
 use crate::images::ImageStore;
+use crate::popup_viewport::take_hotkeys;
 use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput, plain_hint};
 
 /// View ids for thread popups, apart from splits, user cards and searches.
@@ -28,6 +31,8 @@ struct Popup {
     view: ChatView,
     input: SplitInput,
     pinned: bool,
+    /// The popup window hotkeys' keys pressed so far.
+    sequence: Sequence,
     /// Its own window (`ReplyThreadPopup` is a top-level window in C++).
     window: crate::popup_viewport::DialogWindow,
     focus: bool,
@@ -37,7 +42,12 @@ struct Popup {
 /// What a popup asks the app to do.
 pub enum PopupEvent {
     /// A click in the thread, for the split it came from.
-    Chat { split: u64, action: ChatAction },
+    /// `writing`: its box holds text.
+    Chat {
+        split: u64,
+        action: ChatAction,
+        writing: bool,
+    },
     /// Send what the popup's box holds as a reply to the thread.
     Send { popup: u64, keep_input: bool },
     /// The "Subscribe to thread" checkbox.
@@ -72,6 +82,8 @@ pub struct PopupContext<'a> {
     /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
     /// every view).
     pub hide_similar: bool,
+    /// The popup window hotkeys that mean something here.
+    pub hotkeys: &'a [Hotkey],
 }
 
 #[derive(Default)]
@@ -80,9 +92,10 @@ pub struct ReplyThreadPopups {
     next_id: u64,
 }
 
-/// The thread's messages as a channel of its own.
-fn thread_channel(name: &str, messages: Vec<Arc<Message>>) -> Channel {
-    let mut virtual_channel = Channel::with_limit(name, usize::MAX);
+/// The thread's messages, which are from `source`, as a channel of its own.
+fn thread_channel(source: &Channel, messages: Vec<Arc<Message>>) -> Channel {
+    let mut virtual_channel = Channel::with_limit(&source.name, usize::MAX);
+    virtual_channel.share_replacements_of(source);
     virtual_channel.messages = messages.into();
     virtual_channel
 }
@@ -118,6 +131,7 @@ impl ReplyThreadPopups {
             view,
             input,
             pinned: false,
+            sequence: Sequence::default(),
             focus: true,
             open: true,
             // showAndMoveTo(QCursor::pos() - QPoint(150, 70)).
@@ -127,8 +141,13 @@ impl ReplyThreadPopups {
 
     /// The popup's box, for sending.
     /// The input settings, for every popup's box.
-    pub fn set_input_style(&mut self, style: crate::split_input::InputStyle) {
+    pub fn set_input_style(
+        &mut self,
+        style: crate::split_input::InputStyle,
+        hotkeys: &Arc<[Hotkey]>,
+    ) {
         for popup in &mut self.popups {
+            popup.input.hotkeys = hotkeys.clone();
             popup.input.style = crate::split_input::InputStyle {
                 limit: chatterino_session::message_limit(&popup.channel),
                 ..style
@@ -167,7 +186,7 @@ impl ReplyThreadPopups {
         }
     }
 
-    pub fn set_element_options(&mut self, options: crate::chat_view::ElementOptions) {
+    pub fn set_element_options(&mut self, options: &crate::chat_view::ElementOptions) {
         for p in &mut self.popups {
             p.view.set_element_options(options);
         }
@@ -200,6 +219,7 @@ impl ReplyThreadPopups {
             auto_close,
             replies,
             hide_similar,
+            hotkeys,
         } = deps;
         let include = |m: &Message| !(hide_similar && m.similar);
         let mut events = Vec::new();
@@ -209,10 +229,11 @@ impl ReplyThreadPopups {
                 continue;
             };
             popup.view.set_reply_options(replies);
+            popup.view.fixed_rows = 1;
             let thread = channel.threads.get(&popup.root_id);
             let root = thread.map_or(&popup.root, |t| &t.root);
             let messages = messages(popup.split, channel, root, &popup.root_id);
-            let snapshot = thread_channel(&channel.name, messages);
+            let snapshot = thread_channel(channel, messages);
             let title = format!(
                 "Reply Thread - @{} in {}",
                 root.sender.login.as_deref().unwrap_or_default(),
@@ -227,6 +248,18 @@ impl ReplyThreadPopups {
                 egui::vec2(300.0, 150.0),
                 &mut window,
                 |ui| {
+                    // The keys close a menu or the box's list first.
+                    if egui::Popup::is_any_open(ui.ctx()) || popup.input.has_list_open() {
+                        popup.sequence.reset();
+                    } else {
+                        for hotkey in take_hotkeys(ui, hotkeys, &mut popup.sequence) {
+                            match hotkey {
+                                PopupHotkey::Close => popup.open = false,
+                                PopupHotkey::Pin => popup.pinned = !popup.pinned,
+                                PopupHotkey::Moderate(_) | PopupHotkey::ScrollPage { .. } => {}
+                            }
+                        }
+                    }
                     if subscribe_checkbox || auto_close {
                         ui.horizontal(|ui| {
                             if subscribe_checkbox {
@@ -275,9 +308,14 @@ impl ReplyThreadPopups {
                             badge_generation,
                             hide_similar.then_some((&include, 1)),
                         );
+                        let writing = !popup.input.text.trim().is_empty();
+                        // The click took the keys from the box.
+                        popup.focus |=
+                            writing && actions.iter().any(|a| matches!(a, ChatAction::Mention(_)));
                         events.extend(actions.into_iter().map(|action| PopupEvent::Chat {
                             split: popup.split,
                             action,
+                            writing,
                         }));
                     });
                     if !writable {
@@ -306,7 +344,7 @@ impl ReplyThreadPopups {
                 },
             );
             popup.window = window;
-            let mut open = !shown.close();
+            let mut open = !shown.close_requested;
             // autoCloseThreadPopup: an unpinned popup closes when it loses
             // the focus (DraggablePopup's focus-out).
             // The emote picker's window taking the focus doesn't count.
@@ -344,7 +382,7 @@ mod tests {
         c.apply(&line("a", "amy", tags, "@bob one"));
         c.apply(&line("b", "cat", tags, "@bob two"));
         let root = c.messages[0].clone();
-        let snapshot = thread_channel(&c.name, c.thread_messages(&root, "r"));
+        let snapshot = thread_channel(&c, c.thread_messages(&root, "r"));
         let texts: Vec<_> = snapshot.messages.iter().map(|m| &*m.text).collect();
         assert_eq!(texts, ["root", "one", "two"]);
         assert!(Arc::ptr_eq(&snapshot.messages[0], &root));

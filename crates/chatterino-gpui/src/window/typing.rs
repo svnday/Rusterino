@@ -8,10 +8,11 @@ use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_session::commands;
 use gpui::{
-    Context, Div, Entity, Focusable, ListOffset, SharedString, Subscription, Window, div, img,
-    prelude::*, px,
+    Context, Div, Entity, Focusable, ListOffset, ScrollEvent, SharedString, Subscription, Window,
+    div, img, prelude::*, px,
 };
 
+use super::dialogs::Dialog;
 use super::{ChatWindow, merged, split_channel_name};
 use crate::images::{Loaded, Lookup};
 use crate::input::{ChatInput, InputEvent};
@@ -39,6 +40,9 @@ struct Popup {
     kind: CompletionKind,
     items: Vec<PopupItem>,
     selected: usize,
+    /// How far the list is scrolled, in rows. A touchpad stops anywhere;
+    /// what shows starts at the nearest row.
+    scroll: f32,
     /// The rows on screen and their emote images, found before drawing.
     shown: Vec<(usize, Option<Loaded>)>,
 }
@@ -47,14 +51,39 @@ struct Popup {
 const POPUP_ROWS: usize = 8;
 const POPUP_ROW_HEIGHT: f32 = 28.0;
 
-/// The first of the `POPUP_ROWS` rows shown, so that the selected one
-/// is among them.
-fn popup_first_row(selected: usize, len: usize) -> usize {
-    let last_start = len.saturating_sub(POPUP_ROWS);
-    selected.saturating_sub(POPUP_ROWS - 1).min(last_start)
+impl Popup {
+    /// The first of the `POPUP_ROWS` rows shown.
+    fn first_row(&self) -> usize {
+        self.scroll.round() as usize
+    }
+
+    /// Picks the row above or below, going round at the ends, and
+    /// scrolls no further than it takes to show it.
+    fn pick_next(&mut self, up: bool) {
+        let n = self.items.len();
+        self.selected = if up {
+            (self.selected + n - 1) % n
+        } else {
+            (self.selected + 1) % n
+        };
+        let first = self.first_row();
+        if self.selected < first {
+            self.scroll = self.selected as f32;
+        } else if self.selected >= first + POPUP_ROWS {
+            self.scroll = (self.selected + 1 - POPUP_ROWS) as f32;
+        }
+    }
+
+    /// The wheel moves the list and leaves the picked row alone
+    /// (issue 227).
+    fn scroll_by(&mut self, rows: f32) {
+        let last = self.items.len().saturating_sub(POPUP_ROWS);
+        self.scroll = (self.scroll + rows).clamp(0.0, last as f32);
+    }
 }
 
 /// The target of an inline reply.
+#[derive(Clone)]
 pub(super) struct ReplyTo {
     pub(super) id: String,
     display_name: String,
@@ -165,21 +194,20 @@ impl ChatWindow {
             // row, Tab and Enter take it.
             InputEvent::History(up) if self.popup_open(split) => {
                 if let Some(popup) = self.inputs.get_mut(&split).and_then(|e| e.popup.as_mut()) {
-                    let n = popup.items.len();
-                    popup.selected = if up {
-                        (popup.selected + n - 1) % n
-                    } else {
-                        (popup.selected + 1) % n
-                    };
+                    popup.pick_next(up);
                     cx.notify();
                 }
             }
-            InputEvent::Complete(_) | InputEvent::Accept if self.popup_open(split) => {
+            InputEvent::Accept if self.popup_open(split) => {
                 self.accept_popup(split, cx);
             }
             InputEvent::Accept => {}
             InputEvent::Complete(forward) => self.tab_complete(split, forward, cx),
             InputEvent::EmotePicker => self.toggle_emote_picker(split, cx),
+            // The emote picker closes before the reply ends.
+            InputEvent::CancelReply if self.close_picker_of(split, cx) => {}
+            InputEvent::CancelReply => self.set_reply(split, None, cx),
+            InputEvent::SendAndKeep => self.send_and_keep(split, cx),
             InputEvent::ReplyTarget(older) => self.navigate_reply_target(split, older, cx),
             InputEvent::Copy => self.copy_selection(cx),
             InputEvent::History(up) => {
@@ -208,6 +236,22 @@ impl ChatWindow {
                     };
                     input.set_text_and_cursor(&text, cursor, cx);
                 });
+            }
+        }
+    }
+
+    /// `sendMessage` with `keepInput`: the text and what it answers stay.
+    fn send_and_keep(&mut self, split: SplitId, cx: &mut Context<Self>) {
+        let Some(entry) = self.inputs.get(&split) else {
+            return;
+        };
+        let text = entry.input.read(cx).text().to_owned();
+        let reply = entry.reply.clone();
+        let sent = self.send(split, &text, cx);
+        if let Some(entry) = self.inputs.get_mut(&split) {
+            entry.reply = reply;
+            if let Some(sent) = sent {
+                entry.history.push(&sent);
             }
         }
     }
@@ -295,6 +339,7 @@ impl ChatWindow {
                 kind,
                 items: completion::popup_completions(kind, &query, channel, &settings),
                 selected: 0,
+                scroll: 0.0,
                 shown: Vec::new(),
             })
         })();
@@ -367,7 +412,7 @@ impl ChatWindow {
             let Some(popup) = &mut entry.popup else {
                 continue;
             };
-            let first = popup_first_row(popup.selected, popup.items.len());
+            let first = popup.first_row();
             popup.shown = popup
                 .items
                 .iter()
@@ -416,7 +461,16 @@ impl ChatWindow {
             .bg(theme_color(splits.header.background))
             .text_size(px(12.0))
             .text_color(theme_color(splits.header.text))
-            .occlude();
+            .occlude()
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                let row = px(POPUP_ROW_HEIGHT);
+                let rows = -(event.delta.pixel_delta(row).y / row);
+                if let Some(popup) = this.inputs.get_mut(&split).and_then(|e| e.popup.as_mut()) {
+                    popup.scroll_by(rows);
+                    cx.notify();
+                }
+            }));
         for (i, loaded) in &popup.shown {
             let Some(item) = popup.items.get(*i) else {
                 continue;
@@ -503,12 +557,14 @@ impl ChatWindow {
             color: message.name_color,
             navigated: false,
         };
+        // From a dialog, its tab may not have been shown yet.
+        self.show_split(split, cx);
         self.set_reply(split, Some(target), cx);
         self.focus_split_input(split, window, cx);
     }
 
-    /// Puts the keys in `split`'s input. From a dialog's window (`window`
-    /// is not the main one) the main window takes them on its next draw.
+    /// Puts the keys in `split`'s input, `window` being the one it is in or
+    /// a dialog's.
     pub(super) fn focus_split_input(
         &mut self,
         split: SplitId,
@@ -524,13 +580,39 @@ impl ChatWindow {
             window.focus(&handle, cx);
             return;
         }
+        self.focus_split_window(split, cx);
+    }
+
+    /// Whether a reply is being written in `window`, whose box then keeps the
+    /// keys: a click on a message there takes them away.
+    pub(super) fn stay_in_reply(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let here = Some(window.window_handle());
+        let mut open = self.dialogs.open.values_mut();
+        let Some(open) = open.find(|open| open.window == here) else {
+            return false;
+        };
+        let Dialog::Thread(thread) = &mut open.dialog else {
+            return false;
+        };
+        let writing = thread.is_writing(cx);
+        if writing {
+            thread.focus_input();
+            cx.notify();
+        }
+        writing
+    }
+
+    /// Puts the keys in `split`'s input from a dialog's window: the window
+    /// the split is in comes to the front and takes them on its next draw.
+    pub(super) fn focus_split_window(&mut self, split: SplitId, cx: &mut Context<Self>) {
+        // With its tab, or the split shown there would get what is typed
+        // next and send it to another chat.
+        let Some(window) = self.show_split(split, cx) else {
+            return;
+        };
         self.focus_split = Some(split);
         self.focus_input = true;
-        if let Some(main) = self.window_handle {
-            cx.defer(move |cx| {
-                let _ = main.update(cx, |_, window, _| window.activate_window());
-            });
-        }
+        self.raise_window(window, cx);
         cx.notify();
     }
 
@@ -751,13 +833,65 @@ mod tests {
         assert_eq!(reply.message("@Bob"), "");
     }
 
+    fn list(rows: usize) -> Popup {
+        let item = PopupItem {
+            text: String::new(),
+            insertion: String::new(),
+            emote: None,
+        };
+        Popup {
+            kind: CompletionKind::Emote,
+            items: vec![item; rows],
+            selected: 0,
+            scroll: 0.0,
+            shown: Vec::new(),
+        }
+    }
+
     #[test]
     fn the_list_scrolls_with_its_selection() {
-        assert_eq!(popup_first_row(0, 20), 0);
-        assert_eq!(popup_first_row(7, 20), 0);
-        assert_eq!(popup_first_row(8, 20), 1);
-        assert_eq!(popup_first_row(19, 20), 12);
-        // Fewer rows than fit: all of them.
-        assert_eq!(popup_first_row(2, 3), 0);
+        let mut popup = list(20);
+        for _ in 0..7 {
+            popup.pick_next(false);
+        }
+        assert_eq!((popup.selected, popup.first_row()), (7, 0));
+        popup.pick_next(false);
+        assert_eq!((popup.selected, popup.first_row()), (8, 1));
+        // Going back up, it stays until the picked row would leave it.
+        for _ in 0..7 {
+            popup.pick_next(true);
+        }
+        assert_eq!((popup.selected, popup.first_row()), (1, 1));
+        popup.pick_next(true);
+        assert_eq!((popup.selected, popup.first_row()), (0, 0));
+        // Round to the last row and back to the first.
+        popup.pick_next(true);
+        assert_eq!((popup.selected, popup.first_row()), (19, 12));
+        popup.pick_next(false);
+        assert_eq!((popup.selected, popup.first_row()), (0, 0));
+    }
+
+    /// Issue 227: the list went back to the picked row.
+    #[test]
+    fn the_wheel_scrolls_the_list_without_picking() {
+        let mut popup = list(20);
+        popup.scroll_by(3.0);
+        assert_eq!((popup.selected, popup.first_row()), (0, 3));
+        popup.scroll_by(0.4);
+        assert_eq!(popup.first_row(), 3);
+        popup.scroll_by(0.4);
+        assert_eq!(popup.first_row(), 4);
+        popup.scroll_by(100.0);
+        assert_eq!(popup.first_row(), 12);
+        popup.scroll_by(-100.0);
+        assert_eq!(popup.first_row(), 0);
+        // The keys go on from the picked row and show it again.
+        popup.scroll_by(100.0);
+        popup.pick_next(false);
+        assert_eq!((popup.selected, popup.first_row()), (1, 1));
+        // Fewer rows than fit: nothing to scroll.
+        let mut short = list(3);
+        short.scroll_by(5.0);
+        assert_eq!(short.first_row(), 0);
     }
 }

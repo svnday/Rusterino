@@ -123,7 +123,7 @@ impl Session {
         if text.trim().is_empty() {
             return;
         }
-        let to = reply_to.and_then(|id| self.state.channel(key)?.find_message(id));
+        let to = reply_to.and_then(|id| self.state.channel(key)?.look_up_message(id));
         let name = to.as_ref().map(|to| to.display_name());
         let ready = sendable(name, text).and_then(|text| {
             let youtube = self.youtube_api()?;
@@ -200,14 +200,7 @@ impl Session {
                 .ban(&youtube, &chat, person)
                 .map_err(|Busy| busy(person)),
             Ask::Delete(id) => {
-                let message = self.state.channel(key).and_then(|c| c.find_message(id));
-                // The same words again would look like it now.
-                if message.as_ref().is_some_and(|m| m.deleted || m.disabled) {
-                    return Err("That message is gone already, so nothing was done.".to_owned());
-                }
-                let target = message.as_deref().and_then(target);
-                let target =
-                    target.ok_or("That message isn't in this chat, so nothing was done.")?;
+                let target = target_in(self.state.channel(key), id)?;
                 actions.delete(&youtube, &chat, target);
                 Ok(())
             }
@@ -393,14 +386,37 @@ fn busy(person: &Person) -> String {
     )
 }
 
-/// What deleting `message` takes.
-fn target(message: &Message) -> Option<Target> {
-    Some(Target {
-        id: message.id.as_ref()?.to_string(),
-        author_id: message.user_id()?.to_owned(),
+/// What deleting the message with the ID `id` in `channel` takes, or why
+/// not to. A message that is only on disk is read for it.
+fn target_in(channel: Option<&Channel>, id: &str) -> Result<Target, &'static str> {
+    let message = channel.and_then(|c| c.look_up_message(id));
+    let found = channel.zip(message.as_deref());
+    // The same words again would look like it now.
+    if found.is_some_and(|(channel, message)| channel.is_taken_away(message)) {
+        return Err("That message is gone already, so nothing was done.");
+    }
+    found
+        .and_then(|(channel, message)| target(channel, message, id))
+        .ok_or("That message isn't in this chat, so nothing was done.")
+}
+
+/// What deleting `message`, which has the ID `id`, in `channel` takes.
+fn target(channel: &Channel, message: &Message, id: &str) -> Option<Target> {
+    let author_id = message.user_id()?;
+    let mut target = Target {
+        id: id.to_owned(),
+        author_id: author_id.to_owned(),
         text: message.text.to_string(),
         time: message.time.with_timezone(&Utc),
-    })
+        has_twin: false,
+    };
+    // YouTube only knows the latest ones, so none on disk.
+    target.has_twin = channel.messages.iter().any(|other| {
+        other.user_id() == Some(author_id)
+            && !other.has_id(id)
+            && target.looks_like(&other.text, other.time.with_timezone(&Utc))
+    });
+    Some(target)
 }
 
 /// The tools for someone in a chat that is `live` or not. `page` is where to
@@ -478,6 +494,52 @@ mod tests {
         assert!(sendable(None, &"ü".repeat(MAX_MESSAGE)).is_ok());
         assert!(sendable(None, &"ü".repeat(MAX_MESSAGE + 1)).is_err());
         assert!(sendable(Some("Al"), &"ü".repeat(MAX_MESSAGE)).is_err());
+    }
+
+    #[test]
+    fn a_message_to_delete_knows_of_others_like_it() {
+        let start = Local::now();
+        let mut channel = Channel::new("youtube:@early");
+        for (id, author, millis, text) in [
+            ("1", "UCa", 0, "buy followers"),
+            ("2", "UCa", 3_000, "buy  followers "),
+            ("3", "UCb", 3_000, "buy followers"),
+            ("4", "UCa", 3_500, "hi"),
+            ("5", "UCa", 9_000, "buy followers"),
+        ] {
+            let mut message = Message::system(text);
+            message.id = Some(id.into());
+            message.set_sender(None, "Someone", Some(author));
+            message.time = start + chrono::TimeDelta::milliseconds(millis);
+            channel.push(message);
+        }
+        let target = |id| target(&channel, &*channel.find_message(id)?, id);
+        let has_twin = |id| target(id).unwrap().has_twin;
+        let twins = ["1", "2", "3", "4", "5"].map(has_twin);
+        assert_eq!(twins, [true, true, false, false, false]);
+        assert_eq!(target("2").unwrap().author_id, "UCa");
+        assert_eq!(target("6"), None);
+    }
+
+    #[test]
+    fn a_message_on_disk_is_not_deleted_twice() {
+        let mut channel = Channel::with_limit("youtube:@early", 1000);
+        channel.use_cold_storage(None, 10);
+        for i in 0..500 {
+            let mut message = Message::system(&format!("{i} {}", "words ".repeat(30)));
+            message.id = Some(format!("id{i}").into());
+            message.set_sender(None, "Someone", Some(["UCa", "UCb"][i % 2]));
+            channel.push(message);
+        }
+        channel.delete_message("id2", &Default::default());
+        for id in ["id2", "id4"] {
+            assert!(channel.find_message(id).is_none(), "{id} is on disk only");
+        }
+        let gone = target_in(Some(&channel), "id2").unwrap_err();
+        assert!(gone.contains("gone already"), "{gone}");
+        assert_eq!(target_in(Some(&channel), "id4").unwrap().id, "id4");
+        let unknown = target_in(Some(&channel), "id500").unwrap_err();
+        assert!(unknown.contains("isn't in this chat"), "{unknown}");
     }
 
     #[test]

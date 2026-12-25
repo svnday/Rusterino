@@ -10,6 +10,10 @@
 //! character, images one, and one more for a trailing space. A position in
 //! a view is a message and an index into that message's elements.
 
+use std::ops::RangeInclusive;
+
+use chatterino_core::selection::EndRows;
+
 /// What a laid-out element is, for the copy modes (its `MessageElementFlag`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Part {
@@ -156,9 +160,8 @@ pub fn word_bounds(sels: &[Sel], hovered: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// `SelectionItem`: a message (by its seq, which keeps the order of the
-/// view) and an index into its elements.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+/// `SelectionItem`: a message (by its seq) and an index into its elements.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SelectionItem {
     pub seq: u64,
     pub index: usize,
@@ -186,29 +189,68 @@ impl Selection {
         self.start == self.end
     }
 
-    pub fn min(&self) -> SelectionItem {
-        self.start.min(self.end)
+    /// The rows of its ends. `row` finds the row of a message.
+    pub fn rows(&self, row: impl Fn(u64) -> Option<usize>) -> EndRows {
+        [self.start.seq, self.end.seq].map(row)
     }
 
-    pub fn max(&self) -> SelectionItem {
-        self.start.max(self.end)
-    }
-
-    /// `Selection::operator|`: from the smaller start to the larger end.
-    pub fn union(&self, other: &Selection) -> Selection {
-        Selection::new(self.min().min(other.min()), self.max().max(other.max()))
-    }
-
-    /// The indexes of the message `seq` that are selected, if any
-    /// (`paintSelection`, `getSelectedText`): a message in the middle is
-    /// selected up to one past its last index.
-    pub fn range_in(&self, seq: u64, last: usize) -> Option<(usize, usize)> {
-        let (min, max) = (self.min(), self.max());
-        if self.is_empty() || seq < min.seq || seq > max.seq {
+    /// The selection in the rows of a view, if it selects any of them.
+    /// `rows` are those of its ends; one that left the list was above the row
+    /// `top`.
+    pub fn span(&self, rows: EndRows, top: usize) -> Option<Span> {
+        if self.is_empty() || rows == [None, None] {
             return None;
         }
-        let from = if seq == min.seq { min.index } else { 0 };
-        let to = if seq == max.seq { max.index } else { last + 1 };
+        let place =
+            |row: Option<usize>, item: SelectionItem| row.map_or((top, 0), |row| (row, item.index));
+        let (start, end) = (place(rows[0], self.start), place(rows[1], self.end));
+        Some(Span {
+            from: start.min(end),
+            to: start.max(end),
+        })
+    }
+
+    /// `Selection::operator|`: from the first end to the last one, in the
+    /// rows that `row` finds as in [`Self::rows`].
+    pub fn union(&self, other: &Selection, row: impl Fn(u64) -> Option<usize>) -> Selection {
+        let place = |item: &SelectionItem| (row(item.seq), item.index);
+        let ends = [self.start, self.end, other.start, other.end];
+        Selection::new(
+            ends.into_iter().min_by_key(place).unwrap_or(self.start),
+            ends.into_iter().max_by_key(place).unwrap_or(self.end),
+        )
+    }
+}
+
+/// Where a selection starts and ends: a row of the view and an index into
+/// its elements. Rows and not seqs, because messages aren't always in the
+/// order of their seqs: merged chats and history that filled a gap are
+/// sorted by time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    from: (usize, usize),
+    to: (usize, usize),
+}
+
+impl Span {
+    /// The rows with something selected.
+    pub fn rows(&self) -> RangeInclusive<usize> {
+        self.from.0..=self.to.0
+    }
+
+    /// The indexes of the message in `row` that are selected, if any
+    /// (`paintSelection`, `getSelectedText`): a message in the middle is
+    /// selected up to one past its last index.
+    pub fn range_in(&self, row: usize, last: usize) -> Option<(usize, usize)> {
+        if !self.rows().contains(&row) {
+            return None;
+        }
+        let from = if row == self.from.0 { self.from.1 } else { 0 };
+        let to = if row == self.to.0 {
+            self.to.1
+        } else {
+            last + 1
+        };
         Some((from, to))
     }
 }
@@ -304,17 +346,39 @@ mod tests {
 
     #[test]
     fn selection_ranges() {
-        let s = Selection::new(SelectionItem::new(5, 3), SelectionItem::new(3, 7));
-        assert_eq!(s.min(), SelectionItem::new(3, 7));
-        assert_eq!(s.range_in(2, 10), None);
-        assert_eq!(s.range_in(3, 10), Some((7, 11)));
-        assert_eq!(s.range_in(4, 10), Some((0, 11)));
-        assert_eq!(s.range_in(5, 10), Some((0, 3)));
-        let word = Selection::new(SelectionItem::new(9, 2), SelectionItem::new(9, 4));
-        let other = Selection::new(SelectionItem::new(8, 0), SelectionItem::new(8, 1));
-        assert_eq!(
-            word.union(&other),
-            Selection::new(SelectionItem::new(8, 0), SelectionItem::new(9, 4))
-        );
+        // The messages 5, 9, 2 and 7, top to bottom.
+        let row = |seq| [5, 9, 2, 7].iter().position(|s| *s == seq);
+        let up = Selection::new(SelectionItem::new(2, 3), SelectionItem::new(9, 7));
+        let down = Selection::new(up.end, up.start);
+        let span = up.span(up.rows(row), 0).unwrap();
+        assert_eq!(down.span(down.rows(row), 0), Some(span));
+        assert_eq!(span.rows(), 1..=2);
+        assert_eq!(span.range_in(0, 10), None);
+        assert_eq!(span.range_in(1, 10), Some((7, 11)));
+        assert_eq!(span.range_in(2, 10), Some((0, 3)));
+        assert_eq!(span.range_in(3, 10), None);
+        // The message it began at is gone: everything down to the other.
+        let gone = Selection::new(SelectionItem::new(1, 4), SelectionItem::new(9, 7));
+        let span = gone.span(gone.rows(row), 0).unwrap();
+        assert_eq!(span.range_in(0, 10), Some((0, 11)));
+        // Under the start of a thread.
+        let span = gone.span(gone.rows(row), 1).unwrap();
+        assert_eq!(span.range_in(0, 10), None);
+        assert_eq!(span.range_in(1, 10), Some((0, 7)));
+        assert_eq!(gone.span([None, None], 0), None);
+        let nothing = Selection::new(up.start, up.start);
+        assert_eq!(nothing.span(nothing.rows(row), 0), None);
+    }
+
+    #[test]
+    fn a_union_goes_from_the_upper_word_to_the_lower_one() {
+        let row = |seq| [5, 9, 2, 7].iter().position(|s| *s == seq);
+        let word = |seq, from, to| {
+            Selection::new(SelectionItem::new(seq, from), SelectionItem::new(seq, to))
+        };
+        let both = Selection::new(SelectionItem::new(9, 2), SelectionItem::new(2, 1));
+        assert_eq!(word(9, 2, 4).union(&word(2, 0, 1), row), both);
+        assert_eq!(word(2, 0, 1).union(&word(9, 2, 4), row), both);
+        assert_eq!(word(9, 2, 4).union(&word(9, 6, 8), row), word(9, 2, 8));
     }
 }

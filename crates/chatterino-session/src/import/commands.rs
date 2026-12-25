@@ -10,14 +10,13 @@ use serde_json::{Value, json};
 
 use super::quoted;
 use super::source::{Entry, Source, as_list};
+use super::themes::MOLTORINO_THEME;
 
 /// Built-in commands only Moltorino has. Twitch doesn't know them either, so
 /// here they would end up in chat as text.
 const ONLY_IN_MOLTORINO: &[&str] = &[
     "/blockterm",
     "/bot",
-    "/c2-set-logging-rules",
-    "/c2-theme-autoreload",
     "/chatwarnings",
     "/crossban",
     "/crossunban",
@@ -35,7 +34,6 @@ const ONLY_IN_MOLTORINO: &[&str] = &[
     "/saytranslate",
     "/selfbot",
     "/spam",
-    "/test-chatters",
     "/tl",
     "/translate",
     "/translateto",
@@ -43,8 +41,16 @@ const ONLY_IN_MOLTORINO: &[&str] = &[
     "/unblockterm",
     "/uneditor",
     "/unleadmod",
-    "/unstable-set-user-color",
     "/vanity",
+];
+
+/// Built-in commands Chatterino has too and that aren't here either, like
+/// those that start with `/debug-`.
+const NOT_HERE: [&str; 4] = [
+    "/c2-set-logging-rules",
+    "/c2-theme-autoreload",
+    "/test-chatters",
+    "/unstable-set-user-color",
 ];
 
 /// Moltorino's second names for commands.
@@ -68,6 +74,9 @@ enum Use {
 
 /// Turns command text into what does the same here.
 pub(super) struct Converter {
+    /// The commands are meant for Moltorino. In another Chatterino their
+    /// text means what it does here.
+    moltorino: bool,
     /// How long Moltorino pins when that isn't said; `None` is forever.
     pin_time: Option<u64>,
     /// The names of the user's own commands that come over.
@@ -85,6 +94,35 @@ fn runs(names: &[String], text: &str) -> bool {
     })
 }
 
+/// A message's ID at the start of what comes after `/pin`.
+static MESSAGE_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\{msg[.-]id\}").expect("valid regex"));
+
+/// Whether something in `source` only makes sense in Moltorino: its choice
+/// of a theme, or a command it alone has. Its own settings can be missing.
+/// This only says how the commands are meant: another Chatterino may have
+/// used the same folder, so the rest doesn't go by it.
+fn has_moltorino_commands(source: &Source) -> bool {
+    let file = source.file(crate::commands::FILE_NAME);
+    let custom = || as_list(file.get("commands")).iter().map(Entry);
+    let names: Vec<String> = custom()
+        .map(|command| command.text("name").trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let buttons = source.list(keys::MODERATION_ACTIONS).iter().map(Entry);
+    let mut texts = custom()
+        .map(|command| command.text("func").trim())
+        .chain(buttons.map(|button| button.text("pattern").trim()));
+    source.text(MOLTORINO_THEME).is_some()
+        || texts.any(|text| {
+            let (command, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+            let only_there = ONLY_IN_MOLTORINO.contains(&command)
+                || RENAMED.iter().any(|(old, _)| *old == command)
+                || command == "/pin" && MESSAGE_ID.is_match(rest.trim());
+            only_there && !runs(&names, text)
+        })
+}
+
 /// Whether `text` has a placeholder that only Moltorino fills in. Here it
 /// would be sent to the chat as it is.
 fn has_unknown(text: &str) -> bool {
@@ -98,6 +136,7 @@ fn has_unknown(text: &str) -> bool {
 impl Converter {
     pub fn new(source: &Source) -> Self {
         let mut converter = Self {
+            moltorino: source.is_moltorino() || has_moltorino_commands(source),
             pin_time: source
                 .get("/moltorino/pinnedMessages/defaultDuration")
                 .and_then(Value::as_u64)
@@ -130,7 +169,7 @@ impl Converter {
         let text = text.trim();
         let first = text.split_whitespace().next()?;
         // `/pin` on a button is Moltorino's own in any case.
-        if used == Use::Button && first == "/pin" {
+        if self.moltorino && used == Use::Button && first == "/pin" {
             return self.convert(text, used);
         }
         if runs(&self.missing, text) || has_unknown(text) {
@@ -150,13 +189,14 @@ impl Converter {
         let text = text.trim();
         let (command, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let rest = rest.trim();
-        if ONLY_IN_MOLTORINO.contains(&command) || command.starts_with("/debug-") {
+        let unknown = ONLY_IN_MOLTORINO.contains(&command) || NOT_HERE.contains(&command);
+        if unknown || command.starts_with("/debug-") {
             return None;
         }
         if let Some((_, name)) = RENAMED.iter().find(|(old, _)| *old == command) {
             return Some(format!("{name} {rest}").trim_end().to_owned());
         }
-        match command {
+        let here = match command {
             "/pin" => self.pin(rest, used),
             // Opens a dialog in Moltorino.
             "/poll" | "/prediction" if rest.is_empty() => None,
@@ -169,21 +209,20 @@ impl Converter {
                 }
             }
             _ => Some(text.to_owned()),
-        }
+        };
+        here.or_else(|| (!self.moltorino).then(|| text.to_owned()))
     }
 
     /// `/pin`, which takes a message's ID in Moltorino. Here that text would
     /// be sent to the chat and pinned.
     fn pin(&self, rest: &str, used: Use) -> Option<String> {
-        static MESSAGE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\{msg[.-]id\}").expect("valid regex"));
         if rest.starts_with('-') {
             return Some(format!("/pin {rest}"));
         }
-        let time = match MESSAGE.find(rest) {
+        let time = match MESSAGE_ID.find(rest) {
             Some(id) => rest[id.end()..].trim(),
             // On a button it's about the button's message.
-            None if used == Use::Button => rest,
+            None if used == Use::Button && (self.moltorino || !rest.is_empty()) => rest,
             // Shows the pinned message here, and how to use it there.
             None if rest.is_empty() => return Some("/pin".to_owned()),
             None => return None,
@@ -271,6 +310,7 @@ mod tests {
 
     fn converter() -> Converter {
         Converter {
+            moltorino: true,
             pin_time: None,
             custom: vec!["/mine".to_owned(), "/pin".to_owned(), "so true".to_owned()],
             missing: vec!["go".to_owned(), "/ban2".to_owned()],
@@ -354,7 +394,7 @@ mod tests {
     fn the_ones_left_out_are_not_here() {
         let mut commands = crate::commands::Commands::default();
         crate::commands::register_builtins(&mut commands);
-        for name in ONLY_IN_MOLTORINO {
+        for name in ONLY_IN_MOLTORINO.iter().chain(&NOT_HERE) {
             assert!(
                 !commands.builtin_names().iter().any(|n| n == name),
                 "{name}"

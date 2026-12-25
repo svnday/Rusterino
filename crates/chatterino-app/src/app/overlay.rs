@@ -21,6 +21,7 @@ use super::{ChatterinoApp, split_channel_name};
 use crate::chat_view::ChatView;
 use crate::popup_viewport::DialogWindow;
 use crate::window_hotkeys::{self, WindowAction};
+use chatterino_session::hotkeys::Sequence;
 use chatterino_session::merged;
 use chatterino_session::split_filters::HiddenEverywhere;
 
@@ -41,14 +42,24 @@ pub(super) struct Overlay {
     window: DialogWindow,
     /// When the mouse last moved over it.
     last_move: f64,
+    /// The window hotkeys' keys pressed so far.
+    sequence: Sequence,
+}
+
+/// A message box with an explanation, in a window of its own.
+struct Message {
+    title: String,
+    text: String,
+    height: f32,
+    window: DialogWindow,
 }
 
 /// What the overlays keep in the app.
 #[derive(Default)]
 pub(super) struct Overlays {
     open: Vec<Overlay>,
-    /// The first-activation message box.
-    welcome: Option<(String, DialogWindow)>,
+    /// The open message box, which goes over them.
+    message: Option<Message>,
 }
 
 impl Overlays {
@@ -87,6 +98,7 @@ impl ChatterinoApp {
             // move(QCursor::pos() - rect().center()) for 300x500.
             window: DialogWindow::at_cursor(&self.ctx, egui::vec2(150.0, 250.0)),
             last_move: f64::NEG_INFINITY,
+            sequence: Sequence::default(),
         });
         self.trigger_first_overlay_activation();
     }
@@ -108,10 +120,21 @@ impl ChatterinoApp {
                 .display_sequence(Category::Split, "toggleOverlayInertia", args)
                 .to_string()
         });
-        self.overlays.welcome = Some((
+        self.show_message(
+            "Rusterino - Overlay".to_owned(),
             rules::welcome_text(&shortcut),
-            DialogWindow::at_cursor(&self.ctx, egui::vec2(200.0, 100.0)).on_top(),
-        ));
+            220.0,
+        );
+    }
+
+    /// Opens a message box with an explanation.
+    pub(super) fn show_message(&mut self, title: String, text: String, height: f32) {
+        self.overlays.message = Some(Message {
+            title,
+            text,
+            height,
+            window: DialogWindow::at_cursor(&self.ctx, egui::vec2(200.0, 100.0)).on_top(),
+        });
     }
 
     /// The `toggleOverlayInertia` split hotkey (`Split::addShortcuts`).
@@ -142,7 +165,7 @@ impl ChatterinoApp {
     pub(super) fn overlays_ui(&mut self, ctx: &egui::Context) {
         if self.overlays.open.is_empty() {
             // The message box goes over the overlay.
-            self.welcome_ui(ctx);
+            self.message_ui(ctx);
             return;
         }
         let mut overlays = std::mem::take(&mut self.overlays.open);
@@ -158,24 +181,24 @@ impl ChatterinoApp {
         if toggle_all {
             self.toggle_all_overlay_inertia();
         }
-        self.welcome_ui(ctx);
+        self.message_ui(ctx);
     }
 
-    /// The message box `triggerFirstActivation` opens.
-    fn welcome_ui(&mut self, ctx: &egui::Context) {
-        let Some((text, window)) = &mut self.overlays.welcome else {
+    /// The message box of [`Self::show_message`].
+    fn message_ui(&mut self, ctx: &egui::Context) {
+        let Some(message) = &mut self.overlays.message else {
             return;
         };
         let mut ok = false;
         let shown = crate::popup_viewport::show(
             ctx,
-            "overlay-welcome",
-            "Rusterino - Overlay",
-            egui::vec2(420.0, 220.0),
+            "message",
+            &message.title,
+            egui::vec2(420.0, message.height),
             egui::vec2(300.0, 150.0),
-            window,
+            &mut message.window,
             |ui| {
-                for (i, paragraph) in text.split("\n\n").enumerate() {
+                for (i, paragraph) in message.text.split("\n\n").enumerate() {
                     if i > 0 {
                         ui.add_space(8.0);
                     }
@@ -188,7 +211,7 @@ impl ChatterinoApp {
             },
         );
         if ok || shown.close() {
-            self.overlays.welcome = None;
+            self.overlays.message = None;
         }
     }
 
@@ -266,20 +289,7 @@ impl ChatterinoApp {
                         i.pointer.hover_pos(),
                         // OverlayWindow::wheelEvent: each vertical Ctrl+wheel
                         // event is one zoom step.
-                        i.events
-                            .iter()
-                            .map(|e| match e {
-                                egui::Event::MouseWheel {
-                                    delta, modifiers, ..
-                                } if (modifiers.ctrl || i.modifiers.ctrl)
-                                    && delta.x == 0.0
-                                    && delta.y != 0.0 =>
-                                {
-                                    delta.y.signum()
-                                }
-                                _ => 0.0,
-                            })
-                            .sum::<f32>(),
+                        crate::fonts::wheel_zoom(&i.events, i.modifiers),
                         i.viewport().close_requested(),
                         i.viewport().focused == Some(true),
                     )
@@ -420,24 +430,28 @@ impl ChatterinoApp {
 
             // Ctrl+wheel and the zoom hotkeys change the overlay zoom.
             if zoom != 0.0 {
-                new_scale = Some(scale + 0.1 * zoom);
+                new_scale = Some(scale + zoom);
             }
             if focused {
-                if let Some(zoom) = crate::fonts::zoom_hotkeys(&ctx, scale) {
-                    new_scale = Some(zoom);
-                }
-                // Its own toggleOverlayInertia shortcut.
-                for action in window_hotkeys::pressed(&ctx, window_hotkeys) {
-                    if let WindowAction::Split(name, args) = action
-                        && name == "toggleOverlayInertia"
-                    {
-                        match InertiaTarget::from_arg(args.first().map(String::as_str)) {
-                            Some(InertiaTarget::All) => toggle_all = true,
-                            Some(_) => overlay.set_inert(!overlay.inert),
-                            None => {}
+                let sequence = &mut overlay.sequence;
+                for action in window_hotkeys::take(&ctx, window_hotkeys, sequence, true) {
+                    match action {
+                        WindowAction::Zoom(arg) => {
+                            new_scale = crate::fonts::zoomed(scale, arg.as_deref()).or(new_scale);
                         }
+                        // Its own toggleOverlayInertia shortcut.
+                        WindowAction::Split(name, args) if name == "toggleOverlayInertia" => {
+                            match InertiaTarget::from_arg(args.first().map(String::as_str)) {
+                                Some(InertiaTarget::All) => toggle_all = true,
+                                Some(_) => overlay.set_inert(!overlay.inert),
+                                None => {}
+                            }
+                        }
+                        _ => {}
                     }
                 }
+            } else {
+                overlay.sequence.reset();
             }
         });
         if let Some(scale) = new_scale {

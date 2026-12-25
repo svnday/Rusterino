@@ -82,9 +82,11 @@ impl CardDialog {
     pub(super) fn messages(&self) -> super::dialog_messages::Messages<'_> {
         super::dialog_messages::Messages {
             selection: &self.selection,
+            list: &self.list,
             shown: &self.shown,
             split: Some(self.info.split),
             channel: Some(&self.info.channel),
+            marks: None,
             hide_reply_context: false,
         }
     }
@@ -110,10 +112,32 @@ impl CardDialog {
         true
     }
 
+    /// Asks before it blocks or bans.
+    pub(super) fn asking(&self) -> bool {
+        self.confirm_block || self.confirm_ban
+    }
+
+    /// Whether a menu or list lies over it.
+    pub(super) fn menu_open(&self) -> bool {
+        self.avatar_menu || self.info.name_history_open || self.logs_periods_menu
+    }
+
+    pub(super) fn ask_ban(&mut self) {
+        self.confirm_ban = true;
+    }
+
+    pub(super) fn toggle_pinned(&mut self) {
+        self.pinned = !self.pinned;
+    }
+
+    pub(super) fn info(&self) -> &CardInfo {
+        &self.info
+    }
+
     /// "Automatically close usercard when it loses focus", unless pinned
     /// or asking something.
     pub(super) fn closes_on_focus_loss(&self) -> bool {
-        !self.pinned && !self.confirm_block && !self.confirm_ban && self.notes.is_none()
+        !self.pinned && !self.asking() && self.notes.is_none()
     }
 }
 
@@ -208,22 +232,23 @@ impl ChatWindow {
                 self.run_input(&channel, split, &text, None, cx);
             }
             CardAction::Whisper { split, user } => {
+                // Its tab may not have been shown yet.
+                self.show_split(split, cx);
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
                         let text = set_whisper_target(input.text(), &user);
                         let end = text.chars().count();
                         input.set_text_and_cursor(&text, end, cx);
                     });
-                    self.focus_split = Some(split);
-                    self.focus_input = true;
+                    // The card's window has the keys.
+                    self.focus_split_window(split, cx);
                 }
             }
             CardAction::OpenChannelInPopup(name) => {
                 CommandHost::open_in_popup(self, &name);
             }
             CardAction::OpenChannelInTab(name) => {
-                let id = self.session.ids.next_id();
-                super::manage::add_tab(self.window_mut(), id, &name);
+                self.add_channel_tab(&name);
                 self.session.sync_channels(std::iter::empty());
                 self.session.save_layout();
                 self.focus_input = true;
@@ -248,7 +273,7 @@ impl ChatWindow {
     }
 
     /// A split showing `channel`: the one that has the keys if it does.
-    fn split_for_channel(&self, channel: &str) -> Option<SplitId> {
+    pub(super) fn split_for_channel(&self, channel: &str) -> Option<SplitId> {
         let splits: Vec<SplitId> = self
             .session
             .layout
@@ -340,6 +365,7 @@ impl ChatWindow {
         } else {
             card.list.reset(messages.len());
         }
+        card.selection.follow(&card.shown, &messages, source, 0);
         card.shown = messages;
         let focus_notes = card.notes.as_mut().and_then(|notes| {
             std::mem::take(&mut notes.focus).then(|| notes.input.focus_handle(cx))
@@ -512,7 +538,7 @@ impl ChatWindow {
                     .tooltip(self.tip("Pin window"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.with_card(id, cx, |card| {
-                            card.pinned = !card.pinned;
+                            card.toggle_pinned();
                             None
                         });
                     }))
@@ -1176,6 +1202,7 @@ impl ChatWindow {
             let input = cx.new(|cx| {
                 let mut input = ChatInput::new(colors, cx);
                 input.enter_accepts = true;
+                input.passes_escape = true;
                 input
             });
             let events = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
@@ -1197,6 +1224,9 @@ impl ChatWindow {
             if let Some(Dialog::UserCard(card)) = self.dialogs.get_mut(id) {
                 card.logs_filter = Some((input, events));
             }
+        }
+        if let Some(open) = self.dialogs.open.get_mut(&id) {
+            open.refocus = true;
         }
         self.with_card_loader(id, cx, |loader, info| loader.toggle_logs(info));
     }

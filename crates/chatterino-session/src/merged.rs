@@ -2,13 +2,14 @@
 //! merge several chats, on any site, and those with filters. The messages
 //! they show, and which of the chats a message is from.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use chatterino_core::filtered_channel::{FilteredChannel, Rules};
-use chatterino_core::layout::{Split, SplitId};
+use chatterino_core::layout::{Split, SplitId, WindowLayout};
 use chatterino_core::multi_channel::{Marks, MultiChannel, merged_name};
 use chatterino_core::platform::Platform;
+use chatterino_core::tab_highlight::{Source, Tab, TabHighlights};
 use chatterino_core::{Channel, ChatState, Message, search};
 
 use crate::split_filters::FilterRules;
@@ -243,16 +244,22 @@ impl MergedChats {
     /// The split to show message `id` in (`WindowManager::scrollToMessage`):
     /// `from`, where that was asked for, or else the first of `splits` that
     /// has it. Lists of messages from every chat, like the mentions, don't
-    /// count.
+    /// count. `seq` is the message's number, if known: it finds one that is
+    /// only on disk, which takes a read there.
     pub fn split_with_message<'a>(
         &self,
         from: SplitId,
         splits: impl IntoIterator<Item = &'a Split>,
         state: &ChatState,
         id: &str,
+        seq: Option<u64>,
     ) -> Option<SplitId> {
         let has_it = |split: &&Split| {
-            let shown = || self.shown(split, state)?.find_message(id);
+            let shown = || {
+                let channel = self.shown(split, state)?;
+                let on_disk = || channel.message_by_seq(seq?);
+                channel.find_message(id).or_else(on_disk)
+            };
             shows_chats(split) && shown().is_some()
         };
         let mut found = splits.into_iter().filter(has_it).peekable();
@@ -263,17 +270,19 @@ impl MergedChats {
     /// The split that a link to message `id` in the lines of `from` leads to
     /// (`ChannelView::scrollToMessageId`): `from` itself, if it shows the
     /// message. Only lists of messages from every chat lead to other ones.
+    /// `seq` is as in [`Self::split_with_message`].
     pub fn split_of_link<'a>(
         &self,
         from: SplitId,
         splits: impl IntoIterator<Item = &'a Split>,
         state: &ChatState,
         id: &str,
+        seq: Option<u64>,
     ) -> Option<SplitId> {
         let splits: Vec<&Split> = splits.into_iter().collect();
         let stays = splits.iter().any(|s| s.id == from && shows_chats(s));
         let splits = splits.into_iter().filter(|s| !stays || s.id == from);
-        self.split_with_message(from, splits, state, id)
+        self.split_with_message(from, splits, state, id, seq)
     }
 
     /// What passed the filters of `split`, if it has some. Its messages can
@@ -293,10 +302,10 @@ impl MergedChats {
                 .channel(name)
                 .is_some_and(|channel| message_or_root(channel, id).is_some())
         };
-        // One its chat has no more says where it is from.
+        // One its chat has no more, or only on disk, says where it is from.
         let from = || {
-            let kept = message_or_root(self.kept(split)?, id)?;
-            let from = Channel::normalize_name(&kept.channel);
+            let shown = message_or_root(self.of(split)?, id)?;
+            let from = Channel::normalize_name(&shown.channel);
             children.iter().find(|name| **name == from)
         };
         children
@@ -312,7 +321,7 @@ impl MergedChats {
     pub fn message(&self, split: &Split, state: &ChatState, id: &str) -> Option<Arc<Message>> {
         let own = self.message_channel(split, state, id);
         own.and_then(|name| message_or_root(state.channel(&name)?, id))
-            .or_else(|| message_or_root(self.kept(split)?, id))
+            .or_else(|| message_or_root(self.of(split)?, id))
     }
 
     /// The root of the thread `root_id`, from the chat `channel` or as
@@ -352,6 +361,54 @@ impl MergedChats {
         messages
     }
 
+    /// Marks the tabs that aren't selected for what their splits got since
+    /// the last time (`ChannelView::tabHighlightRequested`): with filters
+    /// that is only what passes them. `held`: a split that is being dragged
+    /// is in no tab.
+    pub fn mark_tabs(
+        &self,
+        highlights: &mut TabHighlights,
+        layout: &WindowLayout,
+        held: Option<SplitId>,
+        state: &ChatState,
+        highlight_mentions: bool,
+    ) {
+        let tabs = layout.windows.iter().flat_map(|window| &window.tabs);
+        let tabs = tabs.map(|tab| Tab {
+            id: tab.uid.0,
+            selected: tab.selected,
+            highlights_enabled: tab.highlights_enabled,
+            sources: (tab.splits.without(held).splits().into_iter())
+                .flat_map(|split| self.sources(split, state))
+                .collect(),
+        });
+        highlights.update(&tabs.collect::<Vec<_>>(), highlight_mentions);
+    }
+
+    /// What `split` shows messages from: its chats, or what passes its
+    /// filters.
+    fn sources<'a>(&'a self, split: &Split, state: &'a ChatState) -> Vec<Source<'a>> {
+        if !split.filters.is_empty() {
+            let mut name = shown_channel_name(split).unwrap_or_default();
+            let filters: BTreeSet<&String> = split.filters.iter().collect();
+            for id in filters {
+                name.push('\n');
+                name.push_str(id);
+            }
+            let channel = self.kept(split);
+            return vec![Source { name, channel }];
+        }
+        let mut names = children(split);
+        if names.is_empty() {
+            names.extend(split_channel_name(split));
+        }
+        let sources = names.into_iter().map(|name| Source {
+            channel: state.channel(&name),
+            name,
+        });
+        sources.collect()
+    }
+
     /// What to search for `splits`: what each shows, or every chat of a
     /// multi-channel split without filters. `None` without any chat.
     pub fn searched<'a>(
@@ -385,6 +442,13 @@ impl MergedChats {
                 }
             }
         }
+        // Of a message in two of them the first one's copy is searched. The
+        // mentions have copies of their own, which no chat knows by number.
+        if let Some(searched) = &mut searched {
+            searched
+                .channels
+                .sort_by_key(|channel| channel.is_special());
+        }
         searched
     }
 }
@@ -398,9 +462,11 @@ fn message_or_root(channel: &Channel, id: &str) -> Option<Arc<Message>> {
 
 #[cfg(test)]
 mod tests {
+    use chatterino_core::MessageKind;
     use chatterino_core::filters::FilterRecord;
-    use chatterino_core::layout::MultiSpec;
+    use chatterino_core::layout::{MultiSpec, Node, SplitTree, Tab, Window};
     use chatterino_core::multi_channel::IndicatorMode;
+    use chatterino_core::tab_highlight::HighlightState;
     use chatterino_core::threads::Reply;
 
     use super::*;
@@ -686,7 +752,7 @@ mod tests {
         );
 
         let go = |merged: &MergedChats, state: &ChatState, from, id| {
-            merged.split_with_message(from, all, state, id)
+            merged.split_with_message(from, all, state, id, None)
         };
         // The mentions are where one comes from, not where one goes.
         assert_eq!(go(&merged, &state, 1, "keep 1"), Some(2));
@@ -697,7 +763,7 @@ mod tests {
         assert_eq!(go(&merged, &state, 2, "hi"), Some(3));
         assert_eq!(go(&merged, &state, 1, "hello"), Some(4));
         // A link in a chat stays in that chat's split.
-        let link = |from, id| merged.split_of_link(from, all, &state, id);
+        let link = |from, id| merged.split_of_link(from, all, &state, id, None);
         assert_eq!(link(2, "keep 1"), Some(2));
         assert_eq!(link(2, "hi"), None);
         assert_eq!(link(4, "hello"), Some(4));
@@ -709,6 +775,79 @@ mod tests {
         assert_eq!(go(&merged, &state, 1, "keep 1"), Some(2));
         assert_eq!(go(&merged, &state, 3, "keep 1"), Some(2));
         assert_eq!(go(&merged, &state, 1, "hi"), None);
+    }
+
+    #[test]
+    fn old_messages_of_a_merged_split_can_be_acted_on() {
+        let mut state = ChatState::default();
+        state.set_scrollback_limit(5000);
+        let both = split(1, &["early", "youtube:@early"], 0);
+        let mut merged = MergedChats::default();
+        for channel in ["early", "youtube:@early"] {
+            state.open(channel);
+            let chat = state.channel_mut(channel).unwrap();
+            chat.use_cold_storage(None, 2);
+        }
+        merged.sync([&both], &state, NO_RULES);
+        let shown = merged.chats.values_mut().next().unwrap();
+        shown.channel.use_cold_storage(None, 2);
+        let padding = "x".repeat(200);
+        for i in 0..1000 {
+            say(&mut state, "early", &format!("a{i} {padding}"));
+            say(&mut state, "youtube:@early", &format!("b{i} {padding}"));
+            merged.sync([&both], &state, NO_RULES);
+        }
+        // Drawing it reads it back for the split, not for its own chat.
+        let id = format!("b0 {padding}");
+        let drawn = merged.shown(&both, &state).unwrap().cold().get(1).unwrap();
+        assert_eq!(*drawn.text, *id);
+        let own = state.channel("youtube:@early").unwrap();
+        assert!(own.find_message(&id).is_none());
+        let of = merged.message_channel(&both, &state, &id);
+        assert_eq!(of.as_deref(), Some("youtube:@early"));
+        assert!(merged.message(&both, &state, &id).is_some());
+    }
+
+    #[test]
+    fn a_message_on_disk_is_gone_to_by_its_number() {
+        let mut state = ChatState::default();
+        state.set_scrollback_limit(5000);
+        let all = [split(1, &["a", "b"], 0), Split::chat(2, "a")];
+        let all = [&all[0], &all[1], &Split::chat(3, "b")];
+        let mut merged = MergedChats::default();
+        for channel in ["a", "b"] {
+            state.open(channel);
+            let chat = state.channel_mut(channel).unwrap();
+            chat.use_cold_storage(None, 2);
+        }
+        merged.sync(all, &state, NO_RULES);
+        let shown = merged.chats.values_mut().next().unwrap();
+        shown.channel.use_cold_storage(None, 2);
+        let padding = "x".repeat(200);
+        for i in 0..1000 {
+            say(&mut state, "a", &format!("a{i} {padding}"));
+            say(&mut state, "b", &format!("b{i} {padding}"));
+            merged.sync(all, &state, NO_RULES);
+        }
+        // A search of both chats, as they have them on disk too.
+        let searched = merged.searched([all[1], all[2]], &state).unwrap();
+        let results = searched.snapshot();
+        let found = results.iter().find(|m| m.text.starts_with("b0 ")).unwrap();
+        let id = found.id.as_ref().unwrap().to_string();
+        let go = |from, seq| merged.split_with_message(from, all, &state, &id, seq);
+        assert_eq!(go(2, None), None, "its ID is only on disk");
+        assert_eq!(go(2, Some(found.seq)), Some(1));
+        assert_eq!(go(3, Some(found.seq)), Some(3));
+        // Where the split's list has it, without reading any of it.
+        let mut index = chatterino_core::message_view::MessageIndex::default();
+        index.sync(state.channel("b").unwrap(), None, &mut |_| 10.0);
+        assert_eq!(index.find(found.seq), Some(0));
+        let chat = state.channel_mut("b").unwrap();
+        chat.set_limit(500);
+        assert_eq!(
+            merged.split_with_message(3, [all[2]], &state, &id, Some(found.seq)),
+            None
+        );
     }
 
     #[test]
@@ -798,6 +937,86 @@ mod tests {
         assert_eq!((&*names, one_chat, found.len()), ("early", true, 10));
         let nothing = Split::chat(4, "gone");
         assert!(merged.searched([&nothing], &state).is_none());
+    }
+
+    /// A tab is marked for what its splits show: messages that their filters
+    /// hide don't count.
+    #[test]
+    fn hidden_messages_do_not_mark_a_tab() {
+        use HighlightState::{Highlighted, NewMessage, None};
+        let mut state = ChatState::default();
+        state.open("early");
+        state.open("late");
+        let records = records();
+        let mut merged = MergedChats::default();
+        let mut highlights = TabHighlights::default();
+        let mut layout = WindowLayout::default();
+        let tabs = [
+            Split::chat(1, "other"),
+            with_filter(Split::chat(2, "early"), "keep"),
+            Split::chat(3, "early"),
+            with_filter(split(4, &["early", "late"], 0), "keep"),
+        ];
+        let tabs = tabs.map(|split| {
+            let root = Some(Node::Split(split));
+            Tab::new(SplitTree { root })
+        });
+        layout.windows.push(Window::main(tabs.into()));
+        layout.windows[0].tabs[0].selected = true;
+
+        let mut marks = |state: &ChatState, layout: &WindowLayout| {
+            let tabs = &layout.windows[0].tabs;
+            let splits = tabs.iter().flat_map(|tab| tab.splits.splits());
+            merged.sync(splits, state, rules(&records));
+            merged.mark_tabs(&mut highlights, layout, Option::None, state, true);
+            let states = tabs.iter().map(|tab| highlights.state(tab.uid.0));
+            states.collect::<Vec<_>>()
+        };
+        let write = |state: &mut ChatState, channel: &str, text: &str, highlighted| {
+            let mut message = Message::system(text);
+            message.kind = MessageKind::Chat;
+            message.no_notification = false;
+            message.channel = channel.into();
+            message.highlighted = highlighted;
+            message.show_in_mentions = highlighted;
+            state.channel_mut(channel).unwrap().push(message);
+        };
+        let select = |layout: &mut WindowLayout, selected: usize| {
+            for (i, tab) in layout.windows[0].tabs.iter_mut().enumerate() {
+                tab.selected = i == selected;
+            }
+        };
+
+        write(&mut state, "early", "keep this", false);
+        assert_eq!(marks(&state, &layout), [None; 4], "from before");
+        write(&mut state, "early", "a mention", true);
+        assert_eq!(marks(&state, &layout), [None, None, Highlighted, None]);
+        write(&mut state, "late", "keep this too", false);
+        assert_eq!(
+            marks(&state, &layout),
+            [None, None, Highlighted, NewMessage]
+        );
+        // Seeing only a part of a chat isn't seeing the chat, and the other
+        // way around.
+        select(&mut layout, 1);
+        write(&mut state, "early", "keep a mention", true);
+        assert_eq!(
+            marks(&state, &layout),
+            [None, None, Highlighted, Highlighted]
+        );
+        select(&mut layout, 2);
+        assert_eq!(marks(&state, &layout), [None, None, None, Highlighted]);
+        write(&mut state, "early", "keep one more", false);
+        assert_eq!(
+            marks(&state, &layout),
+            [None, NewMessage, None, Highlighted]
+        );
+        select(&mut layout, 0);
+        write(&mut state, "early", "hidden", false);
+        assert_eq!(
+            marks(&state, &layout),
+            [None, NewMessage, NewMessage, Highlighted]
+        );
     }
 
     #[test]

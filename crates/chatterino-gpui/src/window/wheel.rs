@@ -16,8 +16,8 @@ use std::time::Instant;
 use chatterino_core::layout::SplitId;
 use chatterino_settings::keys;
 use gpui::{
-    App, DispatchPhase, EntityId, ListState, Pixels, ScrollDelta, Window, canvas, point,
-    prelude::*, px,
+    App, DispatchPhase, EntityId, HitboxBehavior, ListOffset, ListState, Pixels, ScrollDelta,
+    Window, canvas, point, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -78,11 +78,34 @@ struct WheelState {
     target: Option<f32>,
     /// Where this animation last put the list.
     pos: f32,
+    /// The same as a row and the distance into it.
+    at: ListOffset,
     last: Option<Instant>,
     /// A frame is already scheduled.
     running: bool,
     /// Steps taken since the run started.
     frames_in_run: u32,
+}
+
+impl WheelState {
+    /// The list is at `pos`, which is `at`, before a run or a step.
+    fn put(&mut self, pos: f32, at: ListOffset) {
+        self.pos = pos;
+        self.at = at;
+    }
+
+    /// Whether the list is still where the last step put it, now that it
+    /// is at `pos`. Rows above it can have got their real height since
+    /// (after zooming, for one): then the rows in view are the same, only
+    /// further from the top, and so is the target.
+    fn follows(&mut self, pos: f32, at: ListOffset) -> bool {
+        let moved = pos - self.pos;
+        if at == self.at {
+            self.pos = pos;
+            self.target = self.target.map(|target| target + moved);
+        }
+        (pos - self.pos).abs() <= 2.0
+    }
 }
 
 /// The first step of a run has no previous frame to measure against.
@@ -103,6 +126,19 @@ fn set_top(list: &ListState, top: f32) {
     list.set_offset_from_scrollbar(point(px(0.0), -px(top)));
 }
 
+/// How far the "scrollPage" hotkey goes (`ChannelView::scrollUpdateRequested`):
+/// a page minus a line.
+pub(super) fn page(list: &ListState, up: bool) -> f32 {
+    let page = f32::from(list.viewport_bounds().size.height) - 20.0;
+    if up { -page } else { page }
+}
+
+/// A page of a list with no [`Wheel`].
+pub(super) fn scroll_page(list: &ListState, up: bool) {
+    let max = f32::from(list.max_offset_for_scrollbar().y);
+    set_top(list, (top(list) + page(list, up)).clamp(0.0, max.max(0.0)));
+}
+
 /// One frame of the animation; schedules the next while moving.
 fn step(
     state: Rc<RefCell<WheelState>>,
@@ -114,10 +150,10 @@ fn step(
     let began = Instant::now();
     let finished = {
         let mut s = state.borrow_mut();
-        let Some(target) = s.target else {
+        if s.target.is_none() {
             s.running = false;
             return;
-        };
+        }
         let now = Instant::now();
         let dt = s
             .last
@@ -137,15 +173,15 @@ fn step(
                 c.set(st);
             });
         }
-        let current = top(&list);
         // Moved by something else (scrollbar drag, hotkey, new
         // messages while following): let go.
-        if (current - s.pos).abs() > 2.0 {
+        let follows = s.follows(top(&list), list.logical_scroll_top());
+        let Some(target) = s.target.filter(|_| follows) else {
             s.target = None;
             s.running = false;
             s.last = None;
             return;
-        }
+        };
         let max = f32::from(list.max_offset_for_scrollbar().y);
         let target = target.clamp(0.0, max);
         let next = if (target - s.pos).abs() < 0.5 {
@@ -160,8 +196,8 @@ fn step(
         } else {
             next.round()
         };
-        s.pos = next;
         set_top(&list, next);
+        s.put(next, list.logical_scroll_top());
         let done = (target - next).abs() < 0.05;
         if done {
             s.target = None;
@@ -193,7 +229,6 @@ impl ChatWindow {
             return None;
         }
         let view = self.splits.get(&split)?;
-        let picker = self.picker_size(split);
         let id = self.chats.get(&split)?.entity_id();
         Some(wheel(
             view.list.clone(),
@@ -201,7 +236,6 @@ impl ChatWindow {
             id,
             multiplier,
             smooth,
-            picker,
         ))
     }
 }
@@ -227,7 +261,7 @@ impl ChatWindow {
             return;
         }
         if s.target.is_none() {
-            s.pos = top(list);
+            s.put(top(list), list.logical_scroll_top());
             s.last = None;
             s.frames_in_run = 0;
         }
@@ -243,11 +277,15 @@ fn wheel(
     view: EntityId,
     multiplier: f32,
     smooth: bool,
-    picker: Option<[f32; 2]>,
 ) -> gpui::AnyElement {
     canvas(
-        |_, _, _| (),
-        move |_, _, window, _| {
+        // Takes its place under whatever is drawn over the chat after it
+        // (menus, lists, the emote picker), which scrolls itself.
+        {
+            let list = list.clone();
+            move |_, window, _| window.insert_hitbox(list.viewport_bounds(), HitboxBehavior::Normal)
+        },
+        move |_, hitbox, window, _| {
             // A glide a hotkey asked for (`glide_split`) starts here,
             // where a window is at hand.
             let start = {
@@ -264,23 +302,9 @@ fn wheel(
             window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture
                     || event.modifiers.control
-                    || !list.viewport_bounds().contains(&event.position)
+                    || !hitbox.should_handle_scroll(window)
                 {
                     return;
-                }
-                // The emote picker lies over the chat's bottom right
-                // corner and scrolls itself.
-                if let Some([w, h]) = picker {
-                    let view = list.viewport_bounds();
-                    let (w, h) = (
-                        w.min(f32::from(view.size.width) - 8.0),
-                        h.min(f32::from(view.size.height) - 8.0),
-                    );
-                    let right = view.origin.x + view.size.width - px(4.0);
-                    let bottom = view.origin.y + view.size.height - px(4.0);
-                    if event.position.x >= right - px(w) && event.position.y >= bottom - px(h) {
-                        return;
-                    }
                 }
                 let touchpad = matches!(event.delta, ScrollDelta::Pixels(_));
                 let delta: Pixels = event.delta.pixel_delta(px(LINE)).y;
@@ -306,7 +330,7 @@ fn wheel(
                     return;
                 }
                 if s.target.is_none() {
-                    s.pos = top(&list);
+                    s.put(top(&list), list.logical_scroll_top());
                     s.last = None;
                     s.frames_in_run = 0;
                 }
@@ -325,4 +349,28 @@ fn wheel(
     .absolute()
     .size_0()
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_goes_on_when_rows_above_get_their_real_height() {
+        let row = |item_ix, offset: f32| ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        };
+        let mut s = WheelState::default();
+        s.put(500.0, row(20, 5.0));
+        s.target = Some(440.0);
+        // Nothing changed.
+        assert!(s.follows(500.0, row(20, 5.0)));
+        assert_eq!((s.pos, s.target), (500.0, Some(440.0)));
+        // The rows above are 90 px taller than guessed.
+        assert!(s.follows(590.0, row(20, 5.0)));
+        assert_eq!((s.pos, s.target), (590.0, Some(530.0)));
+        // Someone dragged the scrollbar.
+        assert!(!s.follows(300.0, row(12, 0.0)));
+    }
 }

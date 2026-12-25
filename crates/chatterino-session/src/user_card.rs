@@ -326,8 +326,9 @@ impl CardInfo {
 
     /// The user as the card's commands name them. On other sites than
     /// Twitch that has to be the ID: someone else can have the same name.
+    /// On Twitch it is the ID until the name of a card opened by ID is known.
     fn target(&self) -> String {
-        if self.is_twitch_user() {
+        if self.is_twitch_user() && !self.user_name.is_empty() {
             self.user_name.clone()
         } else {
             format!("id:{}", self.user_id)
@@ -1349,6 +1350,17 @@ mod tests {
         assert!(run("3").is_err());
         assert!(run("x").is_err());
         assert!(card.moderator_action(&[], &buttons).is_err());
+
+        // Opened by ID, and the name isn't loaded yet: a "/timeout  600"
+        // would be about someone called 600.
+        let unnamed = CardInfo::new(1, "id:123", "forsen", 4, false);
+        let CardAction::Command { text, .. } = unnamed
+            .moderator_action(&["2".to_owned()], &buttons)
+            .unwrap()
+        else {
+            panic!("not a command");
+        };
+        assert_eq!(text, "/timeout id:123 600");
     }
 
     #[test]

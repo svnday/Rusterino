@@ -11,6 +11,7 @@ mod edit;
 mod images;
 mod input;
 mod message;
+mod pressed_key;
 mod wake;
 mod window;
 

@@ -12,14 +12,14 @@ use chatterino_core::platform;
 use chatterino_session::commands;
 use chatterino_settings::keys;
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FollowMode, ListAlignment, ListState, SharedString,
-    Subscription, Window, div, list, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FollowMode, ListAlignment, ListState,
+    SharedString, Subscription, Window, div, list, prelude::*, px,
 };
 
 use super::ChatWindow;
 use super::dialogs::Dialog;
 use super::selection::LocalSelection;
-use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
+use crate::input::{ChatInput, InputEvent, Submit};
 use crate::message::theme_color;
 
 const THREAD_SIZE: (f32, f32) = (400.0, 400.0);
@@ -41,7 +41,7 @@ pub(super) struct ThreadDialog {
     pinned: bool,
     focus: bool,
     selection: LocalSelection,
-    _events: [Subscription; 3],
+    _events: [Subscription; 2],
 }
 
 impl ThreadDialog {
@@ -56,12 +56,32 @@ impl ThreadDialog {
     pub(super) fn messages(&self) -> super::dialog_messages::Messages<'_> {
         super::dialog_messages::Messages {
             selection: &self.selection,
+            list: &self.list,
             shown: &self.shown,
             split: Some(self.split),
             channel: Some(&self.channel),
+            marks: None,
             // In the thread, replies don't say what they reply to.
             hide_reply_context: true,
         }
+    }
+
+    pub(super) fn input(&self) -> Entity<ChatInput> {
+        self.input.clone()
+    }
+
+    /// Whether a reply is being written in its box.
+    pub(super) fn is_writing(&self, cx: &App) -> bool {
+        !self.input.read(cx).text().trim().is_empty()
+    }
+
+    /// Gives its box the keys on the next draw.
+    pub(super) fn focus_input(&mut self) {
+        self.focus = true;
+    }
+
+    pub(super) fn toggle_pinned(&mut self) {
+        self.pinned = !self.pinned;
     }
 
     pub(super) fn selection_mut(&mut self) -> &mut LocalSelection {
@@ -95,13 +115,11 @@ impl ChatWindow {
             return;
         };
         let id = self.dialogs.next_id();
-        let input = cx.new(|cx| ChatInput::new(self.input_colors(), cx));
+        let hotkeys = self.hotkeys.input.clone();
+        let input = cx.new(|cx| ChatInput::thread_box(self.input_colors(), hotkeys, cx));
         let submitted = cx.subscribe(&input, move |this, _, Submit(text), cx| {
             let text = text.clone();
             this.send_thread_reply(id, &text, cx);
-        });
-        let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
-            this.close_dialog(id, cx);
         });
         let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
             this.thread_input_event(id, *event, cx);
@@ -121,7 +139,7 @@ impl ChatWindow {
             pinned: false,
             focus: true,
             selection: LocalSelection::default(),
-            _events: [submitted, cancelled, keys],
+            _events: [submitted, keys],
         };
         self.open_dialog(id, Dialog::Thread(Box::new(dialog)), THREAD_SIZE, cx);
     }
@@ -154,6 +172,10 @@ impl ChatWindow {
         match event {
             InputEvent::Edited => thread.tab = None,
             InputEvent::Copy => self.copy_dialog_selection(id, cx),
+            InputEvent::SendAndKeep => {
+                let text = thread.input.read(cx).text().to_owned();
+                self.send_thread_reply(id, &text, cx);
+            }
             InputEvent::Complete(forward) => {
                 let Some(channel) = self.session.state.channel(&thread.channel) else {
                     return;
@@ -266,6 +288,9 @@ impl ChatWindow {
         } else {
             thread.list.reset(messages.len());
         }
+        let selection = &mut thread.selection;
+        // The start of the thread is always there.
+        selection.follow(&thread.shown, &messages, Some(channel), 1);
         // The rows show the latest copies (deletions, edits).
         thread.shown = messages;
         if std::mem::take(&mut thread.focus) && writable {
@@ -308,7 +333,7 @@ impl ChatWindow {
                             .tooltip(self.tip("Pin window"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(Dialog::Thread(t)) = this.dialogs.get_mut(id) {
-                                    t.pinned = !t.pinned;
+                                    t.toggle_pinned();
                                     cx.notify();
                                 }
                             })),

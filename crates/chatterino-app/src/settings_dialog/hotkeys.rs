@@ -6,6 +6,7 @@
 //! the key recording of `QKeySequenceEdit`. The list itself lives in
 //! [`chatterino_settings::hotkeys`].
 
+use chatterino_session::hotkeys::Press;
 use chatterino_session::settings_pages::hotkeys::{
     COLUMNS, EditDialog, HotkeyRow, RESET_QUESTION, SEARCHED, deprecated_warning, record_press,
     remove_missing, rows,
@@ -36,21 +37,8 @@ impl KeyRecorder {
             let presses: Vec<KeyCombo> = ui.input_mut(|i| {
                 let mut presses = Vec::new();
                 i.events.retain(|e| match e {
-                    egui::Event::Key {
-                        key,
-                        pressed,
-                        modifiers,
-                        ..
-                    } => {
-                        if *pressed && let Some(name) = qt_key_name(*key) {
-                            presses.push(KeyCombo {
-                                ctrl: modifiers.ctrl || modifiers.mac_cmd,
-                                alt: modifiers.alt,
-                                shift: modifiers.shift,
-                                meta: false,
-                                key: name.to_owned(),
-                            });
-                        }
+                    egui::Event::Key { .. } => {
+                        presses.extend(press_of(e).map(|press| press.combo()));
                         false
                     }
                     // The keys typed while recording aren't text.
@@ -91,8 +79,47 @@ impl KeyRecorder {
     }
 }
 
+/// The hotkey press a key event is, if it is one: Shift, Ctrl and the like
+/// are part of the press that follows them.
+pub fn press_of(event: &egui::Event) -> Option<Press<'static>> {
+    let egui::Event::Key {
+        key,
+        physical_key,
+        pressed: true,
+        modifiers: m,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let name = qt_key_name(*key)?;
+    Some(Press {
+        key: name,
+        ctrl: m.ctrl || m.mac_cmd,
+        alt: m.alt,
+        shift: m.shift,
+        // Signs egui has no key for come as the key they are on.
+        shifted_sign: m.shift && hotkeys::is_sign(name) && *physical_key != Some(*key),
+    })
+}
+
+/// Hands the key presses in `events` to `take`, with whether the key is
+/// held. Those it takes are gone, and so is what they type, which egui
+/// gives as an event of its own right after the key's.
+pub fn take_presses(events: &mut Vec<egui::Event>, mut take: impl FnMut(Press, bool) -> bool) {
+    let mut taken = false;
+    events.retain(|event| {
+        if std::mem::take(&mut taken) && matches!(event, egui::Event::Text(_)) {
+            return false;
+        }
+        let held = matches!(event, egui::Event::Key { repeat: true, .. });
+        taken = press_of(event).is_some_and(|press| take(press, held));
+        !taken
+    });
+}
+
 /// The Qt key name for an egui key (`QKeySequence` portable text).
-pub fn qt_key_name(key: egui::Key) -> Option<&'static str> {
+fn qt_key_name(key: egui::Key) -> Option<&'static str> {
     use egui::Key;
     Some(match key {
         Key::Escape => "Esc",
@@ -119,10 +146,10 @@ pub fn qt_key_name(key: egui::Key) -> Option<&'static str> {
         Key::Pipe => "|",
         Key::Questionmark => "?",
         Key::Exclamationmark => "!",
-        Key::Copy | Key::Cut | Key::Paste => return None,
         // Letters, digits, arrows, F keys, Tab, Backspace, Space, Home,
-        // End: egui's names are Qt's.
-        other => other.name(),
+        // End: egui's names are Qt's. Shift, Ctrl and other keys of their
+        // own can't be a hotkey.
+        other => return Some(other.name()).filter(|name| hotkeys::is_key(name)),
     })
 }
 
@@ -434,5 +461,32 @@ mod tests {
         assert_eq!(qt_key_name(egui::Key::Num0), Some("0"));
         assert_eq!(qt_key_name(egui::Key::F5), Some("F5"));
         assert_eq!(qt_key_name(egui::Key::Plus), Some("+"));
+        assert_eq!(qt_key_name(egui::Key::Space), Some("Space"));
+        assert_eq!(qt_key_name(egui::Key::ShiftRight), None);
+        assert_eq!(qt_key_name(egui::Key::ControlLeft), None);
+        assert_eq!(qt_key_name(egui::Key::CapsLock), None);
+    }
+
+    /// Issue 229: the Shift press was recorded as a key of its own.
+    #[test]
+    fn shift_is_part_of_the_press_after_it() {
+        let shift = egui::Modifiers::SHIFT;
+        let press = |key, physical_key| {
+            press_of(&egui::Event::Key {
+                key,
+                physical_key: Some(physical_key),
+                pressed: true,
+                repeat: false,
+                modifiers: shift,
+            })
+        };
+        assert_eq!(press(egui::Key::ShiftRight, egui::Key::ShiftRight), None);
+        let pipe = press(egui::Key::Pipe, egui::Key::Backslash).unwrap();
+        assert_eq!(pipe.combo().to_string(), "Shift+|");
+        assert!(pipe.shifted_sign);
+        // `_` isn't an egui key, so its press comes as `-`.
+        let minus = press(egui::Key::Minus, egui::Key::Minus).unwrap();
+        assert_eq!(minus.combo().to_string(), "Shift+-");
+        assert!(!minus.shifted_sign);
     }
 }

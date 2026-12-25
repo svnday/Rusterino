@@ -120,6 +120,8 @@ pub(super) struct SettingsWindow {
     renderer: Renderer,
     /// The renderer was just set to egui: ask at the next draw.
     ask_egui: bool,
+    /// The settings' generation when last drawn for a change.
+    generation: u64,
     /// Ok, Cancel or the close button was handled.
     closed: bool,
     /// Takes the keys (Escape, Ctrl+F) when no field has them.
@@ -246,9 +248,12 @@ impl SettingsWindow {
                 window.remove_window();
             }),
             // The account list changes from the main window too, and the
-            // sign-ins and pictures of other sites arrive there.
-            cx.observe(chat_entity, |this, _, cx| {
-                if matches!(this.selected, Tab::Accounts | Tab::YouTube | Tab::Kick) {
+            // sign-ins and pictures of other sites arrive there. So do
+            // settings (zooming).
+            cx.observe(chat_entity, |this, chat, cx| {
+                let generation = chat.read(cx).session.settings.generation();
+                let changed = std::mem::replace(&mut this.generation, generation) != generation;
+                if changed || matches!(this.selected, Tab::Accounts | Tab::YouTube | Tab::Kick) {
                     cx.notify();
                 }
             }),
@@ -324,6 +329,7 @@ impl SettingsWindow {
             menu_closed: None,
             renderer,
             ask_egui: false,
+            generation: 0,
             closed: false,
             focus: cx.focus_handle(),
             _events: events,
@@ -340,6 +346,10 @@ impl SettingsWindow {
             }
             None => "",
         };
+        if preference == Preference::ModerationActions {
+            // `ModerationPage::selectModerationActions`
+            self.sub_tabs.insert(Tab::Moderation, lists::SubTab::Second);
+        }
         self.query = search.to_owned();
         self.search.update(cx, |input, cx| {
             input.set_text_and_cursor(search, usize::MAX, cx);
@@ -357,16 +367,21 @@ impl SettingsWindow {
         let Some(chat) = self.chat.upgrade() else {
             return;
         };
-        let renderer = chat.update(cx, |chat, cx| {
-            change(&mut chat.session.settings);
+        let before = self.renderer;
+        self.renderer = chat.update(cx, |chat, cx| {
+            let settings = &mut chat.session.settings;
+            change(settings);
+            let renderer = settings.get(&keys::RENDERER);
+            if renderer == Renderer::Egui && before != renderer {
+                // Asked at the next draw, which has the window. Back until
+                // the answer is yes: the settings are saved when the app
+                // closes.
+                self.ask_egui = true;
+                settings.set(&keys::RENDERER, before);
+            }
             chat.tick(cx);
             chat.session.settings.get(&keys::RENDERER)
         });
-        if renderer != self.renderer {
-            self.renderer = renderer;
-            // Asked at the next draw, which has the window.
-            self.ask_egui = renderer == Renderer::Egui;
-        }
         cx.notify();
     }
 
@@ -380,20 +395,18 @@ impl SettingsWindow {
             cx,
         );
         cx.spawn(async move |this, cx| {
-            let yes = answer.await == Ok(0);
+            if answer.await != Ok(0) {
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
-                if yes {
-                    this.closed = true;
-                    if let Some(chat) = this.chat.upgrade() {
-                        // Saves every setting, as Ok does, and restarts.
-                        chat.update(cx, |chat, cx| {
-                            // The Commands page's edits too.
-                            chatterino_session::commands::save(&chat.commands);
-                            chat.switch_to_egui(cx);
-                        });
-                    }
-                } else {
-                    this.update_settings(cx, |s| s.set(&keys::RENDERER, Renderer::Gpui));
+                this.closed = true;
+                if let Some(chat) = this.chat.upgrade() {
+                    // Saves every setting, as Ok does, and restarts.
+                    chat.update(cx, |chat, cx| {
+                        // The Commands page's edits too.
+                        chatterino_session::commands::save(&chat.commands);
+                        chat.switch_to_egui(cx);
+                    });
                 }
             });
         })
@@ -593,6 +606,7 @@ impl Render for SettingsWindow {
         self.selected = tabs::select_visible(self.selected, self.last_selected_by_user, &visible);
         let search_empty = self.query.is_empty();
         let page = self.page(&page_ctx, window, cx);
+        let zoom_wheel = chat.update(cx, |_, cx| ChatWindow::zoom_wheel(None, cx));
         div()
             .size_full()
             .relative()
@@ -617,6 +631,7 @@ impl Render for SettingsWindow {
                     this.escape(window, cx);
                 }
             }))
+            .child(zoom_wheel)
             // TOP: the search box.
             .child(
                 div().p(px(9.0)).child(

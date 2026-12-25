@@ -80,7 +80,8 @@ pub(super) fn read(source: &Source, commands: &Converter) -> HotkeyChanges {
 /// Two hotkeys one key press would set off together.
 fn clash(a: &Hotkey, b: &Hotkey) -> bool {
     let both = |category| matches!(category, Category::Window | Category::Split);
-    a.key_sequence.clone().normalized() == b.key_sequence.clone().normalized()
+    let keys = |hotkey: &Hotkey| hotkey.key_sequence.clone().normalized();
+    keys(a).same_presses(&keys(b))
         && (a.category == b.category || both(a.category) && both(b.category))
 }
 

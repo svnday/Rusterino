@@ -39,6 +39,12 @@ mod user_card;
 mod user_notes;
 mod window_hotkeys;
 
+use std::cell::Cell;
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, SystemTime};
+
 // The session modules shared with the GPUI renderer keep their old paths.
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
@@ -121,13 +127,10 @@ fn main() -> eframe::Result {
     if renderer(crash_recovery) == Renderer::Gpui {
         // Left behind if GPUI dies before its window opens, so the next
         // start uses egui.
-        let marker = gpui_marker();
-        if let Some(marker) = &marker {
-            let _ = std::fs::write(marker, "");
-        }
+        let starting = Rc::new(Cell::new(gpui_marker().and_then(GpuiStarting::new)));
         let clear = move || {
-            if let Some(marker) = &marker {
-                let _ = std::fs::remove_file(marker);
+            if let Some(starting) = starting.take() {
+                starting.done();
             }
         };
         if chatterino_gpui::run(handle.clone(), extra_channels.clone(), clear.clone()) {
@@ -189,9 +192,8 @@ fn renderer(crash_recovery: bool) -> Renderer {
     // GPUI never got to open its window last time: egui, this once.
     if wanted == Renderer::Gpui
         && let Some(marker) = gpui_marker()
-        && marker.exists()
+        && GpuiStarting::take_failed(&marker)
     {
-        let _ = std::fs::remove_file(&marker);
         tracing::warn!("the GPUI renderer did not start last time; using egui for this run");
         return Renderer::Egui;
     }
@@ -199,8 +201,68 @@ fn renderer(crash_recovery: bool) -> Renderer {
 }
 
 /// The file that says the GPUI renderer is starting (see `main`).
-fn gpui_marker() -> Option<std::path::PathBuf> {
+fn gpui_marker() -> Option<PathBuf> {
     chatterino_session::settings_dir().map(|dir| dir.join("gpui-starting"))
+}
+
+/// The marker while this process holds it. It is locked, and a lock ends
+/// with its process: that tells a start that failed from one that another
+/// copy of the app is still busy with.
+struct GpuiStarting {
+    marker: PathBuf,
+    _locked: File,
+}
+
+impl GpuiStarting {
+    /// A start that takes longer than this has got stuck.
+    const STUCK: Duration = Duration::from_secs(30);
+
+    /// `None` while another copy is starting: then the marker is that one's.
+    fn new(marker: PathBuf) -> Option<Self> {
+        let _ = std::fs::create_dir_all(marker.parent()?);
+        let mut options = File::options();
+        let file = options.create(true).truncate(false).write(true);
+        let file = file.open(&marker).ok()?;
+        if is_locked(&file) {
+            return None;
+        }
+        let _ = file.set_modified(SystemTime::now());
+        Some(Self {
+            marker,
+            _locked: file,
+        })
+    }
+
+    /// The window is open, or GPUI can't run here.
+    fn done(self) {
+        // While it is locked, or another copy could take it for a start
+        // that failed.
+        let _ = std::fs::remove_file(&self.marker);
+    }
+
+    /// Whether a start left the marker behind. The marker is removed then:
+    /// it counts once.
+    fn take_failed(marker: &Path) -> bool {
+        let Ok(file) = File::open(marker) else {
+            return false;
+        };
+        if is_locked(&file) {
+            let since = file.metadata().and_then(|m| m.modified()).ok();
+            let took = since.and_then(|since| since.elapsed().ok());
+            if took.is_none_or(|took| took < Self::STUCK) {
+                return false;
+            }
+        }
+        // The other copy may have just removed it itself.
+        std::fs::remove_file(marker).is_ok()
+    }
+}
+
+/// Whether someone else has locked `file`. If not, it is locked now.
+fn is_locked(file: &File) -> bool {
+    #[expect(clippy::incompatible_msrv, reason = "the app is built with stable")]
+    let locked = file.try_lock();
+    matches!(locked, Err(TryLockError::WouldBlock))
 }
 
 /// The egui renderer's setup. On Windows a window can only be see-through
@@ -275,4 +337,38 @@ pub(crate) fn window_icon() -> std::sync::Arc<eframe::egui::IconData> {
         std::sync::Arc::new(icon)
     })
     .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_start_that_ended_early_has_failed() {
+        let dir = std::env::temp_dir().join(format!("gpui-starting-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let marker = dir.join("Settings").join("gpui-starting");
+        assert!(!GpuiStarting::take_failed(&marker), "a first start");
+
+        let first = GpuiStarting::new(marker.clone()).unwrap();
+        assert!(!GpuiStarting::take_failed(&marker), "it is under way");
+        // A second copy, whose window opens first, leaves the marker alone.
+        assert!(GpuiStarting::new(marker.clone()).is_none());
+        assert!(marker.exists());
+        first.done();
+        assert!(!marker.exists() && !GpuiStarting::take_failed(&marker));
+
+        // The process ended before its window opened: egui, once.
+        drop(GpuiStarting::new(marker.clone()));
+        assert!(GpuiStarting::take_failed(&marker));
+        assert!(!GpuiStarting::take_failed(&marker));
+
+        // It never ended, but it isn't getting anywhere either.
+        let _stuck = GpuiStarting::new(marker.clone()).unwrap();
+        let long_ago = SystemTime::now() - 2 * GpuiStarting::STUCK;
+        let file = File::options().write(true).open(&marker).unwrap();
+        file.set_modified(long_ago).unwrap();
+        assert!(GpuiStarting::take_failed(&marker));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use chatterino_providers::{Emote, EmoteMap};
 
 use crate::Channel;
+use crate::platform::{Platform, split_key};
 
 /// Twitch's own commands, offered after the Chatterino ones
 /// (`TWITCH_DEFAULT_COMMANDS`).
@@ -436,10 +437,29 @@ pub fn user_items(channel: &Channel, settings: &CompletionSettings) -> Vec<UserI
     if channel.name == crate::WHISPERS_CHANNEL {
         return items;
     }
-    if settings.always_include_broadcaster && !items.iter().any(|(l, _)| *l == channel.name) {
-        items.push((channel.name.clone(), channel.name.clone()));
+    if settings.always_include_broadcaster
+        && let Some(name) = broadcaster_name(channel)
+    {
+        let login = name.to_lowercase();
+        if !items.iter().any(|(l, _)| *l == login) {
+            items.push((login, name.to_owned()));
+        }
     }
     items
+}
+
+/// How to mention the streamer in the chat `channel`, if that is known.
+fn broadcaster_name(channel: &Channel) -> Option<&str> {
+    match split_key(&channel.name) {
+        (Platform::Twitch, login) => Some(login),
+        // The name in the link has a "-" for a "_".
+        (Platform::Kick, slug) => {
+            let name = &*channel.live.display_name;
+            Some(if name.is_empty() { slug } else { name })
+        }
+        // Only a handle can be mentioned, not a title or an ID.
+        (Platform::YouTube, id) => id.strip_prefix('@'),
+    }
 }
 
 /// `ClassicUserStrategy`: lowercase prefix match on the login.
@@ -883,6 +903,42 @@ mod tests {
         whispers.chatters.add_recent_chatter("bob");
         let items = user_items(&whispers, &CompletionSettings::default());
         assert_eq!(items, [("bob".to_owned(), "bob".to_owned())]);
+    }
+
+    #[test]
+    fn other_sites_streamers_are_completed_by_name() {
+        let settings = CompletionSettings::default();
+        let names = |channel: &Channel| -> Vec<String> {
+            let items = user_items(channel, &settings);
+            items.into_iter().map(|(_, name)| name).collect()
+        };
+        let mut kick = Channel::new("kick:some-streamer");
+        assert_eq!(names(&kick), ["some-streamer"]);
+        // The name in the link can differ.
+        kick.update_display_name("Some_Streamer");
+        assert_eq!(names(&kick), ["Some_Streamer"]);
+        let complete = |query: &str| {
+            let sources = CompletionSources {
+                channel: &kick,
+                commands: &[],
+                settings,
+            };
+            tab_completions(query, true, &sources)
+        };
+        assert_eq!(complete("@some"), ["@Some_Streamer, "]);
+        assert!(complete("@ki").is_empty());
+        kick.chatters.add_recent_chatter("Some_Streamer");
+        assert_eq!(names(&kick), ["Some_Streamer"]);
+
+        let mut youtube = Channel::new("youtube:@handle");
+        youtube.update_display_name("The Channel's Title");
+        assert_eq!(names(&youtube), ["handle"]);
+        youtube.chatters.add_recent_chatter("Handle");
+        assert_eq!(names(&youtube), ["Handle"]);
+        // Nobody is called by one of these.
+        for key in ["youtube:channel/UCx", "youtube:watch/jfKfPfyJRdk"] {
+            assert!(names(&Channel::new(key)).is_empty(), "{key}");
+        }
     }
 
     fn emote(name: &str) -> Arc<Emote> {

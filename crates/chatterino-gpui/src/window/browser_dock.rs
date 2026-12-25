@@ -25,8 +25,10 @@ impl ChatWindow {
                         if let Some(channel) = channel
                             && let Some(split) = popup_window::show_in_docked(window, &channel)
                         {
-                            // Its view starts over.
+                            // Its view starts over, and a reply to
+                            // someone in the other chat ends.
                             self.splits.remove(&split);
+                            self.set_reply(split, None, cx);
                             self.layout_changed(cx);
                         }
                         continue;

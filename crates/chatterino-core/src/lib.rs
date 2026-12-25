@@ -58,6 +58,7 @@ pub mod quick_switcher;
 pub mod recent_messages;
 pub mod search;
 pub mod seen_names;
+pub mod selection;
 pub mod send;
 pub mod shared_chat;
 pub mod similarity;
@@ -75,7 +76,7 @@ pub mod user_data;
 pub mod usernotice;
 pub mod words;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 pub use chatterino_providers::badges::{ExternalBadge, FfzChannelBadges, SharedBadges};
@@ -376,6 +377,8 @@ pub struct Channel {
     log: MessageLog,
     /// What `log.greyed_out` counted last, newest last.
     greyed_out: VecDeque<moderation::GreyedOut>,
+    /// `log.greyed_out` when `/mentions` was last told about it.
+    greyed_out_in_mentions: u64,
     /// What `log.removed` counted last, newest last: the number of the
     /// message, and that of the one in its place.
     removed: VecDeque<(u64, Option<u64>)>,
@@ -502,6 +505,7 @@ impl Channel {
             limit: limit.max(1),
             log: MessageLog::new(),
             greyed_out: VecDeque::new(),
+            greyed_out_in_mentions: 0,
             removed: VecDeque::new(),
             logger: None,
         }
@@ -584,12 +588,21 @@ impl Channel {
     }
 
     fn append(&mut self, message: Arc<Message>) {
+        self.ask_for_tab(&message);
+        self.put_last(message);
+    }
+
+    /// Notes that a message came in that may mark the tab showing this.
+    pub(crate) fn ask_for_tab(&mut self, message: &Message) {
         // `highlightMentions` is asked when the tabs are marked.
-        match tab_highlight::request_for(&message, &self.name, true) {
+        match tab_highlight::request_for(message, &self.name, true) {
             Some(HighlightState::Highlighted) => self.log.asked_highlight += 1,
             Some(HighlightState::NewMessage) => self.log.asked_new += 1,
             Some(HighlightState::None) | None => {}
         }
+    }
+
+    fn put_last(&mut self, message: Arc<Message>) {
         self.make_room();
         self.messages.push_back(message);
         self.log.pushed += 1;
@@ -598,15 +611,33 @@ impl Channel {
     /// Replaces every message with ones other channels hold, keeping the
     /// newest `limit`.
     ///
-    /// Messages this channel already moved to disk stay as they are:
-    /// only what is newer than them is replaced, since the channels the
-    /// messages come from may no longer have the older ones at hand.
+    /// Messages this channel already moved to disk stay as they are, since
+    /// the channels the messages come from may no longer have them at hand.
+    /// What isn't there goes on after them: what this channel had in memory,
+    /// what arrived since, and anything else that is newer. Messages go to
+    /// disk in the order they arrived, which is not always that of their
+    /// times: YouTube's come late.
     pub fn set_shared(&mut self, mut messages: Vec<Arc<Message>>) {
         if let Some(last) = self.cold.newest() {
-            // Messages sent at the same moment as the newest cold one may
-            // be cold already, in any block: those are looked up.
+            let here: HashSet<u64> = self.messages.iter().map(|m| m.seq).collect();
+            let highest = here.iter().copied().max().max(self.cold.max_seq());
+            let replaced = self.removed.iter();
+            let replaced: HashMap<u64, u64> =
+                replaced.filter_map(|&(old, by)| Some((by?, old))).collect();
             messages.retain(|m| {
-                m.time > last.time || (m.time == last.time && self.cold.find_seq(m.seq).is_none())
+                // One in place of another belongs where that one was: its
+                // own number, then those it had before.
+                let older = |seq: &u64| replaced.get(seq).copied();
+                let numbers = std::iter::successors(Some(m.seq), older);
+                if numbers.clone().any(|seq| here.contains(&seq)) {
+                    return true;
+                }
+                let arrived = numbers.clone().last() > highest && !m.history;
+                if !arrived && m.time <= last.time {
+                    return false;
+                }
+                let on_disk = numbers.clone().find_map(|seq| self.cold.find_seq(seq));
+                on_disk.is_none_or(|old| old.seq != m.seq && m.time > old.time)
             });
         }
         let skip = messages.len().saturating_sub(self.limit);
@@ -617,6 +648,7 @@ impl Channel {
 
     /// Replaces the messages in memory with ones another channel holds.
     /// Those at the start that stay as they are don't count as a change.
+    /// [`Self::ask_for_tab`] is for those that are new.
     pub(crate) fn replace_shared(&mut self, messages: Vec<Arc<Message>>) {
         let same = self
             .messages
@@ -632,7 +664,7 @@ impl Channel {
             self.trim();
             self.structure_changed();
         } else {
-            new.for_each(|m| self.push_shared(m));
+            new.for_each(|m| self.put_last(m));
         }
     }
 
@@ -701,6 +733,13 @@ impl Channel {
             .find(|m| m.has_id(id))
             .cloned()
             .or_else(|| self.cold.find_id_at_hand(id))
+    }
+
+    /// Like [`Self::find_message`], but reads what is on disk too: for
+    /// something the user does with one message, which a merged split may
+    /// show while this channel hasn't read it.
+    pub fn look_up_message(&self, id: &str) -> Option<Arc<Message>> {
+        self.find_message(id).or_else(|| self.cold.find_id(id))
     }
 
     /// Shows what `source` shows: the same hot messages and a snapshot
@@ -785,6 +824,25 @@ impl Channel {
         let known = self.removed.len();
         let new = usize::try_from(new).unwrap_or(known).min(known);
         self.removed.range(known - new..).copied()
+    }
+
+    /// The number of the message that is in place of the one numbered `seq`
+    /// now, if that was replaced and not long ago.
+    pub fn replacement_of(&self, seq: u64) -> Option<u64> {
+        let mut now = seq;
+        for (old, by) in &self.removed {
+            if *old == now {
+                now = (*by)?;
+            }
+        }
+        (now != seq).then_some(now)
+    }
+
+    /// Takes over which messages of `source` were replaced, for a view of
+    /// some of them ([`Self::replacement_of`]).
+    pub fn share_replacements_of(&mut self, source: &Channel) {
+        self.removed.clone_from(&source.removed);
+        self.log.removed = source.log.removed;
     }
 
     /// How the message list changed; see [`MessageLog`].
@@ -2039,6 +2097,7 @@ impl ChatState {
                 if let Some(alert) = alert {
                     self.push_activity(alerts, &alert);
                 }
+                self.grey_out_mentions();
             }
         }
     }
@@ -2601,6 +2660,30 @@ mod tests {
         assert_eq!(chat.len(), 2, "similar messages are still stored");
         assert!(!chat[0].similar);
         assert!(chat[1].similar && chat[1].disabled);
+    }
+
+    #[test]
+    fn mentions_show_what_was_deleted_on_twitch() {
+        let mut state = ChatState::default();
+        state.set_login(Some("me"));
+        state.open("a");
+        state.open("b");
+        let mut apply = |line: &str| state.apply(&ClientEvent::Event(event(line)));
+        apply("@id=1 :bob!bob@bob PRIVMSG #a :hello me");
+        apply("@id=2 :bob!bob@bob PRIVMSG #a :me again");
+        apply("@id=3 :bob!bob@bob PRIVMSG #b :me too");
+        apply("@login=bob;target-msg-id=1 :tmi.twitch.tv CLEARMSG #a :hello me");
+        let shown = |state: &ChatState| -> Vec<(bool, bool)> {
+            let mentions = state.mentions.messages.iter();
+            mentions.map(|m| (m.disabled, m.deleted)).collect()
+        };
+        assert_eq!(
+            shown(&state),
+            [(true, true), (false, false), (false, false)]
+        );
+        let ban = "@ban-duration=600 :tmi.twitch.tv CLEARCHAT #a :bob";
+        state.apply(&ClientEvent::Event(event(ban)));
+        assert_eq!(shown(&state), [(true, true), (true, false), (false, false)]);
     }
 
     #[test]

@@ -7,6 +7,8 @@
 use std::sync::Arc;
 
 use chatterino_core::layout::SplitId;
+use chatterino_core::multi_channel::{IndicatorMode, Marks};
+use chatterino_core::platform::Platform;
 use chatterino_core::{Message, search};
 use chatterino_settings::keys;
 use gpui::{
@@ -46,9 +48,16 @@ impl SearchDialog {
     pub(super) fn messages(&self) -> super::dialog_messages::Messages<'_> {
         super::dialog_messages::Messages {
             selection: &self.selection,
+            list: &self.list,
             shown: &self.results,
             split: self.split,
             channel: None,
+            // `SearchPopup::addChannel` turns `ChannelName` on for more
+            // than one.
+            marks: self.multi.then_some(Marks {
+                mode: IndicatorMode::ChannelName,
+                context: Platform::Twitch,
+            }),
             hide_reply_context: false,
         }
     }
@@ -129,23 +138,16 @@ impl ChatWindow {
         let query = dialog.query.read(cx).text().trim().to_owned();
         if dialog.searched.as_deref() != Some(query.as_str()) {
             let predicates = search::parse_predicates(&query);
-            let multi = dialog.multi;
+            let names = &self.session.names;
+            let found = |m: &Message| {
+                let nickname = names.nickname(m);
+                search::matches(&predicates, m, nickname.as_deref())
+            };
             dialog.results = dialog
                 .snapshot
                 .iter()
-                .filter(|m| !(hide_similar && m.similar) && search::matches(&predicates, m))
-                .enumerate()
-                .map(|(n, m)| {
-                    // Several channels' messages share numbers: number
-                    // them by place.
-                    if multi {
-                        let mut renumbered = (**m).clone();
-                        renumbered.seq = n as u64;
-                        Arc::new(renumbered)
-                    } else {
-                        Arc::clone(m)
-                    }
-                })
+                .filter(|m| !(hide_similar && m.similar) && found(m))
+                .cloned()
                 .collect();
             dialog.selection = LocalSelection::default();
             dialog.list.reset(dialog.results.len());

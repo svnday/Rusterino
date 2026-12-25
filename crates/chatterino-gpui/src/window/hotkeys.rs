@@ -1,60 +1,71 @@
 //! The stored window and split hotkeys (`Window::addShortcuts`,
 //! `Split::addShortcuts`), read from the settings so rebinding them works.
-//! The split input's own hotkeys stay with the input.
+//! The message box's own hotkeys go to the box ([`crate::input`]).
+
+use std::rc::Rc;
 
 use chatterino_core::layout::{Rect, SplitId};
 use chatterino_core::notebook as nb;
-use chatterino_session::hotkeys::{self, SPLIT_ACTIONS, WindowAction};
+use chatterino_session::hotkeys::{self, PopupHotkeys, SPLIT_ACTIONS, Sequence, WindowAction};
 use chatterino_session::split_menu::{change_multichannel_context, split_channel_name};
 use chatterino_session::streamer_mode;
-use chatterino_settings::hotkeys::{Hotkey, Hotkeys};
+use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys};
 use chatterino_settings::keys;
-use gpui::{Context, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, px};
+use gpui::{App, Context, Entity, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, px};
 
 use super::ChatWindow;
 use super::manage::PromptKind;
+use crate::input::ChatInput;
+use crate::pressed_key::PressedKey;
 
 /// The hotkeys, and the settings generation they were read at.
 #[derive(Default)]
 pub(super) struct LoadedHotkeys {
     generation: Option<u64>,
+    /// The window's and the splits'.
     hotkeys: Vec<Hotkey>,
+    /// The keys of theirs pressed so far.
+    sequence: Sequence,
+    /// The message boxes'.
+    pub(super) input: Rc<[Hotkey]>,
+    /// The user cards' and reply windows'.
+    pub(super) popup: PopupHotkeys,
 }
 
-/// Qt's name for a GPUI key (`KeySequence::toString`'s portable names).
-fn qt_key_name(key: &str) -> Option<String> {
-    Some(match key {
-        "enter" => "Return".to_owned(),
-        "escape" => "Esc".to_owned(),
-        "pageup" => "PgUp".to_owned(),
-        "pagedown" => "PgDown".to_owned(),
-        "insert" => "Ins".to_owned(),
-        "delete" => "Del".to_owned(),
-        "backspace" => "Backspace".to_owned(),
-        "tab" => "Tab".to_owned(),
-        "space" => "Space".to_owned(),
-        "up" | "down" | "left" | "right" | "home" | "end" => {
-            let mut chars = key.chars();
-            let first = chars.next()?.to_ascii_uppercase();
-            std::iter::once(first).chain(chars).collect()
-        }
-        // F1..F24.
-        f if f.len() > 1 && f.starts_with('f') && f[1..].chars().all(|c| c.is_ascii_digit()) => {
-            f.to_ascii_uppercase()
-        }
-        k if k.chars().count() == 1 => k.to_ascii_uppercase(),
-        _ => return None,
-    })
+/// Which of a tab's splits gets the keys: the first of `wanted` that is
+/// still in it, else its first split.
+fn split_for_keys(splits: &[SplitId], wanted: [Option<SplitId>; 2]) -> Option<SplitId> {
+    let mut wanted = wanted.into_iter().flatten();
+    wanted
+        .find(|id| splits.contains(id))
+        .or_else(|| splits.first().copied())
 }
 
 impl ChatWindow {
     /// Reads the hotkeys again when the settings changed.
-    pub(super) fn load_hotkeys(&mut self) {
+    pub(super) fn load_hotkeys(&mut self, cx: &mut Context<Self>) {
         let generation = self.session.settings.generation();
         if self.hotkeys.generation != Some(generation) {
-            self.hotkeys.generation = Some(generation);
-            self.hotkeys.hotkeys = hotkeys::single_key(&Hotkeys::load(&mut self.session.settings));
+            let all = Hotkeys::load(&mut self.session.settings);
+            self.hotkeys = LoadedHotkeys {
+                generation: Some(generation),
+                hotkeys: hotkeys::of_categories(&all, &[Category::Window, Category::Split]),
+                sequence: Sequence::default(),
+                input: hotkeys::of_categories(&all, &[Category::SplitInput]).into(),
+                popup: PopupHotkeys::new(&all),
+            };
+            let threads = self.dialogs.thread_inputs();
+            let splits = self.inputs.values().map(|entry| entry.input.clone());
+            for input in splits.chain(threads).collect::<Vec<_>>() {
+                let hotkeys = self.hotkeys.input.clone();
+                input.update(cx, |input, _| input.hotkeys = Some(hotkeys));
+            }
         }
+    }
+
+    /// Another window has the keys: forgets a hotkey that was begun.
+    pub(super) fn end_hotkey(&mut self) {
+        self.hotkeys.sequence.reset();
     }
 
     /// The root's key handler, before the focused input sees the key.
@@ -64,21 +75,37 @@ impl ChatWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What has the keys instead of the hotkeys also ends one that was
+        // begun.
+        let mut sequence = std::mem::take(&mut self.hotkeys.sequence);
+        if self.hotkey_with(&mut sequence, event, window, cx) {
+            self.hotkeys.sequence = sequence;
+        }
+    }
+
+    /// Whether the hotkeys had the key.
+    fn hotkey_with(
+        &mut self,
+        sequence: &mut Sequence,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let keystroke = &event.keystroke;
         // The upload question: Enter says yes, Escape cancels.
         if self.uploads.asking() {
             match keystroke.key.as_str() {
                 "enter" => self.upload_answer(Some(false), cx),
                 "escape" => self.upload_answer(None, cx),
-                _ => return,
+                _ => return false,
             }
             cx.stop_propagation();
-            return;
+            return false;
         }
         // The login dialog and the account list keep the keys for
         // themselves.
         if self.login.is_some() || self.account_popup {
-            return;
+            return false;
         }
         // The message menu is open: Escape closes it, other keys wait.
         if self.menu.is_some() {
@@ -87,88 +114,104 @@ impl ChatWindow {
                 cx.stop_propagation();
                 cx.notify();
             }
-            return;
+            return false;
         }
         // The emote picker's search has the keys (C++ opens the picker as
         // its own window, out of reach of the window's hotkeys).
         if self.picker.is_some()
-            && window.focused(cx).is_some_and(|focused| {
-                !self
-                    .inputs
-                    .values()
-                    .any(|split| split.input.focus_handle(cx) == focused)
-            })
+            && self.focused_box(window, cx).is_none()
+            && window.focused(cx).is_some_and(|f| f != self.root_focus)
         {
-            return;
+            return false;
         }
         // A one-line question, the menu or a Streamlink popup is open:
         // like Qt's modal dialogs, they keep hotkeys from the window.
         if !self.streamlink_popups.is_empty() {
             match keystroke.key.as_str() {
-                "escape" | "enter" => {
+                "enter" => self.accept_streamlink_popup(),
+                "escape" => {
                     self.streamlink_popups.remove(0);
-                    cx.stop_propagation();
-                    cx.notify();
                 }
-                _ => {}
+                _ => return false,
             }
-            return;
+            cx.stop_propagation();
+            cx.notify();
+            return false;
         }
         if self.split_menu.is_some() {
-            if keystroke.key == "escape" {
-                self.split_menu = None;
-                cx.stop_propagation();
-                cx.notify();
+            match keystroke.key.as_str() {
+                "escape" => self.split_menu = None,
+                // Not for the message box below it.
+                "enter" => {}
+                _ => return false,
             }
-            return;
+            cx.stop_propagation();
+            cx.notify();
+            return false;
         }
         if self.prompt.is_some()
             || self.overlay_open()
             || self.confirm.is_some()
             || self.split_filters.picking()
-            || event.is_held
         {
-            return;
+            // Not for the message box below a question, whatever is held
+            // with it.
+            if keystroke.key == "enter" && self.asking_here() {
+                cx.stop_propagation();
+            }
+            return false;
         }
-        let Some(key) = qt_key_name(&keystroke.key) else {
-            return;
+        let focused = self.focused_box(window, cx);
+        if focused.is_some_and(|input| input.read(cx).wants_next_key()) {
+            return true;
+        }
+        let Some(key) = PressedKey::in_window(event, window, focused.is_some()) else {
+            return true;
         };
-        let m = keystroke.modifiers;
-        if m.platform || m.function {
-            return;
-        }
         // Escape lets go of the Ctrl+click picks.
         if keystroke.key == "escape" && self.multi_picked() {
             cx.stop_propagation();
             self.clear_multi(cx);
-            return;
+            return false;
         }
-        let mut actions = hotkeys::pressed(&self.hotkeys.hotkeys, &key, m.control, m.alt, m.shift);
-        // `Ctrl++` is `Ctrl` and the `+` key, typed with Shift on most
-        // layouts.
-        if actions.is_empty()
-            && m.shift
-            && let Some(typed) = keystroke
-                .key_char
-                .as_deref()
-                .filter(|c| c.chars().count() == 1 && !c.chars().all(char::is_alphanumeric))
-        {
-            actions = hotkeys::pressed(&self.hotkeys.hotkeys, typed, m.control, m.alt, false);
-        }
-        if actions.is_empty() {
-            return;
-        }
+        let hotkeys = &self.hotkeys.hotkeys;
+        let Some(actions) = sequence.press_in_window(hotkeys, key.press(), event.is_held) else {
+            return true;
+        };
         cx.stop_propagation();
         for action in actions {
             self.window_action(action, cx);
         }
         cx.notify();
+        true
     }
 
-    /// Enter in a focused input while a popup or the menu is open: the
-    /// input binds it, so it arrives as its action. Like Qt's modal
-    /// dialogs, the popup takes it: OK on the quality popup opens the
-    /// first (selected) quality.
+    /// The message box that has the keys.
+    fn focused_box(&self, window: &Window, cx: &App) -> Option<&Entity<ChatInput>> {
+        let mut inputs = self.inputs.values().map(|split| &split.input);
+        inputs.find(|input| input.focus_handle(cx).is_focused(window))
+    }
+
+    /// OK on the first Streamlink popup: the one that asks for a quality
+    /// opens the first (selected) one.
+    fn accept_streamlink_popup(&mut self) {
+        if self.streamlink_popups.is_empty() {
+            return;
+        }
+        let popup = self.streamlink_popups.remove(0);
+        if let chatterino_session::streamlink::Popup::Qualities { url, options } = popup
+            && let Some(quality) = options.first()
+        {
+            chatterino_session::streamlink::open_with_quality(
+                &self.session.settings,
+                &url,
+                quality,
+            );
+        }
+    }
+
+    /// The SEND button, or Enter in a field, while a popup or the menu is
+    /// open. Like Qt's modal dialogs, the popup takes it.
     pub(super) fn modal_send(
         &mut self,
         _: &crate::input::Send,
@@ -177,17 +220,8 @@ impl ChatWindow {
     ) {
         if self.uploads.asking() {
             self.upload_answer(Some(false), cx);
-        } else if let Some(popup) = self.streamlink_popups.first() {
-            if let chatterino_session::streamlink::Popup::Qualities { url, options } = popup
-                && let Some(quality) = options.first()
-            {
-                chatterino_session::streamlink::open_with_quality(
-                    &self.session.settings,
-                    url,
-                    quality,
-                );
-            }
-            self.streamlink_popups.remove(0);
+        } else if !self.streamlink_popups.is_empty() {
+            self.accept_streamlink_popup();
         } else if self.split_menu.is_none() {
             return;
         }
@@ -218,6 +252,7 @@ impl ChatWindow {
     /// shown tab that is about to get them keeps its claim.
     pub(super) fn track_focused_split(&mut self, window: &Window, cx: &Context<Self>) {
         let tab = self.window().tabs.get(self.selected_tab());
+        let tab_uid = tab.map(|tab| tab.uid.0);
         let shown = |id| tab.is_some_and(|tab| tab.splits.contains(id));
         if self.focus_input && self.focus_split.is_some_and(shown) {
             return;
@@ -229,7 +264,10 @@ impl ChatWindow {
             .map(|(id, _)| *id)
             .or_else(|| self.searching_emotes_for(window, cx));
         match focused {
-            Some(id) if shown(id) => self.focus_split = focused,
+            Some(id) if shown(id) => {
+                self.focus_split = focused;
+                self.last_used.extend(tab_uid.map(|tab| (tab, id)));
+            }
             // It was dropped in another window, say. An input that isn't
             // drawn hears no keys, so one that is takes over
             // (`SplitContainer::releaseSplit`).
@@ -258,19 +296,16 @@ impl ChatWindow {
         cx.notify();
     }
 
-    /// The split hotkeys act on: the one typing goes to in the shown tab.
-    fn hotkey_split(&self) -> Option<SplitId> {
+    /// The split typing goes to in the shown tab, which hotkeys act on.
+    pub(super) fn typing_split(&self) -> Option<SplitId> {
         let tab = self.window().tabs.get(self.selected_tab())?;
-        let splits = tab.splits.splits();
-        splits
-            .iter()
-            .find(|split| Some(split.id) == self.focus_split)
-            .or(splits.first())
-            .map(|split| split.id)
+        let splits: Vec<SplitId> = tab.splits.splits().iter().map(|split| split.id).collect();
+        let last = self.last_used.get(&tab.uid.0).copied();
+        split_for_keys(&splits, [self.focus_split, last])
     }
 
     fn window_action(&mut self, action: WindowAction, cx: &mut Context<Self>) {
-        let split = self.hotkey_split();
+        let split = self.typing_split();
         match action {
             WindowAction::OpenTab(target) => self.open_tab_by(&target, cx),
             WindowAction::NewTab => self.open_prompt(PromptKind::NewTab, cx),
@@ -326,28 +361,20 @@ impl ChatWindow {
                 );
             }
             WindowAction::Zoom(arg) => self.zoom_hotkey(arg.as_deref(), cx),
-            // Not in the GPUI renderer yet (egui doesn't have it either).
-            WindowAction::ReopenSplit => {
-                if let Some(id) = split {
-                    self.split_notice(id, "This isn't in the GPUI renderer yet: switch to egui.");
-                }
-            }
+            // In neither renderer yet.
+            WindowAction::ReopenSplit => {}
         }
     }
 
     /// The `openTab` hotkey: `next`, `previous`, `last` or an index.
     fn open_tab_by(&mut self, target: &str, cx: &mut Context<Self>) {
-        let count = self.window().tabs.len();
-        let all = vec![true; count];
         let index = match target {
-            "last" => count.checked_sub(1),
-            "next" | "previous" => nb::neighbor(&all, self.selected_tab(), target == "next"),
             "nextInGroup" | "previousInGroup" => chatterino_core::tab_groups::neighbor_in_group(
                 &self.window().tabs,
                 self.selected_tab(),
                 target == "nextInGroup",
             ),
-            n => n.parse::<usize>().ok().filter(|&n| n < count),
+            _ => nb::hotkey_tab(&self.filter_passes(), self.selected_tab(), target),
         };
         if let Some(index) = index {
             self.select_tab(index, cx);
@@ -389,13 +416,10 @@ impl ChatWindow {
         let arg = args.first().map(String::as_str);
         match name {
             name if SPLIT_ACTIONS.contains(&name) => self.split_hotkey(id, name, args, cx),
-            // `ChannelView::scrollUpdateRequested`: a page minus a line.
             "scrollPage" => {
                 if let Some(view) = self.splits.get(&id) {
-                    let page = f32::from(view.list.viewport_bounds().size.height) - 20.0;
-                    let page = if arg == Some("up") { -page } else { page };
                     // Glides with smooth scrolling on (wheel.rs).
-                    self.glide_split(id, page);
+                    self.glide_split(id, super::wheel::page(&view.list, arg == Some("up")));
                     cx.notify();
                 }
             }
@@ -461,13 +485,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gpui_keys_get_qt_names() {
-        assert_eq!(qt_key_name("a").as_deref(), Some("A"));
-        assert_eq!(qt_key_name("f5").as_deref(), Some("F5"));
-        assert_eq!(qt_key_name("pageup").as_deref(), Some("PgUp"));
-        assert_eq!(qt_key_name("enter").as_deref(), Some("Return"));
-        assert_eq!(qt_key_name("left").as_deref(), Some("Left"));
-        assert_eq!(qt_key_name("+").as_deref(), Some("+"));
-        assert_eq!(qt_key_name("shift"), None);
+    fn a_tab_shown_again_gives_the_keys_to_its_last_split() {
+        let splits = [1, 2];
+        // The keys were in another tab's split since.
+        assert_eq!(split_for_keys(&splits, [Some(7), Some(2)]), Some(2));
+        // One of its splits is about to get them.
+        assert_eq!(split_for_keys(&splits, [Some(1), Some(2)]), Some(1));
+        // The last one closed, or none was used yet.
+        assert_eq!(split_for_keys(&splits, [None, Some(9)]), Some(1));
+        assert_eq!(split_for_keys(&splits, [None, None]), Some(1));
+        assert_eq!(split_for_keys(&[], [Some(1), Some(2)]), None);
     }
 }

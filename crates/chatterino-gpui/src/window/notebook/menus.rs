@@ -5,12 +5,13 @@
 
 use chatterino_core::notebook::{self as nb, CloseScope};
 use chatterino_core::tab_groups;
+use chatterino_session::tab_group_colors;
 use chatterino_settings::enums::NotebookTabVisibility;
 use chatterino_settings::keys;
 use gpui::{Context, Pixels, Point};
 
 use super::super::confirm::{button, cancel};
-use super::super::manage::{PromptKind, close_tab};
+use super::super::manage::PromptKind;
 use super::super::menu::MenuEntry;
 use super::{ChatWindow, group_name_of, group_uid_of, tab_location};
 
@@ -35,7 +36,7 @@ impl ChatWindow {
 
     /// Which of the current window's tabs the strip shows (the selected
     /// one always).
-    fn visible_tabs(&self) -> Vec<bool> {
+    pub(in crate::window) fn visible_tabs(&self) -> Vec<bool> {
         let visibility = self.filter_visibility();
         self.tab_infos()
             .iter()
@@ -235,7 +236,7 @@ impl ChatWindow {
         let settings = &self.session.settings;
         let locked = settings.get(&keys::LOCK_NOTEBOOK_LAYOUT);
         let top_most = settings.get(&keys::WINDOW_TOP_MOST);
-        let shown = if self.notebook.tabs_hidden {
+        let shown = if self.tabs_hidden() {
             VisibilityChoice::Hidden
         } else if settings.get(&keys::TAB_VISIBILITY) == NotebookTabVisibility::LiveOnly {
             VisibilityChoice::LiveOnly
@@ -381,9 +382,7 @@ impl ChatWindow {
     }
 
     fn set_group_color(&mut self, name: &str, color: Option<&str>, cx: &mut Context<Self>) {
-        let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-        let new = tab_groups::with_group_color(&saved, name, color);
-        self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
+        tab_group_colors::set(&mut self.session.settings, name, color);
         cx.notify();
     }
 
@@ -434,7 +433,7 @@ impl ChatWindow {
                     let visible = this.visible_tabs();
                     // Highest index first, so the others keep their places.
                     for i in nb::tabs_to_close(&visible, index, scope) {
-                        close_tab(this.window_mut(), i);
+                        this.remove_tab(i);
                     }
                     this.layout_changed(cx);
                 }),
@@ -444,9 +443,11 @@ impl ChatWindow {
         );
     }
 
+    /// Only the tabs the group shows, like "Close Multiple Tabs".
     fn close_group(&mut self, name: &str, cx: &mut Context<Self>) {
-        for i in tab_groups::members_descending(&self.window().tabs, name) {
-            close_tab(self.window_mut(), i);
+        let shown = self.visible_tabs();
+        for i in tab_groups::shown_members_descending(&self.window().tabs, name, &shown) {
+            self.remove_tab(i);
         }
         self.layout_changed(cx);
     }
@@ -458,6 +459,7 @@ impl ChatWindow {
         };
         let original = self.window().tabs[index].clone();
         let copy = nb::duplicate(&original, &mut self.session.ids);
+        self.tab_highlights.copy_tab(uid, copy.uid.0);
         self.window_mut().tabs.insert(index + 1, copy);
         self.layout_changed(cx);
     }
@@ -511,9 +513,9 @@ impl ChatWindow {
         let Some(index) = self.tab_uid_index(uid) else {
             return;
         };
+        self.session.forget_ended_group_colors();
         if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
-            self.window_mut().tabs[index].group = group;
-            tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
+            tab_groups::set_group_in_place(&mut self.window_mut().tabs, index, group);
         } else {
             tab_groups::set_group(&mut self.window_mut().tabs, index, group);
         }
@@ -566,21 +568,20 @@ impl ChatWindow {
         let Some(from) = self.group_name(group) else {
             return;
         };
-        let window = self.window().uid.0;
-        if tab_groups::rename_group(&mut self.window_mut().tabs, &from, text) {
-            let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-            let new = tab_groups::rename_group_color(&saved, &from, text);
-            self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
-            if let Some(expanded) = self.notebook.expanded.get_mut(&window)
-                && expanded.remove(&from)
-            {
-                expanded.insert(text.trim().to_owned());
-            }
+        let window = self.window().uid;
+        if self.session.rename_tab_group(window, &from, text)
+            && let Some(expanded) = self.notebook.expanded.get_mut(&window.0)
+            && expanded.remove(&from)
+        {
+            expanded.insert(text.trim().to_owned());
         }
     }
 
-    /// The "Tab visibility" entries (and later the `setTabVisibility`
-    /// hotkey).
+    /// Whether "Hide all tabs" is on in the current window.
+    pub(super) fn tabs_hidden(&self) -> bool {
+        self.notebook.tabs_hidden.contains(&self.window().uid.0)
+    }
+
     /// The `setTabVisibility` hotkey: `on`, `off`, `toggle` (the
     /// default) or `liveOnly`.
     pub(in crate::window) fn tab_visibility_hotkey(
@@ -593,7 +594,7 @@ impl ChatWindow {
             "off" => VisibilityChoice::Hidden,
             "liveOnly" => VisibilityChoice::LiveOnly,
             // SplitNotebook::toggleTabVisibility.
-            "toggle" if self.notebook.tabs_hidden => VisibilityChoice::All,
+            "toggle" if self.tabs_hidden() => VisibilityChoice::All,
             "toggle" => VisibilityChoice::Hidden,
             "toggleLiveOnly" => {
                 tracing::warn!("toggleLiveOnly is no longer a valid argument for setTabVisibility");
@@ -609,6 +610,7 @@ impl ChatWindow {
         self.set_tab_visibility(choice, cx);
     }
 
+    /// The "Tab visibility" entries and the hotkey.
     fn set_tab_visibility(&mut self, choice: VisibilityChoice, cx: &mut Context<Self>) {
         let hide = choice == VisibilityChoice::Hidden;
         self.session.settings.set(
@@ -619,7 +621,12 @@ impl ChatWindow {
                 NotebookTabVisibility::AllTabs
             },
         );
-        self.notebook.tabs_hidden = hide;
+        let window = self.window().uid.0;
+        if hide {
+            self.notebook.tabs_hidden.insert(window);
+        } else {
+            self.notebook.tabs_hidden.remove(&window);
+        }
         // SplitNotebook::setShowTabs: a note when tabs get hidden.
         if hide
             && self

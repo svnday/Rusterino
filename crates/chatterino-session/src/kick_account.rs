@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use chatterino_kick::UserId;
 use chatterino_kick_api::oauth::{self, SignInServer};
 use chatterino_kick_api::{AuthError, Error, KickApi, Login, Me, SignOutError};
+use chatterino_settings::files;
 use chatterino_signin::{
     Loopback, LoopbackOptions, Pkce, SecretStore, SignInError, StoreError, random_state,
 };
@@ -820,10 +821,7 @@ impl KickAccount {
             Some(theirs) => File::merged(&self.file, &self.saved, theirs),
             None => self.file.clone(),
         };
-        // Not the one that another window is writing.
-        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_string_pretty(&file)?)?;
-        std::fs::rename(&tmp, path)?;
+        files::replace(path, &serde_json::to_string_pretty(&file)?)?;
         self.saved = self.file.clone();
         Ok(())
     }

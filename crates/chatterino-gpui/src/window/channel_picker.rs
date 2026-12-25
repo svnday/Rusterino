@@ -1,13 +1,14 @@
 //! The channel picker (`SelectChannelDialog`) for a new split or a
 //! split's "Change channel": a Twitch channel, whispers, mentions, live,
 //! AutoMod, or several channels in one split (chatterino7's "Multi").
-//! Drawn over the main window like the prompts; what it edits is
+//! Drawn over the window it was opened in; what it edits is
 //! `chatterino_core::channel_pick`, as in egui.
 
 use chatterino_core::channel_pick::{self, ChannelPick};
-use chatterino_core::layout::{Direction, Split, SplitId};
+use chatterino_core::layout::{Direction, Split, SplitId, Tab};
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_session::add_chat;
+use chatterino_session::split_menu::sends_elsewhere;
 use gpui::{
     Context, Div, Entity, Focusable, MouseButton, SharedString, Subscription, Window, div,
     prelude::*, px, rgba,
@@ -26,6 +27,10 @@ pub(super) enum Target {
 }
 
 pub(super) struct ChannelPicker {
+    /// The window (uid) it shows in.
+    pub(super) window: u64,
+    /// The tab (uid) that was shown then, where a new split goes.
+    tab: Option<u64>,
     target: Target,
     pick: ChannelPick,
     /// The sites' pages' field and the Multi page's.
@@ -89,7 +94,11 @@ impl ChatWindow {
             this.finish_channel_picker(false, cx);
         });
         let focus_multi = pick.kind == "multi";
+        let tab = self.window().tabs.get(self.selected_tab());
+        let tab = tab.map(|tab| tab.uid.0);
         self.dialogs.picker = Some(ChannelPicker {
+            window: self.window().uid.0,
+            tab,
             target,
             pick,
             text,
@@ -172,10 +181,15 @@ impl ChatWindow {
                 let mut split = Split::chat(id, "");
                 if picker.pick.apply(&mut split, target.as_ref()) {
                     self.focus_split = Some(id);
-                    let selected = self.selected_tab();
-                    if let Some(tab) = self.window_mut().tabs.get_mut(selected) {
-                        tab.splits.insert(split, relative, Direction::Right);
-                    }
+                    self.with_window(picker.window, |this| {
+                        let tabs = &mut this.window_mut().tabs;
+                        if let Some(tab) = tab_for_new_split(tabs, picker.tab) {
+                            tab.splits.insert(split, relative, Direction::Right);
+                        }
+                    });
+                    // Another tab may be shown by now, and would get what
+                    // is typed for the new chat.
+                    self.show_split(id, cx);
                 }
             }
             Target::Change(id) => {
@@ -191,6 +205,9 @@ impl ChatWindow {
                     if picker.pick.apply(split, target.as_ref()) && *split != before {
                         // The view starts over with the new channel's messages.
                         self.splits.remove(&id);
+                        if sends_elsewhere(&before, split) {
+                            self.set_reply(id, None, cx);
+                        }
                     }
                 }
             }
@@ -198,14 +215,15 @@ impl ChatWindow {
         self.layout_changed(cx);
     }
 
-    /// The picker over the window, with the keys in its field when it
-    /// just opened.
+    /// The picker, if it is in the window being drawn, with the keys in
+    /// its field when it just opened.
     pub(super) fn channel_picker_overlay(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let picker = self.dialogs.picker.as_mut()?;
+        let here = self.window().uid.0;
+        let picker = self.dialogs.picker.as_mut().filter(|p| p.window == here)?;
         if let Some(multi) = picker.focus.take() {
             let field = if multi {
                 &picker.multi_text
@@ -474,6 +492,14 @@ impl ChatWindow {
     }
 }
 
+/// The tab a new split goes in: the one it was asked for in, or the shown
+/// one when that is gone.
+fn tab_for_new_split(tabs: &mut [Tab], asked: Option<u64>) -> Option<&mut Tab> {
+    let asked = tabs.iter().position(|tab| Some(tab.uid.0) == asked);
+    let index = asked.or_else(|| tabs.iter().position(|tab| tab.selected));
+    tabs.get_mut(index.unwrap_or(0))
+}
+
 /// A click that changes the open picker's choice.
 fn edit_pick(
     cx: &mut Context<ChatWindow>,
@@ -485,4 +511,25 @@ fn edit_pick(
             cx.notify();
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use chatterino_core::layout::SplitTree;
+
+    use super::*;
+
+    #[test]
+    fn a_new_split_goes_in_the_tab_it_was_asked_for_in() {
+        let mut tabs = [(); 3].map(|()| Tab::new(SplitTree::default()));
+        let [first, second, _] = [0, 1, 2].map(|i| Some(tabs[i].uid.0));
+        // Another tab was selected since.
+        tabs[1].selected = true;
+        let mut goes_in = |asked| tab_for_new_split(&mut tabs, asked).map(|tab| tab.uid.0);
+        assert_eq!(goes_in(first), first);
+        assert_eq!(goes_in(second), second);
+        // It was closed.
+        assert_eq!(goes_in(Some(0)), second);
+        assert_eq!(goes_in(None), second);
+    }
 }

@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 use fancy_regex::{Regex, RegexBuilder};
 
 use crate::highlights::Rgba;
+use crate::platform::{Platform, short_name};
 
 /// `TokenType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,9 +261,20 @@ pub enum Value {
     Regex(Option<Box<Regex>>),
     List(Vec<Value>),
     StringList(Vec<String>),
+    /// The key of a chat on another site, which goes by its name there too:
+    /// `kick:xqc` is also `xqc`.
+    Chat(String),
 }
 
 impl Value {
+    /// The chat with this key, as `channel.name`.
+    pub fn chat(key: &str) -> Self {
+        match Platform::of(key) {
+            Platform::Twitch => Self::Str(key.to_owned()),
+            _ => Self::Chat(key.to_owned()),
+        }
+    }
+
     /// `QVariant::convert(QMetaType::Int)`.
     fn to_int(&self) -> Option<i32> {
         match self {
@@ -516,7 +528,16 @@ impl Expr {
                 None => Value::Bool(false),
             },
             Expr::List(items) => {
-                let values: Vec<Value> = items.iter().map(|e| e.execute(ctx)).collect();
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    match item.execute(ctx) {
+                        Value::Chat(key) => {
+                            let name = short_name(&key).to_owned();
+                            values.extend([key, name].map(Value::Str));
+                        }
+                        value => values.push(value),
+                    }
+                }
                 if values.iter().all(|v| matches!(v, Value::Str(_))) {
                     Value::StringList(
                         values
@@ -596,9 +617,32 @@ fn int_op(
     }
 }
 
+/// The result of `op` for a chat that goes by its key and by its name: the
+/// one for its name only if its key finds nothing.
+fn either_name(op: TokenType, key: &str, result: impl Fn(Value) -> Value) -> Value {
+    let by_key = result(Value::Str(key.to_owned()));
+    let found = match (&by_key, op) {
+        // Another chat is one that has neither name.
+        (_, TokenType::Neq) => !by_key.as_bool(),
+        (Value::Str(text), _) => !text.is_empty(),
+        _ => by_key.as_bool(),
+    };
+    if found {
+        by_key
+    } else {
+        result(Value::Str(short_name(key).to_owned()))
+    }
+}
+
 /// `BinaryOperation::execute`.
 fn binary(op: TokenType, left: Value, right: Value) -> Value {
     use TokenType::*;
+    if let Value::Chat(key) = &left {
+        return either_name(op, key, |name| binary(op, name, right.clone()));
+    }
+    if let Value::Chat(key) = &right {
+        return either_name(op, key, |name| binary(op, left.clone(), name));
+    }
     let zero = Value::Int(0);
     let no = Value::Bool(false);
     match op {
@@ -1162,7 +1206,7 @@ impl Context for MessageContext<'_> {
             ),
             "bits.amount" => Value::Int(m.rare.bits),
             "channel.live" => Value::Bool(self.channel_live),
-            "channel.name" => Value::Str(m.channel.to_string()),
+            "channel.name" => Value::chat(&m.channel),
             "channel.watching" => Value::Bool(
                 self.watching
                     .is_some_and(|w| !w.is_empty() && w.eq_ignore_ascii_case(&m.channel)),
@@ -1289,6 +1333,53 @@ mod tests {
         assert!(passes(false, r#"author.login match r"^hanryang$""#));
         assert!(!passes(false, r#"author.name match r"^hanryang$""#));
         assert!(passes(true, "author.self") && !passes(false, "author.self"));
+    }
+
+    /// A Kick chat goes by its plain name, as in Chatterino7, and by the key
+    /// it has here.
+    #[test]
+    fn chats_of_other_sites_have_two_names() {
+        let passes = |channel: &str, text: &str| {
+            let mut message = crate::message::Message::system("hi");
+            message.channel = channel.into();
+            let context = MessageContext {
+                message: &message,
+                channel_live: false,
+                watching: None,
+                own: false,
+            };
+            let filter = Filter::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            filter.execute(&context).as_bool()
+        };
+        for yes in [
+            r#"channel.name == "XQC""#,
+            r#"channel.name == "kick:xqc""#,
+            r#""xqc" == channel.name"#,
+            r#"channel.name != "forsen""#,
+            r#"{"forsen", "xqc"} contains channel.name"#,
+            r#"{"forsen", "kick:xqc"} contains channel.name"#,
+            r#"{channel.name, author.name} contains "xqc""#,
+            r#"channel.name startswith "xq""#,
+            r#"channel.name startswith "kick:""#,
+            r#"channel.name match r"^xqc$""#,
+            r#"channel.name match r"^kick:""#,
+            r#"(channel.name match {r"^(x)qc$", 1}) == "x""#,
+        ] {
+            assert!(passes("kick:xqc", yes), "{yes}");
+        }
+        for no in [
+            r#"channel.name != "xqc""#,
+            r#"channel.name != "kick:xqc""#,
+            r#"!(channel.name == "xqc")"#,
+            r#"channel.name == "youtube:xqc""#,
+            r#"{"forsen", "youtube:xqc"} contains channel.name"#,
+            r#"channel.name match r"^forsen$""#,
+        ] {
+            assert!(!passes("kick:xqc", no), "{no}");
+        }
+        assert!(passes("xqc", r#"channel.name == "xqc""#));
+        assert!(!passes("xqc", r#"channel.name == "kick:xqc""#));
+        assert!(!passes("xqc", r#"channel.name contains ":""#));
     }
 
     #[test]

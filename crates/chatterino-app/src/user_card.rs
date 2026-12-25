@@ -14,6 +14,7 @@ use chatterino_core::{Channel, ChatState};
 use chatterino_helix::Helix;
 use chatterino_providers::seventv;
 use chatterino_session::card_tools::CardTools;
+use chatterino_session::hotkeys::{PopupHotkey, Sequence};
 pub use chatterino_session::user_card::CardAction;
 use chatterino_session::user_card::{
     CardInfo, CardLoader, FetchOptions, localize_number, viewercard_url,
@@ -25,6 +26,7 @@ use tokio::runtime::Handle;
 use crate::chat_view::{ChatAction, ChatView};
 use crate::emotes::Badges;
 use crate::images::ImageStore;
+use crate::popup_viewport;
 use crate::user_notes::{NotesDialog, NotesResult};
 
 /// `/misc/scrollback/usercardLimit`'s minimum size for the message list.
@@ -90,11 +92,13 @@ struct Card {
     confirm_block: bool,
     confirm_ban: bool,
     pinned: bool,
+    /// The hotkeys' keys pressed so far.
+    sequence: Sequence,
     open: bool,
     /// The size it opened at; the window is only told this once.
     size: egui::Vec2,
     /// Its own window (`UserInfoPopup` is a top-level window in C++).
-    window: crate::popup_viewport::DialogWindow,
+    window: popup_viewport::DialogWindow,
 }
 
 impl Card {
@@ -165,7 +169,7 @@ impl UserCards {
         self.view.set_badge_options(options);
     }
 
-    pub fn set_element_options(&mut self, options: crate::chat_view::ElementOptions) {
+    pub fn set_element_options(&mut self, options: &crate::chat_view::ElementOptions) {
         self.view.set_element_options(options);
     }
 
@@ -210,9 +214,10 @@ impl UserCards {
             confirm_block: false,
             confirm_ban: false,
             pinned: false,
+            sequence: Sequence::default(),
             open: true,
             size: self.size,
-            window: crate::popup_viewport::DialogWindow::at_cursor(&self.ctx, vec2(140.0, 100.0)),
+            window: popup_viewport::DialogWindow::at_cursor(&self.ctx, vec2(140.0, 100.0)),
         });
     }
 
@@ -241,10 +246,9 @@ impl UserCards {
         let mut block_changes = Vec::new();
         let mut requests = Vec::new();
         for card in &mut self.cards {
-            let mut open = card.open;
             let mut window = std::mem::take(&mut card.window);
             let title = card.title.clone();
-            let shown = crate::popup_viewport::show(
+            let shown = popup_viewport::show(
                 ctx,
                 ("usercard", card.id),
                 &title,
@@ -288,10 +292,7 @@ impl UserCards {
                     NotesResult::Cancel => card.notes_dialog = None,
                 }
             }
-            // Escape goes to the notes editor or a confirmation first.
-            if shown.close_requested || (shown.escape && !editing_notes && !card.is_asking()) {
-                open = false;
-            }
+            let mut open = card.open && !shown.close_requested;
             // The "Automatically close usercard when it loses focus" setting.
             if env.auto_close
                 && !card.pinned
@@ -330,40 +331,21 @@ impl UserCards {
     }
 }
 
-/// `UserInfoPopup`'s hotkeys: `execModeratorAction` (ban, unban or the
-/// Nth timeout button) and `pin`. Escape (`delete`) closes the card in
-/// [`UserCards::show`].
+/// The popup window hotkeys that do something in a card.
 fn popup_hotkeys(ui: &egui::Ui, card: &mut Card, env: &CardEnv, actions: &mut Vec<CardAction>) {
-    let keys: Vec<_> = ui.input(|i| {
-        i.events
-            .iter()
-            .filter_map(|e| match e {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                    ..
-                } => Some((*key, *modifiers)),
-                _ => None,
-            })
-            .collect()
-    });
-    for (key, m) in keys {
-        let Some(name) = crate::settings_dialog::hotkeys::qt_key_name(key) else {
-            continue;
-        };
-        for (action, arguments) in
-            chatterino_session::hotkeys::popup_pressed(env.hotkeys, name, m.ctrl, m.alt, m.shift)
-        {
-            match action {
-                "execModeratorAction" => match env.session.card_hotkey(&card.info, arguments) {
+    for hotkey in popup_viewport::take_hotkeys(ui, env.hotkeys, &mut card.sequence) {
+        match hotkey {
+            // Its notes are open: they would be lost.
+            PopupHotkey::Close if card.notes_dialog.is_some() => {}
+            PopupHotkey::Close => card.open = false,
+            PopupHotkey::Pin => card.pinned = !card.pinned,
+            PopupHotkey::Moderate(arguments) => {
+                match env.session.card_hotkey(&card.info, &arguments) {
                     Ok(action) => card.moderate(action, actions),
                     Err(err) => tracing::warn!("{err}"),
-                },
-                "pin" => card.pinned = !card.pinned,
-                _ => {}
+                }
             }
+            PopupHotkey::ScrollPage { .. } => {}
         }
     }
 }
@@ -399,7 +381,9 @@ fn card_ui(
     let is_broadcaster = card.is_broadcaster(env.my_login);
     // Not under a confirmation or a menu (Qt's modal boxes and menus take
     // the keys).
-    if !card.is_asking() && !ui.ctx().any_popup_open() {
+    if card.is_asking() || egui::Popup::is_any_open(ui.ctx()) {
+        card.sequence.reset();
+    } else {
         popup_hotkeys(ui, card, env, actions);
     }
 
@@ -676,6 +660,9 @@ fn card_ui(
         return;
     }
     let mut messages = Channel::new(&card.channel);
+    if let Some(channel) = channel {
+        messages.share_replacements_of(channel);
+    }
     let mut list = card.info.messages(channel, env.hide_similar);
     // `ChannelView`'s message limit: the newest ones stay.
     list.drain(..list.len().saturating_sub(env.scrollback_limit));

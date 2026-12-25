@@ -15,8 +15,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Context, Div, Keystroke, Pixels, Point, SharedString, Stateful, Subscription, Window, div,
-    point, prelude::*, px,
+    Context, Deferred, Div, Keystroke, Pixels, Point, SharedString, Stateful, Subscription, Window,
+    deferred, div, point, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -215,7 +215,7 @@ impl ChatWindow {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<Deferred> {
         let menu = self.context_menu.as_ref()?;
         if menu.window != self.window().uid.0 {
             return None;
@@ -255,7 +255,9 @@ impl ChatWindow {
             overlay =
                 overlay.child(self.menu_panel(entries, Some(index), point(sx, sy), sub_width, cx));
         }
-        Some(overlay)
+        // Over the title bar too: a short window has no other room for a
+        // long menu.
+        Some(deferred(overlay).with_priority(1))
     }
 
     /// One menu's box; `parent` is the entry a submenu belongs to.

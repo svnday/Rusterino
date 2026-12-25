@@ -202,8 +202,7 @@ impl ChatterinoApp {
     /// other than its input has the keyboard.
     pub(super) fn hotkey_split(&self, ctx: &egui::Context) -> Option<SplitId> {
         let id = self.focused?;
-        if !self.keys.with_splits() || self.settings_dialog.is_open() || self.notebook_modal_open()
-        {
+        if !self.keys.with_splits() || self.notebook_modal_open() {
             return None;
         }
         let tab = &self.window().tabs[self.selected_tab_index()];
@@ -217,6 +216,11 @@ impl ChatterinoApp {
 
     /// A split hotkey (`Split::addShortcuts`) for the focused split.
     pub(super) fn split_hotkey(&mut self, id: SplitId, name: &str, args: &[String]) {
+        match name {
+            "showSearch" => return self.show_search(Some(id)),
+            "showGlobalSearch" => return self.show_search(None),
+            _ => {}
+        }
         let Some(split) = self.find_split(id).cloned() else {
             return;
         };

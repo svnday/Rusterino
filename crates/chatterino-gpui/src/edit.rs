@@ -152,6 +152,26 @@ impl Editor {
         self.move_to(self.cursor + skipped + word, select);
     }
 
+    /// Selects the word at `offset`, which ends at a space or a
+    /// punctuation mark, as in Qt's text boxes. With no word there it is
+    /// the marks, else the spaces.
+    pub fn select_word(&mut self, offset: usize) {
+        let kind = |c: char| match c {
+            c if c.is_whitespace() => 0,
+            c if c.is_ascii_punctuation() && c != '_' => 1,
+            _ => 2,
+        };
+        let offset = self.boundary(offset);
+        let (before, after) = self.text.split_at(offset);
+        let beside = [before.chars().next_back(), after.chars().next()];
+        let Some(found) = beside.into_iter().flatten().map(kind).max() else {
+            return;
+        };
+        let start = before.trim_end_matches(|c| kind(c) == found).len();
+        let rest = after.trim_start_matches(|c| kind(c) == found).len();
+        self.select(start..self.text.len() - rest);
+    }
+
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.cursor = self.text.len();
@@ -322,6 +342,28 @@ mod tests {
         e.move_to(0, false);
         e.word_left(false);
         assert_eq!(e.cursor(), 0);
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word_there() {
+        let word = |text: &str, offset: usize| {
+            let mut e = editor(text);
+            e.select_word(offset);
+            e.selected_text().to_owned()
+        };
+        let mut e = editor("one two three");
+        e.select_word(5);
+        assert_eq!(e.selection(), 4..7);
+        // At its edges too, and at those of the text.
+        assert_eq!(word("one two three", 4), "two");
+        assert_eq!(word("one two three", 7), "two");
+        assert_eq!(word("one two three", 0), "one");
+        assert_eq!(word("one two three", 13), "three");
+        assert_eq!(word("hi @some_one, é😀", 8), "some_one");
+        assert_eq!(word("hi @some_one, é😀", 16), "é😀");
+        assert_eq!(word("one ... two", 5), "...");
+        assert_eq!(word("one   two", 4), "   ");
+        assert_eq!(word("", 0), "");
     }
 
     #[test]

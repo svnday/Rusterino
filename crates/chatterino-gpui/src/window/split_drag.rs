@@ -342,17 +342,7 @@ impl ChatWindow {
             return;
         }
         // Typing goes to the window it landed in.
-        self.select_window(uid.0);
-        let handle = if self.window().main {
-            self.window_handle
-        } else {
-            self.popup_handle(uid)
-        };
-        if let Some(handle) = handle {
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-            });
-        }
+        self.raise_window(uid, cx);
     }
 
     /// Lets the window `uid` follow the mouse while its button is down,

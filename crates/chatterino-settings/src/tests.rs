@@ -201,6 +201,53 @@ fn ui_scale_is_clamped() {
 }
 
 #[test]
+fn zooming_steps_like_cpp_and_stays_in_range() {
+    let mut s = Settings::in_memory();
+    let zoom = |s: &mut Settings, x, y| {
+        if let Some(step) = wheel_zoom_step(x, y) {
+            zoom_ui(s, clamped_ui_scale(s) + step);
+        }
+        clamped_ui_scale(s)
+    };
+    // A notch and a touchpad's small move are one step each.
+    assert_eq!(zoom(&mut s, 0.0, 3.0), 1.1);
+    assert_eq!(zoom(&mut s, 0.0, 0.25), 1.2);
+    assert_eq!(zoom(&mut s, 0.0, 120.0), 1.3);
+    assert_eq!(zoom(&mut s, 0.0, -3.0), 1.2);
+    // Sideways isn't zooming.
+    assert_eq!(zoom(&mut s, 3.0, 0.0), 1.2);
+    assert_eq!(zoom(&mut s, 3.0, 3.0), 1.2);
+    // From the dialog's 2.33x the steps stay 0.1.
+    s.set(&keys::UI_SCALE, 2.33);
+    assert_eq!(zoom(&mut s, 0.0, 1.0), 2.43);
+    for _ in 0..200 {
+        zoom(&mut s, 0.0, 1.0);
+    }
+    assert_eq!(s.get(&keys::UI_SCALE), 10.0);
+    for _ in 0..200 {
+        zoom(&mut s, 0.0, -1.0);
+    }
+    assert_eq!(s.get(&keys::UI_SCALE), 0.2);
+}
+
+#[test]
+fn zooming_survives_the_settings_dialogs_cancel_and_a_restart() {
+    let dir = temp_dir("zoom");
+    let (mut s, _) = Settings::load(&dir);
+    s.save_snapshot();
+    // Tried out in the dialog, then zoomed in the main window.
+    s.set(&keys::UI_SCALE, 2.0);
+    s.set(&keys::EMOTE_SCALE, 3.0);
+    zoom_ui(&mut s, 2.1);
+    s.restore_snapshot();
+    assert_eq!(s.get(&keys::EMOTE_SCALE), 1.0);
+    assert_eq!(clamped_ui_scale(&s), 2.1);
+    assert_eq!(s.save(), SaveResult::Success);
+    let (s, _) = Settings::load(&dir);
+    assert_eq!(clamped_ui_scale(&s), 2.1);
+}
+
+#[test]
 fn missing_file_is_a_first_launch() {
     let dir = temp_dir("missing");
     let (s, err) = Settings::load(&dir);
@@ -295,25 +342,72 @@ fn recovers_from_tmp_file() {
 }
 
 #[test]
-fn broken_file_reports_error_and_restores_from_backup() {
+fn a_damaged_file_loads_from_the_newest_good_backup() {
     let dir = temp_dir("broken");
     fs::write(dir.join(FILE_NAME), "{ broken").unwrap();
+    fs::write(dir.join("settings.json.bkp-1"), "nope").unwrap();
+    fs::write(
+        dir.join("settings.json.bkp-2"),
+        r#"{"behaviour": {"showJoins": true}}"#,
+    )
+    .unwrap();
+    let backups = find_backups(&dir);
+    assert_eq!(backups.len(), 2);
+    assert!(backups.iter().any(|b| b.state == BackupState::Ok));
+    assert!(backups.iter().any(|b| b.state == BackupState::BadContents));
+
+    // `renderer()` in `main.rs` and the session both load it.
+    for _ in 0..2 {
+        let (s, err) = Settings::load(&dir);
+        assert!(err.is_none());
+        assert!(s.get(&keys::SHOW_JOINS));
+    }
+    let (mut s, _) = Settings::load(&dir);
+    s.set(&keys::SHOW_PARTS, true);
+    assert_eq!(s.save(), SaveResult::Success);
+    let (s, _) = Settings::load(&dir);
+    assert!(s.get(&keys::SHOW_JOINS) && s.get(&keys::SHOW_PARTS));
+    assert_eq!(
+        fs::read_to_string(dir.join("settings.unreadable.json")).unwrap(),
+        "{ broken"
+    );
+}
+
+#[test]
+fn a_damaged_file_without_backups_is_kept() {
+    let dir = temp_dir("broken-alone");
+    fs::write(dir.join(FILE_NAME), "{ broken").unwrap();
+    let (mut s, err) = Settings::load(&dir);
+    assert!(matches!(err, Some(LoadError::Json(_))));
+    assert_eq!(err.unwrap().to_string(), "File contained malformed JSON");
+    // More saves than there are backups.
+    for size in 0..12 {
+        s.set(&keys::CHAT_FONT_SIZE, size);
+        assert_eq!(s.save(), SaveResult::Success);
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("settings.unreadable.json")).unwrap(),
+        "{ broken"
+    );
+    assert!(
+        find_backups(&dir)
+            .iter()
+            .all(|b| b.state == BackupState::Ok)
+    );
+}
+
+#[test]
+fn a_chosen_backup_can_be_restored() {
+    let dir = temp_dir("restore");
+    fs::write(dir.join(FILE_NAME), "{}").unwrap();
     fs::write(
         dir.join("settings.json.bkp-1"),
         r#"{"behaviour": {"showJoins": true}}"#,
     )
     .unwrap();
-    fs::write(dir.join("settings.json.bkp-2"), "nope").unwrap();
-    let (mut s, err) = Settings::load(&dir);
-    assert!(matches!(err, Some(LoadError::Json(_))));
-    assert_eq!(err.unwrap().to_string(), "File contained malformed JSON");
+    let (mut s, _) = Settings::load(&dir);
     assert!(!s.get(&keys::SHOW_JOINS));
-
-    let backups = find_backups(&dir);
-    assert_eq!(backups.len(), 2);
-    let good = backups.iter().find(|b| b.state == BackupState::Ok).unwrap();
-    assert!(backups.iter().any(|b| b.state == BackupState::BadContents));
-    restore_backup(&good.path, &dir).unwrap();
+    restore_backup(&find_backups(&dir)[0].path, &dir).unwrap();
     s.reload().unwrap();
     assert!(s.get(&keys::SHOW_JOINS));
 }
@@ -395,19 +489,20 @@ fn nicknames_match_like_cpp() {
             {"name": "abc", "replace": "second", "isRegex": false, "isCaseSensitive": false}
         ]),
     );
-    let mut cache = Nicknames::default();
-    assert_eq!(
-        cache.match_nickname(&settings, "abc").as_deref(),
-        Some("firstbc")
-    );
     let mut list = load(&settings);
+    let nicknames = Nicknames::new(list.clone());
+    // The second time, the answer is a remembered one.
+    for _ in 0..2 {
+        assert_eq!(nicknames.match_nickname("abc").as_deref(), Some("firstbc"));
+        assert_eq!(nicknames.match_nickname("xyz"), None);
+    }
+    assert!(nicknames.is_of(&list));
     assert!(list[0].is_regex);
     list.remove(0);
     store(&mut settings, &list);
-    assert_eq!(
-        cache.match_nickname(&settings, "ABC").as_deref(),
-        Some("second")
-    );
+    assert!(!nicknames.is_of(&list));
+    let nicknames = Nicknames::new(load(&settings));
+    assert_eq!(nicknames.match_nickname("ABC").as_deref(), Some("second"));
     assert_eq!(
         settings.get_raw(keys::NICKNAMES).unwrap(),
         &json!([{"name": "abc", "replace": "second", "isRegex": false, "isCaseSensitive": false}])

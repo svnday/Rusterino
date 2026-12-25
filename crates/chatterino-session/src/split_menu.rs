@@ -71,9 +71,16 @@ pub fn split_channel_name(split: &Split) -> Option<String> {
     }
 }
 
-/// The Twitch channel a split's menu acts on: its own, or a
+/// Whether `now` sends to another chat than `before`, the same split
+/// earlier. A reply that was started in it ends then: the message being
+/// answered is in the chat it sent to before.
+pub fn sends_elsewhere(before: &Split, now: &Split) -> bool {
+    split_channel_name(before) != split_channel_name(now)
+}
+
+/// The Twitch channel a split's menu and banners are about: its own, or a
 /// multi-channel split's context channel.
-fn twitch_name(split: &Split) -> Option<String> {
+pub fn twitch_name(split: &Split) -> Option<String> {
     match split.kind.as_str() {
         "twitch" | "multi" => {
             split_channel_name(split).filter(|c| Platform::of(c) == Platform::Twitch)
@@ -87,9 +94,26 @@ fn other_site_chat(split: &Split) -> Option<String> {
     split_channel_name(split).filter(|c| Platform::of(c) != Platform::Twitch)
 }
 
+/// The chat whose emotes a split's menu reloads. YouTube's have none.
+fn emotes_name(split: &Split) -> Option<String> {
+    twitch_name(split)
+        .or_else(|| other_site_chat(split).filter(|c| Platform::of(c) == Platform::Kick))
+}
+
 /// The chat whose highlight sounds a split's menu turns off.
 fn muted_name(split: &Split) -> Option<String> {
     twitch_name(split).or_else(|| other_site_chat(split))
+}
+
+/// The moderation mode the hotkey asks for; `None` in a split without a
+/// chat, where it does nothing. The chats of other sites have mod tools too.
+fn moderation_mode(split: &Split, mode: Toggle) -> Option<bool> {
+    twitch_name(split).or_else(|| other_site_chat(split))?;
+    Some(match mode {
+        Toggle::On => true,
+        Toggle::Off => false,
+        Toggle::Toggle => !split.moderation_mode,
+    })
 }
 
 /// The shortcut text of a menu action (`getDisplaySequence`).
@@ -155,17 +179,22 @@ impl Session {
 
     /// The `reloadEmotes` split action (`Split::actions`) for `channel`:
     /// its third-party emotes unless the argument is `subscriber`, and the
-    /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
-    /// subscriber emotes are not reloaded: the Rust app has none to reload.
+    /// global badges of a Twitch chat unless it is `channel` or
+    /// `subscriber`. Twitch subscriber emotes are not reloaded: the Rust app
+    /// has none to reload.
     pub fn reload_emotes(&mut self, channel: &str, arg: Option<&str>) {
-        if self.state.channel(channel).is_none_or(|c| !c.is_twitch()) {
+        let Some(chat) = self.state.channel(channel) else {
+            return;
+        };
+        let is_twitch = chat.is_twitch();
+        if !is_twitch && chat.platform() != Platform::Kick {
             return;
         }
         if arg != Some("subscriber") {
             self.emotes
                 .reload_channel_emotes(channel, std::time::Instant::now());
         }
-        if !matches!(arg, Some("channel" | "subscriber")) {
+        if is_twitch && !matches!(arg, Some("channel" | "subscriber")) {
             self.emotes.reload_global_badges(channel);
         }
     }
@@ -226,7 +255,7 @@ impl Session {
             }),
             mention_tab_highlights: self.settings.get(&keys::HIGHLIGHT_MENTIONS),
             logged_in: self.account.is_some(),
-            can_reload_emotes: true,
+            can_reload_emotes: emotes_name(split).is_some(),
             multi_children: children,
             multi_active: active,
         };
@@ -316,7 +345,7 @@ impl Session {
             // SplitHeader::reloadChannelEmotes
             MenuAction::ReloadChannelEmotes => {
                 self.emotes
-                    .reload_channel_emotes(&twitch_name?, std::time::Instant::now());
+                    .reload_channel_emotes(&emotes_name(split)?, std::time::Instant::now());
                 return None;
             }
             MenuAction::ToggleMentionTabHighlights => {
@@ -382,14 +411,7 @@ impl Session {
             // "Cannot create clips in a non-Twitch channel."
             "createClip" => MenuAction::CreateClip,
             "setModerationMode" => {
-                // "Cannot set moderation mode in a non-Twitch channel."
-                twitch_name?;
-                let on = match mode {
-                    Toggle::On => true,
-                    Toggle::Off => false,
-                    Toggle::Toggle => !split.moderation_mode,
-                };
-                return Some(SplitCommand::SetModerationMode(on));
+                return moderation_mode(split, mode).map(SplitCommand::SetModerationMode);
             }
             "openSubscriptionPage" => MenuAction::Subscribe,
             "setChannelNotification" => {
@@ -414,6 +436,9 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use chatterino_core::layout::MultiSpec;
+    use chatterino_core::multi_channel::IndicatorMode;
+
     use super::*;
 
     #[test]
@@ -430,6 +455,58 @@ mod tests {
     }
 
     #[test]
+    fn a_split_sends_elsewhere_with_another_chat() {
+        let before = Split::chat(1, "Forsen");
+        let mut now = before.clone();
+        now.filters.push("one".to_owned());
+        assert!(!sends_elsewhere(&before, &now));
+        now.set_chat("kick:forsen");
+        assert!(sends_elsewhere(&before, &now));
+        let spec = MultiSpec {
+            children: vec!["other".to_owned(), "forsen".to_owned()],
+            indicator: IndicatorMode::default(),
+            active: 1,
+        };
+        let mut now = Split::multi(1, spec);
+        assert!(!sends_elsewhere(&before, &now));
+        now.multi.as_mut().unwrap().active = 0;
+        assert!(sends_elsewhere(&before, &now));
+    }
+
+    #[test]
+    fn a_merged_split_is_about_its_context_on_twitch_only() {
+        let spec = chatterino_core::layout::MultiSpec {
+            children: vec!["forsen".to_owned(), "kick:forsen".to_owned()],
+            indicator: Default::default(),
+            active: 0,
+        };
+        let mut merged = Split::multi(1, spec);
+        assert_eq!(twitch_name(&merged).as_deref(), Some("forsen"));
+        merged.multi.as_mut().unwrap().active = 1;
+        assert_eq!(twitch_name(&merged), None);
+    }
+
+    #[test]
+    fn moderation_mode_is_for_the_chats_of_any_site() {
+        let mut split = Split::chat(1, "Forsen");
+        for name in ["forsen", "kick:forsen", "youtube:@forsen"] {
+            split.set_chat(name);
+            assert_eq!(moderation_mode(&split, Toggle::Toggle), Some(true));
+            assert_eq!(moderation_mode(&split, Toggle::Off), Some(false));
+        }
+        let spec = chatterino_core::layout::MultiSpec {
+            children: vec!["forsen".to_owned(), "kick:forsen".to_owned()],
+            indicator: Default::default(),
+            active: 1,
+        };
+        let mut merged = Split::multi(2, spec);
+        merged.moderation_mode = true;
+        assert_eq!(moderation_mode(&merged, Toggle::Toggle), Some(false));
+        split.kind = "mentions".to_owned();
+        assert_eq!(moderation_mode(&split, Toggle::On), None);
+    }
+
+    #[test]
     fn chats_of_any_site_can_be_muted() {
         let mut split = Split::chat(1, "Forsen");
         for name in ["forsen", "kick:quiet", "youtube:@quiet"] {
@@ -438,5 +515,17 @@ mod tests {
         }
         split.kind = "mentions".to_owned();
         assert_eq!(muted_name(&split), None);
+    }
+
+    #[test]
+    fn chats_with_emotes_of_their_own_can_reload_them() {
+        let mut split = Split::chat(1, "Forsen");
+        assert_eq!(emotes_name(&split).as_deref(), Some("forsen"));
+        split.set_chat("kick:xqc");
+        assert_eq!(emotes_name(&split).as_deref(), Some("kick:xqc"));
+        split.set_chat("youtube:@quiet");
+        assert_eq!(emotes_name(&split), None);
+        split.kind = "mentions".to_owned();
+        assert_eq!(emotes_name(&split), None);
     }
 }

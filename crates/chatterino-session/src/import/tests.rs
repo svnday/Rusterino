@@ -492,3 +492,123 @@ fn folders_without_settings() {
     let import = Import::open(&folders.theirs.join("Settings"), Some(&folders.own)).unwrap();
     assert_eq!(import.app(), "Chatterino");
 }
+
+#[test]
+fn chatterinos_own_commands_come_over_as_they_are() {
+    let folders = Folders::new("plain");
+    let commands = [
+        ("!rules", "/pin Please read the rules"),
+        ("/say", "/pin {1+}"),
+        ("/won", "/completeprediction {1}"),
+    ];
+    let hotkey = |command: &str, keys: &str| {
+        json!({
+            "action": "runCommand", "arguments": [command], "category": "split",
+            "keySequence": keys,
+        })
+    };
+    let settings = |extra: &str, value: Value| {
+        let buttons = ["!rules", "/pin be nice", "/pin"];
+        let buttons = buttons.map(|pattern| json!({ "pattern": pattern, "icon": "" }));
+        let mut settings = json!({
+            "moderation": { "actions": buttons },
+            "hotkeys": {
+                "rules": hotkey("!rules", "Ctrl+Shift+F9"),
+                "nice": hotkey("/pin be nice", "Ctrl+Shift+F10"),
+            },
+        });
+        settings[extra] = value;
+        settings
+    };
+    let all = commands.map(|(name, func)| json!({ "name": name, "func": func }));
+    folders.write("Settings/commands.json", &json!({ "commands": all }));
+
+    folders.write("Settings/settings.json", &settings("misc", json!({})));
+    let import = folders.open();
+    assert_eq!(import.app(), "Chatterino");
+    assert!(import.left_out.is_empty(), "{:?}", import.left_out);
+    let here: Vec<_> = (import.commands.iter())
+        .map(|c| (c.name.as_str(), c.func.as_str()))
+        .collect();
+    assert_eq!(here, commands);
+    let mut own = Settings::in_memory();
+    import.merge_settings(&mut own, true);
+    let hotkeys = Hotkeys::load(&mut own);
+    assert_eq!(hotkeys.by_name("rules").unwrap().arguments, ["!rules"]);
+    assert_eq!(hotkeys.by_name("nice").unwrap().arguments, ["/pin be nice"]);
+    let buttons: Vec<_> = as_list(own.get_raw(keys::MODERATION_ACTIONS))
+        .iter()
+        .map(|button| Entry(button).text("pattern").to_owned())
+        .collect();
+    assert_eq!(buttons, ["!rules", "/pin be nice", "/pin"]);
+
+    // There the same texts are about a message's ID.
+    let molto = json!({ "chat": { "enableTwitchGifs": false } });
+    folders.write("Settings/settings.json", &settings("moltorino", molto));
+    let import = folders.open();
+    assert_eq!(import.app(), "Moltorino");
+    assert!(import.commands.is_empty());
+    assert_eq!(import.left_out.len(), 7, "{:?}", import.left_out);
+}
+
+#[test]
+fn commands_only_moltorino_has_say_how_the_others_are_meant() {
+    let folders = Folders::new("signs");
+    // What the button "/pin" does here, and how the app is called.
+    let read = |theme: &str, buttons: &[&str], commands: &[(&str, &str)]| {
+        let buttons = ["/pin"].iter().chain(buttons);
+        let buttons: Vec<_> = buttons.map(|b| json!({ "pattern": b })).collect();
+        folders.write(
+            "Settings/settings.json",
+            &json!({
+                "appearance": { "theme": { "moltorinoSelection": theme } },
+                "moderation": { "actions": buttons },
+                "moltorino": { "hiddenUsers": ["somebody"], "activityFeed": {} },
+                "highlighting": { "highlights2": [
+                    { "id": "x", "type": "user", "username": "forsen" },
+                ]},
+            }),
+        );
+        let commands = commands.iter();
+        let commands: Vec<_> = commands
+            .map(|(name, func)| json!({ "name": name, "func": func }))
+            .collect();
+        folders.write("Settings/commands.json", &json!({ "commands": commands }));
+        let import = folders.open();
+        // Nothing else goes by these signs: the folder can be shared with
+        // another Chatterino, whose highlights are in the new list.
+        assert_eq!(import.app(), "Chatterino");
+        let mut settings = Settings::in_memory();
+        let report = import.merge_settings(&mut settings, true);
+        assert_eq!(report.added[&Part::Highlights], 1);
+        let buttons = as_list(settings.get_raw(keys::MODERATION_ACTIONS));
+        Entry(&buttons[0]).text("pattern").to_owned()
+    };
+    let pins_the_message = "/pin --id {msg.id}";
+    assert_eq!(read("Violet Dusk", &[], &[]), pins_the_message);
+    for text in [
+        "/nuke {msg.text} 10m",
+        "/raidcancel",
+        "/pin {msg.id}",
+        "/pin {msg-id} 10m",
+    ] {
+        assert_eq!(read("", &[text], &[]), pins_the_message, "{text}");
+        assert_eq!(read("", &[], &[("!x", text)]), pins_the_message, "{text}");
+    }
+    assert_eq!(read("", &[], &[]), "/pin");
+    for text in [
+        "/pin be nice",
+        "/pin --id {msg.id}",
+        "/ban {user.name}",
+        // Chatterino has these too.
+        "/test-chatters",
+        "/unstable-set-user-color {user.name} red",
+        "/debug-test",
+    ] {
+        assert_eq!(read("", &[text], &[]), "/pin", "{text}");
+        assert_eq!(read("", &[], &[("!x", text)]), "/pin", "{text}");
+    }
+    // The user's own command by the same name.
+    let own = [("/nuke", "/timeout {1} 600")];
+    assert_eq!(read("", &["/nuke {user.name}"], &own), "/pin");
+}

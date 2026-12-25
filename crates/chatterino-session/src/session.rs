@@ -8,13 +8,17 @@ use std::time::{Duration, Instant};
 
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
-use chatterino_core::layout::{Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout};
+use chatterino_core::layout::{
+    Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout, WindowUid,
+};
 use chatterino_core::paths::Paths;
 use chatterino_core::platform::{Platform, split_key};
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
+use chatterino_core::tab_groups;
 use chatterino_core::user_data::UserDataStore;
 use chatterino_core::{Channel, ChatState, Message, WHISPERS_CHANNEL};
 use chatterino_providers::twitch::HelixAuth;
+use chatterino_settings::files::{self, Loaded, Old};
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{
     ClientConfig, ClientEvent, Credentials, ReadMode, TokenStatus, TwitchClient, TwitchEvent,
@@ -121,6 +125,8 @@ pub struct Session {
     pub emotes: EmoteLoader,
     /// Every setting, saved in `settings.json` next to the layout.
     pub settings: Settings,
+    /// How chat names its people, from the settings.
+    pub names: crate::names::Names,
     /// The Helix API as the current account (`getHelix()`).
     pub helix: chatterino_helix::Helix,
     /// Live status, message history and live emote updates.
@@ -137,9 +143,7 @@ pub struct Session {
     pub ids: Ids,
     /// Notes (and colors) by user ID, saved in `user-data.json`.
     pub user_data: UserDataStore,
-    /// Where `layout` is saved, and what was last written there.
-    layout_path: Option<PathBuf>,
-    saved_layout: String,
+    layout_file: LayoutFile,
     /// Reads the open YouTube chats.
     pub youtube: crate::youtube::YouTubeChats,
     /// Reads the open Kick chats.
@@ -206,6 +210,7 @@ impl Session {
                 } else if let Ok(paths) = Paths::new(None) {
                     crate::import::on_first_start(&paths, &mut settings);
                 }
+                crate::import::update_imported(&mut settings);
                 settings
             }
             None => Settings::in_memory(),
@@ -302,8 +307,10 @@ impl Session {
             user_data: settings_dir()
                 .map(|d| UserDataStore::load(d.join(crate::import::USER_DATA)))
                 .unwrap_or_default(),
-            layout_path,
-            saved_layout: String::new(),
+            layout_file: LayoutFile {
+                path: layout_path,
+                ..LayoutFile::default()
+            },
             youtube,
             kick,
             browser,
@@ -311,6 +318,7 @@ impl Session {
             youtube_actions,
             kick_account,
             kick_actions,
+            names: Default::default(),
         }
     }
 
@@ -376,6 +384,7 @@ impl Session {
         for name in &wanted {
             if self.state.channel(name).is_none() {
                 let opened = self.state.open(name);
+                self.emotes.channel_opened(name);
                 if self.state.channels[opened].is_twitch() {
                     let _ = self.client.join(name);
                 }
@@ -577,6 +586,7 @@ impl Session {
         );
         self.state.set_markdown(s.get(&keys::MARKDOWN_PARSING));
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
+        self.names.update(s);
         self.state.activity_options = crate::activity::options(s);
         self.state
             .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
@@ -668,7 +678,7 @@ impl Session {
     /// Call when the app closes: the logs get their closing lines, and what
     /// is under way with a login is finished.
     pub fn shutdown(&mut self) {
-        self.youtube_actions.shutdown();
+        shut_down_youtube(&mut self.youtube_actions, &mut self.youtube_account);
         self.logger.shutdown();
         // Needs the login, which may be left after that.
         self.kick_actions.shutdown();
@@ -707,6 +717,9 @@ impl Session {
         self.services
             .poll(&mut self.state, &moderation_options(&self.settings));
         if let Some(wait) = self.state.flush_membership(Instant::now()) {
+            self.repaint.request_repaint_after(wait);
+        }
+        if let Some(wait) = self.layout_file.poll(&self.layout, Instant::now()) {
             self.repaint.request_repaint_after(wait);
         }
         pumped
@@ -762,20 +775,79 @@ impl Session {
         notice
     }
 
-    /// `WindowManager::save`, whenever the layout changed.
+    /// Forgets the colors of tab groups that ended. Called before a group
+    /// can start, as it may get the name of an ended one.
+    pub fn forget_ended_group_colors(&mut self) {
+        crate::tab_group_colors::forget_ended(&mut self.settings, &self.layout.windows);
+    }
+
+    /// Renames a window's tab group and gives its color the new name.
+    /// Returns whether that changed anything.
+    pub fn rename_tab_group(&mut self, window: WindowUid, from: &str, to: &str) -> bool {
+        self.forget_ended_group_colors();
+        let Some(index) = self.layout.index_of(window) else {
+            return false;
+        };
+        let windows = &mut self.layout.windows;
+        if !tab_groups::rename_group(&mut windows[index].tabs, from, to) {
+            return false;
+        }
+        crate::tab_group_colors::rename(&mut self.settings, from, to, windows);
+        true
+    }
+
+    /// `WindowManager::save`, whenever the layout changed, and when the app
+    /// closes.
     pub fn save_layout(&mut self) {
-        let Some(path) = &self.layout_path else {
+        self.layout_file.save(&self.layout);
+    }
+
+    /// `WindowManager::queueSave`, when only another tab was selected: saves
+    /// a little later, once for many switches. [`Self::pump`] does it.
+    pub fn save_layout_soon(&mut self) {
+        self.layout_file.save_at = Some(Instant::now() + SAVE_SOON);
+        self.repaint.request_repaint_after(SAVE_SOON);
+    }
+}
+
+/// How long after the last tab switch the layout is saved.
+const SAVE_SOON: Duration = Duration::from_secs(5);
+
+/// The file the layout is saved in.
+#[derive(Default)]
+struct LayoutFile {
+    path: Option<PathBuf>,
+    /// What was last written there.
+    saved: String,
+    /// When to save next, if nothing else saves it before.
+    save_at: Option<Instant>,
+}
+
+impl LayoutFile {
+    fn save(&mut self, layout: &WindowLayout) {
+        self.save_at = None;
+        let Some(path) = &self.path else {
             return;
         };
-        let json = self.layout.to_json();
-        if json == self.saved_layout {
+        let json = layout.to_json();
+        if json == self.saved {
             return;
         }
-        if let Err(err) = write_atomically(path, &json) {
+        if let Err(err) = write_layout(path, &json) {
             tracing::warn!(path = %path.display(), %err, "could not save the window layout");
             return;
         }
-        self.saved_layout = json;
+        self.saved = json;
+    }
+
+    /// Saves if it is time to. Returns how long that still takes.
+    fn poll(&mut self, layout: &WindowLayout, now: Instant) -> Option<Duration> {
+        let wait = self.save_at?.saturating_duration_since(now);
+        if wait.is_zero() {
+            self.save(layout);
+            return None;
+        }
+        Some(wait)
     }
 }
 
@@ -807,8 +879,9 @@ fn carry_over_settings_file(dir: &Path, old_dir: Option<&Path>) {
     if let Some(old) = old_dir.map(|d| d.join(chatterino_settings::FILE_NAME))
         && old.exists()
     {
-        let _ = std::fs::create_dir_all(dir);
-        if let Err(err) = std::fs::copy(&old, &new) {
+        let copied =
+            std::fs::read_to_string(&old).and_then(|text| files::save(&new, &text, |_| false));
+        if let Err(err) = copied {
             tracing::warn!(%err, "could not copy the old settings.json");
         }
     }
@@ -823,6 +896,12 @@ fn chatterino_layout_path() -> Option<PathBuf> {
 /// Our layout file; else, on first run, a Chatterino install's; else the
 /// tabs saved before splits existed (one split per tab).
 fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> WindowLayout {
+    match path.map(|p| files::load(p, |text| WindowLayout::parse(text, ids))) {
+        Some(Loaded::Found(layout)) => return layout,
+        // Not a first run, so not another app's tabs either.
+        Some(Loaded::Damaged(_)) => return tabs_from_before_splits(&Legacy::default(), ids),
+        Some(Loaded::Missing) | None => {}
+    }
     let mut read = |p: &PathBuf| -> Option<WindowLayout> {
         let text = std::fs::read_to_string(p).ok()?;
         match WindowLayout::parse(&text, ids) {
@@ -833,9 +912,6 @@ fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> Window
             }
         }
     };
-    if let Some(layout) = path.and_then(&mut read) {
-        return layout;
-    }
     let old = legacy
         .settings_dir
         .as_ref()
@@ -847,6 +923,11 @@ fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> Window
         tracing::info!("imported tabs from Chatterino's window-layout.json");
         return layout;
     }
+    tabs_from_before_splits(legacy, ids)
+}
+
+/// One tab per channel.
+fn tabs_from_before_splits(legacy: &Legacy, ids: &mut Ids) -> WindowLayout {
     let tabs = legacy
         .channels
         .iter()
@@ -864,14 +945,32 @@ fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> Window
     }
 }
 
-/// Writes to a temporary file first so a crash can't leave half a layout.
-fn write_atomically(path: &PathBuf, contents: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+/// Writes the layout; the old one becomes a backup, of which there are nine
+/// (`WindowManager::save`), unless only the selected tabs differ.
+fn write_layout(path: &Path, json: &str) -> std::io::Result<()> {
+    files::save_over(path, json, |old| {
+        if WindowLayout::parse(old, &mut Ids::default()).is_err() {
+            Old::KeepAside
+        } else if without_selection(old) == without_selection(json) {
+            Old::Drop
+        } else {
+            Old::BackUp
+        }
+    })
+}
+
+/// What a layout file says apart from which tabs are selected.
+fn without_selection(json: &str) -> Option<serde_json::Value> {
+    let mut layout: serde_json::Value = serde_json::from_str(json).ok()?;
+    for window in layout.get_mut("windows")?.as_array_mut()? {
+        let tabs = window.get_mut("tabs").and_then(|tabs| tabs.as_array_mut());
+        for tab in tabs.into_iter().flatten() {
+            if let Some(tab) = tab.as_object_mut() {
+                tab.remove("selected");
+            }
+        }
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, path)
+    Some(layout)
 }
 
 /// Helix calls need the client ID the token was made for.
@@ -1038,6 +1137,13 @@ fn similarity_options(settings: &Settings) -> chatterino_core::similarity::Simil
     }
 }
 
+/// Finishes what is under way on YouTube, and saves what it cost.
+pub(crate) fn shut_down_youtube(actions: &mut YouTubeActions, account: &mut YouTubeAccount) {
+    actions.shutdown();
+    // The answers that came in the meantime are in the count now.
+    account.poll();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,5 +1163,102 @@ mod tests {
             assert!(tabs[1].selected);
             assert_eq!(tabs[1].title(), "b");
         }
+    }
+
+    #[test]
+    fn tab_switches_are_saved_later_and_fill_no_backups() {
+        let dir = std::env::temp_dir().join(format!("layout-soon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(WINDOW_LAYOUT_FILENAME);
+        let mut file = LayoutFile {
+            path: Some(path.clone()),
+            ..LayoutFile::default()
+        };
+        let layout = |channels: &[&str], selected| {
+            let legacy = Legacy {
+                channels: channels.iter().map(|&c| c.to_owned()).collect(),
+                selected,
+                ..Legacy::default()
+            };
+            tabs_from_before_splits(&legacy, &mut Ids::default())
+        };
+        let selected = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let layout = WindowLayout::parse(&text, &mut Ids::default()).unwrap();
+            layout.windows[0].tabs.iter().position(|t| t.selected)
+        };
+        let backups = || std::fs::read_dir(&dir).unwrap().count() - 1;
+        file.save(&layout(&["one"], 0));
+        file.save(&layout(&["one", "two"], 0));
+        assert_eq!((selected(), backups()), (Some(0), 1));
+
+        let now = Instant::now();
+        let switched = layout(&["one", "two"], 1);
+        assert_eq!(file.poll(&switched, now), None, "nothing to do");
+        file.save_at = Some(now + SAVE_SOON);
+        let early = now + SAVE_SOON / 2;
+        assert_eq!(file.poll(&switched, early), Some(SAVE_SOON / 2));
+        assert_eq!(selected(), Some(0));
+        assert_eq!(file.poll(&switched, now + SAVE_SOON), None);
+        assert_eq!((selected(), backups()), (Some(1), 1));
+
+        // Any other save takes it along, and it isn't due any more.
+        file.save_at = Some(now + SAVE_SOON);
+        file.save(&layout(&["one", "two"], 0));
+        assert_eq!((selected(), backups(), file.save_at), (Some(0), 1, None));
+
+        // One that changes more has its backup, whatever was selected.
+        file.save(&layout(&["one", "three"], 1));
+        assert_eq!((selected(), backups()), (Some(1), 2));
+        // So has a file with something in it that this app doesn't know.
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replacen('{', "{\"more\": 1,", 1)).unwrap();
+        file.save(&layout(&["one", "three"], 0));
+        assert_eq!((selected(), backups()), (Some(0), 3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_layout_is_kept_and_its_backup_opened() {
+        let dir = std::env::temp_dir().join(format!("layout-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(WINDOW_LAYOUT_FILENAME);
+        // The tabs of another app, which only stand in on a first start.
+        let old = dir.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        let layout = |channel: &str| {
+            let legacy = Legacy {
+                channels: vec![channel.to_owned()],
+                ..Legacy::default()
+            };
+            tabs_from_before_splits(&legacy, &mut Ids::default())
+        };
+        std::fs::write(old.join(WINDOW_LAYOUT_FILENAME), layout("old").to_json()).unwrap();
+        let legacy = Legacy {
+            settings_dir: Some(old),
+            ..Legacy::default()
+        };
+        let titles = |path: &PathBuf| -> Vec<String> {
+            let layout = load_layout(Some(path), &legacy, &mut Ids::default());
+            let tabs = layout.windows.iter().flat_map(|w| &w.tabs);
+            tabs.map(Tab::title).collect()
+        };
+        assert_eq!(titles(&path), ["old"], "a first start");
+
+        // Without a backup it starts empty, and nothing is lost by saving.
+        std::fs::write(&path, "{\"windows\":[").unwrap();
+        assert!(titles(&path).is_empty());
+        write_layout(&path, &layout("one").to_json()).unwrap();
+        let aside = dir.join("window-layout.unreadable.json");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{\"windows\":[");
+        write_layout(&path, &layout("two").to_json()).unwrap();
+        assert_eq!(titles(&path), ["two"]);
+
+        // With one, that opens.
+        std::fs::write(&path, "\0\0\0").unwrap();
+        assert_eq!(titles(&path), ["one"]);
+        assert_eq!(titles(&path), ["one"], "and stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -22,8 +22,10 @@ use chatterino_core::layout::{
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
+use chatterino_core::platform::is_twitch_name;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
+use chatterino_settings::hotkeys::{Category, Hotkey};
 use chatterino_settings::{Settings, keys};
 use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
@@ -47,6 +49,7 @@ use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
+use chatterino_session::hotkeys::{PopupHotkeys, Sequence, of_categories};
 use chatterino_session::merged::{self, MergedChats};
 use chatterino_session::split_filters::{FilterRules, HiddenEverywhere};
 use chatterino_session::youtube::Tone;
@@ -392,11 +395,15 @@ pub struct ChatterinoApp {
     quick_switcher: QuickSwitcher,
     /// The single-key window hotkeys that switch tabs, and the settings
     /// generation they were read at.
-    window_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
-    /// The popup window hotkeys user cards act on.
-    popup_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
-    /// `incremental-search-history` bindings for the input boxes.
-    search_hotkeys: std::sync::Arc<[crate::split_input::SearchHotkey]>,
+    window_hotkeys: Vec<Hotkey>,
+    /// The user cards' and reply windows'.
+    popup_hotkeys: PopupHotkeys,
+    /// The window hotkeys' keys pressed so far, and what was pressed in
+    /// this frame.
+    hotkey_sequence: Sequence,
+    pressed_hotkeys: Vec<WindowAction>,
+    /// The message boxes'.
+    input_hotkeys: std::sync::Arc<[Hotkey]>,
     applied_hotkeys_generation: Option<u64>,
     /// Who has the keys: the splits, or a window over them.
     keys: keyboard::Keys,
@@ -429,7 +436,8 @@ impl ChatterinoApp {
         runtime: Handle,
         extra_channels: &[String],
     ) -> Self {
-        cc.egui_ctx.add_plugin(crate::clipboard_keys::ClipboardKeys);
+        cc.egui_ctx
+            .add_plugin(crate::clipboard_keys::ClipboardKeys::default());
         let saved: SavedTabs = cc
             .storage
             .and_then(|s| eframe::get_value(s, TABS_KEY))
@@ -443,6 +451,9 @@ impl ChatterinoApp {
             account: saved.account,
             settings_dir: old_settings_dir(),
         };
+        // It reads the settings too. After the session that could be a newer
+        // file than the session has, which would be overwritten unnoticed.
+        let disk_cache = chatterino_session::disk_cache(&runtime);
         let mut session = Session::new(
             runtime.clone(),
             repaint,
@@ -463,7 +474,7 @@ impl ChatterinoApp {
             runtime.clone(),
             http.clone(),
             cc.egui_ctx.clone(),
-            chatterino_session::disk_cache(&runtime),
+            disk_cache,
         );
         let helix = session.helix.clone();
         let active_window = session.layout.main_index().unwrap_or(0);
@@ -528,8 +539,10 @@ impl ChatterinoApp {
             tab_highlights: Default::default(),
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
-            popup_hotkeys: Vec::new(),
-            search_hotkeys: Default::default(),
+            popup_hotkeys: PopupHotkeys::default(),
+            hotkey_sequence: Sequence::default(),
+            pressed_hotkeys: Vec::new(),
+            input_hotkeys: Default::default(),
             hotkeys: Default::default(),
             keys: keyboard::Keys::default(),
             tutorial: None,
@@ -548,6 +561,11 @@ impl ChatterinoApp {
         app.load_theme();
         app.load_appearance();
         app.sync_channels();
+        if let Some((title, text)) = chatterino_session::unreadable_files::take_notice() {
+            // Up to four files, each with a paragraph.
+            let files = text.split("\n\n").count() as f32;
+            app.show_message(title, text, 80.0 * files + 60.0);
+        }
         app
     }
 
@@ -601,6 +619,12 @@ impl ChatterinoApp {
             zoom,
             top_most,
         });
+    }
+
+    /// Changes the `uiScale` setting and applies it at once.
+    fn zoom_ui(&mut self, scale: f32) {
+        chatterino_settings::zoom_ui(&mut self.session.settings, scale);
+        self.load_appearance();
     }
 
     /// Re-applies theme and appearance after the settings changed.
@@ -658,16 +682,29 @@ impl ChatterinoApp {
             let _ = clipboard.set_text(String::new());
         }
         match accounts::log_in_with_pasted(&mut self.session.settings, &text) {
-            Ok(()) => self.login = LoginDialog::default(),
+            Ok(()) => self.logged_in(),
             Err(err) => self.login.error = Some(err),
         }
+    }
+
+    /// Closes the login window and uses the new token, also when it is for
+    /// the account that was current already.
+    fn logged_in(&mut self) {
+        self.login = LoginDialog::default();
+        self.follow_account(true);
     }
 
     /// Follows `/accounts/current`: switching in the account popup, adding
     /// an account or removing the current one changes it.
     fn follow_current_account(&mut self) {
+        self.follow_account(false);
+    }
+
+    /// `force`: switch even when the name is the same, as after logging in
+    /// again as the current account with a new token.
+    fn follow_account(&mut self, force: bool) {
         let current = accounts::current_username(&self.session.settings);
-        if current == self.current_username {
+        if current == self.current_username && !force {
             return;
         }
         self.current_username = current;
@@ -784,7 +821,7 @@ impl ChatterinoApp {
                 &client_id,
                 &token,
             ) {
-                Ok(()) => self.login = LoginDialog::default(),
+                Ok(()) => self.logged_in(),
                 Err(err) => self.login.error = Some(err),
             }
         }
@@ -941,6 +978,9 @@ impl ChatterinoApp {
         for (i, tab) in self.window_mut().tabs.iter_mut().enumerate() {
             tab.selected = i == index;
         }
+        if new != old {
+            self.focus_selected_tab();
+        }
     }
 
     fn tab_index_of(&self, uid: u64) -> Option<usize> {
@@ -980,29 +1020,17 @@ impl ChatterinoApp {
 
     /// The `openTab` hotkey action.
     fn open_tab_by(&mut self, target: &str) {
-        // Notebook::selectLastTab / selectVisibleIndex: counting only the
-        // tabs the visibility filter lets through.
-        let passes = self.filter_passes();
         let index = match target {
-            "last" if passes.len() > 1 => passes.iter().rposition(|p| *p),
-            "last" => None,
-            "next" | "previous" => {
-                self.select_neighbor_tab(target == "next");
-                return;
-            }
             "nextInGroup" | "previousInGroup" => chatterino_core::tab_groups::neighbor_in_group(
                 &self.window().tabs,
                 self.selected_tab_index(),
                 target == "nextInGroup",
             ),
-            n => n.parse::<usize>().ok().and_then(|n| {
-                passes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| **p)
-                    .nth(n)
-                    .map(|(i, _)| i)
-            }),
+            _ => chatterino_core::notebook::hotkey_tab(
+                &self.filter_passes(),
+                self.selected_tab_index(),
+                target,
+            ),
         };
         if let Some(index) = index {
             self.select_tab(index);
@@ -1022,54 +1050,46 @@ impl ChatterinoApp {
     /// filter dialogs and the quick switcher, and its hotkeys. Drawn in
     /// that window's pass, so they open in it.
     fn window_dialogs_ui(&mut self, ctx: &egui::Context) {
-        if let Some(zoom) = fonts::zoom_hotkeys(ctx, ctx.zoom_factor()) {
-            ctx.set_zoom_factor(zoom);
-        }
         self.channel_dialog_window();
         self.room_mode_prompt_window(ctx);
         self.select_filters_window(ctx);
-        // Ctrl+F / Ctrl+Shift+F: the default "showSearch" and
-        // "showGlobalSearch" split hotkeys.
-        if let Some(shift) = ctx.input(|i| {
-            (i.modifiers.command && i.key_pressed(egui::Key::F)).then_some(i.modifiers.shift)
-        }) {
-            if shift {
-                self.show_search(None);
-            } else if let Some(id) = self.focused {
-                self.show_search(Some(id));
-            }
-        }
-        // Ctrl+P: the default "openSettings" window hotkey.
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
-            self.open_settings(Preference::None);
-        }
         self.tab_switching_ui(ctx);
     }
 
-    /// Window hotkeys, then the quick switcher popup.
-    fn tab_switching_ui(&mut self, ctx: &egui::Context) {
+    /// Takes the window hotkeys before anything in the window sees their
+    /// keys; [`Self::tab_switching_ui`] runs them.
+    pub(super) fn take_window_hotkeys(&mut self, ctx: &egui::Context) {
         let generation = self.session.settings.generation();
         if self.applied_hotkeys_generation != Some(generation) {
             self.applied_hotkeys_generation = Some(generation);
             self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.session.settings);
             self.window_hotkeys = window_hotkeys::load(&self.hotkeys);
-            self.popup_hotkeys = self
-                .hotkeys
-                .all()
-                .iter()
-                .filter(|h| h.category == chatterino_settings::hotkeys::Category::PopupWindow)
-                .cloned()
-                .collect();
-            self.search_hotkeys = crate::split_input::SearchHotkey::load(&self.hotkeys).into();
+            self.popup_hotkeys = PopupHotkeys::new(&self.hotkeys);
+            self.input_hotkeys = of_categories(&self.hotkeys, &[Category::SplitInput]).into();
         }
-        self.track_keys(ctx);
-        let hotkey_split = self.hotkey_split(ctx);
         let typing_in_dialog = self.quick_switcher.is_open()
             || self.channel_dialog.is_some()
             || self.room_mode_prompt_open()
             || self.notebook_modal_open();
-        if !typing_in_dialog {
-            for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
+        let focused = ctx.memory(|m| m.focused());
+        let mut boxes = self.inputs.values();
+        let box_first = boxes.any(|input| input.wants_next_key() && input.text_id() == focused);
+        if typing_in_dialog || box_first || !ctx.input(|i| i.focused) {
+            self.hotkey_sequence.reset();
+        } else if self.shows_window_dialogs() {
+            let split = self.hotkey_split(ctx).is_some();
+            let sequence = &mut self.hotkey_sequence;
+            self.pressed_hotkeys = window_hotkeys::take(ctx, &self.window_hotkeys, sequence, split);
+        }
+    }
+
+    /// Window hotkeys, then the quick switcher popup.
+    fn tab_switching_ui(&mut self, ctx: &egui::Context) {
+        self.track_keys(ctx);
+        let pressed = std::mem::take(&mut self.pressed_hotkeys);
+        if !pressed.is_empty() {
+            let hotkey_split = self.hotkey_split(ctx);
+            for action in pressed {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
                     WindowAction::OpenFollowedChannels => self.followed_channels.open(),
@@ -1109,10 +1129,15 @@ impl ChatterinoApp {
                             self.reload_emotes(id, arg.as_deref());
                         }
                     }
-                    // Not loaded here: egui has these built in.
-                    WindowAction::OpenSettings
-                    | WindowAction::Zoom(_)
-                    | WindowAction::ReopenSplit => {}
+                    WindowAction::OpenSettings => self.open_settings(Preference::None),
+                    WindowAction::Zoom(arg) => {
+                        let scale = chatterino_settings::clamped_ui_scale(&self.session.settings);
+                        if let Some(scale) = fonts::zoomed(scale, arg.as_deref()) {
+                            self.zoom_ui(scale);
+                        }
+                    }
+                    // Not loaded: egui can't reopen splits yet.
+                    WindowAction::ReopenSplit => {}
                 }
             }
         }
@@ -1152,6 +1177,8 @@ impl ChatterinoApp {
     /// selects the first split in the main window showing the Twitch
     /// channel, or opens it in a new tab.
     fn jump_to_channel(&mut self, name: &str) {
+        // From a popup window, the main window comes to the front.
+        self.selected_window = self.window().uid.0;
         let found = self.window().tabs.iter().find_map(|tab| {
             tab.splits
                 .splits()
@@ -1163,8 +1190,6 @@ impl ChatterinoApp {
             Some((tab, split)) => self.select_tab_uid(tab, Some(split)),
             None => self.new_tab_with_channel(name),
         }
-        // From a popup window, the main window comes to the front.
-        self.selected_window = self.window().uid.0;
         self.ctx
             .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
     }
@@ -1173,47 +1198,75 @@ impl ChatterinoApp {
     /// the view belongs to when it shows the message, else the first split
     /// in any window that does (`WindowManager::scrollToMessage` skips
     /// mentions and AutoMod splits), selecting its tab and window. A link in
-    /// the split's own lines (`own_link`) doesn't lead out of a chat.
-    fn go_to_message(&mut self, from: SplitId, message_id: &str, own_link: bool) {
+    /// the split's own lines (`own_link`) doesn't lead out of a chat. `seq`
+    /// is the message's number, if known.
+    fn go_to_message(&mut self, from: SplitId, message_id: &str, seq: Option<u64>, own_link: bool) {
         let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
         let splits = tabs.flat_map(|tab| tab.splits.splits());
         let state = &self.session.state;
         let target = if own_link {
-            self.multi.split_of_link(from, splits, state, message_id)
+            self.multi
+                .split_of_link(from, splits, state, message_id, seq)
         } else {
             self.multi
-                .split_with_message(from, splits, state, message_id)
+                .split_with_message(from, splits, state, message_id, seq)
         };
-        let found = self
-            .session
-            .layout
-            .windows
-            .iter()
-            .enumerate()
+        if let Some(split) = target
+            && self.raise_split(split)
+        {
+            self.chat_view.scroll_to_message(split, message_id, seq);
+        }
+    }
+
+    /// Adds `@user` to what `split`'s box holds: `formatUserMention` with
+    /// `mentionUsersWithComma` (on by default), so with a comma when the
+    /// mention is the first word.
+    fn mention(&mut self, split: SplitId, user: &str) {
+        let input = self.inputs.entry(split).or_default();
+        let first_word = input.text.trim().is_empty();
+        let space = !input.text.is_empty() && !input.text.ends_with(' ');
+        let mention = format!(
+            "{}@{}{} ",
+            if space { " " } else { "" },
+            // YouTube's names can start with one.
+            user.trim_start_matches('@'),
+            if first_word { "," } else { "" },
+        );
+        input.append(&self.ctx, &mention);
+    }
+
+    /// Gives the keys to `split`'s box: its tab is selected, or the split
+    /// shown there would get what is typed next and send it to another
+    /// chat, and its window comes to the front, as a popup (a user card, a
+    /// search, a thread) may have had the keys. False when the split is
+    /// gone.
+    fn raise_split(&mut self, split: SplitId) -> bool {
+        let windows = self.session.layout.windows.iter().enumerate();
+        let found = windows
             .flat_map(|(w, window)| window.tabs.iter().map(move |t| (w, window.uid.0, t)))
-            .find_map(|(w, window, tab)| {
-                tab.splits
-                    .splits()
-                    .into_iter()
-                    .find(|s| Some(s.id) == target)
-                    .map(|s| (w, window, tab.uid.0, s.id))
-            });
-        let Some((w, window, tab, split)) = found else {
-            return;
+            .find(|(_, _, tab)| tab.splits.contains(split))
+            .map(|(w, window, tab)| (w, window, tab.uid.0));
+        let Some((w, window, tab)) = found else {
+            return false;
         };
         let before = self.active_window;
         self.active_window = w;
+        self.selected_window = window;
         self.select_tab_uid(tab, Some(split));
         self.active_window = before;
-        self.chat_view.scroll_to_message(split, message_id);
-        self.selected_window = window;
         let viewport = self.viewport_of(window);
         self.ctx
             .send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+        true
     }
 
     /// `NewTabItem::action`: a new tab with one split showing a channel.
     fn new_tab_with_channel(&mut self, channel: &str) {
+        // One docked over a browser has no tabs: the main window gets it.
+        if self.window().docked.is_some() {
+            self.in_main_window(|app| app.new_tab_with_channel(channel));
+            return;
+        }
         let mut tree = SplitTree::default();
         tree.insert(
             Split::chat(self.session.ids.next_id(), channel),
@@ -1283,6 +1336,10 @@ impl ChatterinoApp {
     /// `insertSplitRequested`: a new split next to another one (or added
     /// to the tab), with the channel picker open.
     fn insert_new_split(&mut self, relative: Option<(SplitId, Direction)>) {
+        // One docked over a browser holds one split.
+        if self.window().docked.is_some() {
+            return;
+        }
         let id = self.session.ids.next_id();
         let (relative, direction) =
             relative.map_or((None, Direction::Right), |(r, d)| (Some(r), d));
@@ -1293,6 +1350,13 @@ impl ChatterinoApp {
     }
 
     fn open_channel_dialog(&mut self, split: SplitId, title: &'static str, new_split: bool) {
+        // It isn't modal: the split another one was still open for goes, as
+        // if it was cancelled.
+        let unfinished = self.channel_dialog.take().filter(|d| d.new_split);
+        let new_split = new_split || unfinished.as_ref().is_some_and(|d| d.split == split);
+        if let Some(old) = unfinished.filter(|d| d.split != split) {
+            self.close_split(old.split);
+        }
         // It opens in the window it was asked from.
         self.dialogs_window = self.window().uid.0;
         let current = self.find_split(split).filter(|_| !new_split);
@@ -1306,20 +1370,21 @@ impl ChatterinoApp {
     }
 
     fn close_split(&mut self, id: SplitId) {
-        for window in &mut self.session.layout.windows {
-            for tab in &mut window.tabs {
-                tab.splits.remove(id);
-            }
-        }
+        self.session.layout.close_split(id);
         if self.focused == Some(id) {
             // SplitContainer::releaseSplit focuses the first split left.
             let i = self.selected_tab_index();
-            self.focused = self.window().tabs[i].splits.splits().first().map(|s| s.id);
+            let first = self.window().tabs[i].splits.splits().first().map(|s| s.id);
+            self.focus_split(first);
         }
         self.sync_channels();
     }
 
     fn new_tab(&mut self) {
+        // One docked over a browser shows no tabs.
+        if self.window().docked.is_some() {
+            return;
+        }
         let window = self.window_mut();
         window.tabs.push(Tab::new(SplitTree::default()));
         let index = window.tabs.len() - 1;
@@ -1377,6 +1442,7 @@ impl ChatterinoApp {
         self.select_filters = None;
         if ok && let Some(split) = self.split_mut(id) {
             split.filters = selection;
+            self.chat_view.clear_selection(id);
         }
     }
 
@@ -1483,15 +1549,21 @@ impl ChatterinoApp {
             _ => None,
         };
         let mut changed = false;
+        let mut other_chat = false;
         let applied = ok
             && self.split_mut(dialog.split).is_some_and(|split| {
                 let before = split.clone();
                 let applied = dialog.pick.apply(split, target.as_ref());
                 changed = applied && *split != before;
+                other_chat =
+                    applied && chatterino_session::split_menu::sends_elsewhere(&before, split);
                 applied
             });
         if changed {
             self.chat_view.start_over(dialog.split);
+        }
+        if other_chat {
+            self.end_reply(dialog.split);
         }
         if applied {
             self.sync_channels();
@@ -1653,7 +1725,10 @@ impl ChatterinoApp {
     /// Streamlink's requests and popups; "Opening … in Streamlink ..."
     /// goes to the selected split (`openStreamlinkForChannelOrUrl`).
     fn streamlink_ui(&mut self, ctx: &egui::Context) {
-        let messages = self.streamlink.show(ctx, &self.session.settings);
+        let focused = ctx.memory(|m| m.focused());
+        let in_message_box =
+            focused.is_some() && self.inputs.values().any(|i| i.text_id() == focused);
+        let messages = (self.streamlink).show(ctx, &self.session.settings, in_message_box);
         if messages.is_empty() {
             return;
         }
@@ -1707,7 +1782,7 @@ impl ChatterinoApp {
                 .settings
                 .get(&keys::SCROLLBACK_USERCARD_LIMIT)
                 .max(1) as usize,
-            hotkeys: &self.popup_hotkeys,
+            hotkeys: &self.popup_hotkeys.user_card,
             show_banner: self.session.settings.get(&keys::SHOW_USERCARD_BANNERS)
                 && !crate::streamer_mode::hides(
                     &self.session.settings,
@@ -1748,21 +1823,24 @@ impl ChatterinoApp {
                 self.run_command(split, &channel, &text);
             }
             CardAction::Whisper { split, user } => {
-                let input = &mut self.inputs.entry(split).or_default().text;
-                *input = chatterino_session::user_card::set_whisper_target(input, &user);
-                self.focused = Some(split);
+                if !self.raise_split(split) {
+                    return;
+                }
+                let input = self.inputs.entry(split).or_default();
+                let text = chatterino_session::user_card::set_whisper_target(&input.text, &user);
+                input.text.clear();
+                // With the cursor after it.
+                input.append(&self.ctx, &text);
             }
             CardAction::OpenChannelInPopup(name) => self.open_in_popup(&name),
             CardAction::OpenChannelInTab(name) => {
-                if let Some(split) = self.focused {
-                    self.chat_action(
-                        split,
-                        ChatAction::OpenChannel {
-                            name,
-                            new_tab: true,
-                        },
-                    );
-                }
+                self.chat_action(
+                    self.focused.unwrap_or_default(),
+                    ChatAction::OpenChannel {
+                        name,
+                        new_tab: true,
+                    },
+                );
             }
             // The rest needs no UI.
             other => {
@@ -1826,8 +1904,15 @@ impl ChatterinoApp {
         let changed = self.split_mut(split).is_some_and(|split| {
             chatterino_session::split_menu::change_multichannel_context(split, arg)
         });
-        // The message being answered is in the chat it sent to before.
-        if changed && let Some(input) = self.inputs.get_mut(&split) {
+        if changed {
+            self.end_reply(split);
+        }
+    }
+
+    /// `split` sends to another chat now: the message being answered is in
+    /// the one it sent to before.
+    fn end_reply(&mut self, split: SplitId) {
+        if let Some(input) = self.inputs.get_mut(&split) {
             input.set_reply(&self.ctx, None);
         }
     }
@@ -1859,7 +1944,7 @@ impl ChatterinoApp {
         };
         let input = self.inputs.entry(split).or_default();
         input.set_reply(&self.ctx, Some(target));
-        input.focus(&self.ctx);
+        self.raise_split(split);
     }
 
     /// `selectReplyTarget`: Ctrl+Up / Ctrl+Down walk the replyable
@@ -1902,8 +1987,10 @@ impl ChatterinoApp {
 
     /// Draws the reply thread popups and does what they ask.
     fn thread_popups_ui(&mut self, ctx: &egui::Context) {
-        self.thread_popups
-            .set_input_style(input_style(&self.session.settings, &self.theme));
+        self.thread_popups.set_input_style(
+            input_style(&self.session.settings, &self.theme),
+            &self.input_hotkeys,
+        );
         let state = &self.session.state;
         let channel_of = |name: &str| state.channel(name);
         let merged = &self.multi;
@@ -1929,11 +2016,18 @@ impl ChatterinoApp {
                 auto_close: self.session.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
                 replies: reply_view_options(&self.session.settings),
                 hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
+                hotkeys: &self.popup_hotkeys.reply_window,
             },
         );
         for event in events {
             match event {
-                PopupEvent::Chat { split, action } => self.chat_action(split, action),
+                // The keys stay in a reply that is being written.
+                PopupEvent::Chat {
+                    split,
+                    action: ChatAction::Mention(user),
+                    writing: true,
+                } => self.mention(split, &user),
+                PopupEvent::Chat { split, action, .. } => self.chat_action(split, action),
                 PopupEvent::Send { popup, keep_input } => {
                     self.handle_thread_popup_send(popup, keep_input);
                 }
@@ -2001,7 +2095,9 @@ impl ChatterinoApp {
             ChatAction::JumpToChannel(name) => {
                 self.in_main_window(|app| app.jump_to_channel(&name))
             }
-            ChatAction::GoToMessage { message_id } => self.go_to_message(split, &message_id, false),
+            ChatAction::GoToMessage { message_id, seq } => {
+                self.go_to_message(split, &message_id, seq, false);
+            }
             ChatAction::ExecuteCommand {
                 name,
                 channel,
@@ -2041,24 +2137,24 @@ impl ChatterinoApp {
                 self.run_command(split, &channel, &value);
             }
             ChatAction::Mention(user) => {
-                // formatUserMention with mentionUsersWithComma (on by
-                // default): a comma when the mention is the first word.
-                let input = self.inputs.entry(split).or_default();
-                let first_word = input.text.trim().is_empty();
-                let space = !input.text.is_empty() && !input.text.ends_with(' ');
-                let mention = format!(
-                    "{}@{}{} ",
-                    if space { " " } else { "" },
-                    // YouTube's names can start with one.
-                    user.trim_start_matches('@'),
-                    if first_word { "," } else { "" },
-                );
-                input.append(&self.ctx, &mention);
+                if self.raise_split(split) {
+                    self.mention(split, &user);
+                }
             }
             ChatAction::Whisper(user) => {
+                if !self.raise_split(split) {
+                    return;
+                }
                 let input = self.inputs.entry(split).or_default();
                 input.append(&self.ctx, &format!("/w {user} "));
             }
+            // Split::joinChannelInNewTab
+            ChatAction::OpenChannel {
+                name,
+                new_tab: true,
+            } => self.new_tab_with_channel(&name),
+            // One docked over a browser holds one split.
+            ChatAction::OpenChannel { .. } if self.window().docked.is_some() => {}
             // Split::openSplitRequested: SplitContainer::appendNewSplit.
             ChatAction::OpenChannel {
                 name,
@@ -2067,22 +2163,7 @@ impl ChatterinoApp {
                 let id = self.session.ids.next_id();
                 self.selected_tree()
                     .insert(Split::chat(id, &name), None, Direction::Right);
-                self.focused = Some(id);
-                self.sync_channels();
-            }
-            // Split::joinChannelInNewTab
-            ChatAction::OpenChannel {
-                name,
-                new_tab: true,
-            } => {
-                let window = self.window_mut();
-                window.tabs.push(Tab::new(SplitTree::default()));
-                let index = window.tabs.len() - 1;
-                self.select_tab(index);
-                let id = self.session.ids.next_id();
-                self.selected_tree()
-                    .insert(Split::chat(id, &name), None, Direction::Right);
-                self.focused = Some(id);
+                self.focus_split(Some(id));
                 self.sync_channels();
             }
             ChatAction::HideActivity(hide) => hide.apply(&mut self.session.settings),
@@ -2141,72 +2222,31 @@ impl ChatterinoApp {
     /// `ChannelView::tabHighlightRequested` → `NotebookTab::updateHighlightState`:
     /// tabs that aren't selected show new messages and mentions.
     fn update_tab_highlights(&mut self) {
-        use chatterino_core::tab_highlight::HighlightState;
-        let highlight_mentions = self.session.settings.get(&keys::HIGHLIGHT_MENTIONS);
         let held = self.dragged_split();
-        // Every window's tabs; a channel shown in any window's selected
-        // tab counts as seen.
-        let tabs: Vec<(u64, bool, bool, Vec<String>)> = self
-            .session
-            .layout
-            .windows
-            .iter()
-            .flat_map(|w| &w.tabs)
-            .map(|t| {
-                let names = t
-                    .splits
-                    .without(held)
-                    .splits()
-                    .into_iter()
-                    .flat_map(split_channel_names)
-                    .collect::<Vec<_>>();
-                (t.uid.0, t.selected, t.highlights_enabled, names)
-            })
-            .collect();
-        // A channel shown in the selected tab never highlights a tab
-        // (`shouldMessageHighlight`).
-        let visible: HashSet<&String> = tabs
-            .iter()
-            .filter(|t| t.1)
-            .flat_map(|t| t.3.iter())
-            .collect();
-        // Chat in other channels needn't draw anything right away. A user
-        // card, search, thread or overlay can show any channel, so while
-        // one is open every channel counts as on screen.
+        // Chat in channels that no window's selected tab shows needn't draw
+        // anything right away. A user card, search, thread or overlay can
+        // show any channel, so while one is open every channel counts as on
+        // screen.
         let anything = !self.user_cards.is_empty()
             || !self.search_popups.is_empty()
             || !self.thread_popups.is_empty()
             || self.overlays.splits().next().is_some();
-        self.session.repaint.set_shown_channels(
-            (!anything).then(|| visible.iter().map(|name| (*name).clone()).collect()),
+        let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
+        let visible = tabs.filter(|t| t.selected).flat_map(|t| {
+            let splits = t.splits.without(held);
+            let splits = splits.splits().into_iter();
+            splits.flat_map(split_channel_names).collect::<Vec<_>>()
+        });
+        self.session
+            .repaint
+            .set_shown_channels((!anything).then(|| visible.collect()));
+        self.multi.mark_tabs(
+            &mut self.tab_highlights,
+            &self.session.layout,
+            held,
+            &self.session.state,
+            self.session.settings.get(&keys::HIGHLIGHT_MENTIONS),
         );
-        let mut scanned: HashMap<&str, HighlightState> = HashMap::new();
-        for name in tabs.iter().flat_map(|t| t.3.iter()) {
-            if scanned.contains_key(name.as_str()) {
-                continue;
-            }
-            let state = match self.session.state.channel(name) {
-                Some(channel) => self.tab_highlights.scan(channel, highlight_mentions),
-                None => HighlightState::None,
-            };
-            scanned.insert(name.as_str(), state);
-        }
-        for (uid, selected, enabled, names) in &tabs {
-            if *selected {
-                self.tab_highlights.select(*uid, names);
-                continue;
-            }
-            for name in names.iter().filter(|n| !visible.contains(n)) {
-                if let Some(state) = scanned.get(name.as_str()) {
-                    self.tab_highlights.raise(*uid, *enabled, name, *state);
-                }
-            }
-        }
-        let alive: HashSet<u64> = tabs.iter().map(|t| t.0).collect();
-        self.tab_highlights.retain_tabs(|t| alive.contains(&t));
-        let names: HashSet<&String> = tabs.iter().flat_map(|t| t.3.iter()).collect();
-        self.tab_highlights
-            .retain_channels(|n| names.iter().any(|x| x.as_str() == n));
     }
 
     /// `SplitContainer`: lays out the selected tab's splits, draws them
@@ -2414,8 +2454,8 @@ impl ChatterinoApp {
                 SplitAction::AddSibling(id) => self.append_new_split(Some(id)),
                 SplitAction::Insert(id, direction) => self.insert_new_split(Some((id, direction))),
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
-                SplitAction::Chat(id, ChatAction::GoToMessage { message_id }) => {
-                    self.go_to_message(id, &message_id, true);
+                SplitAction::Chat(id, ChatAction::GoToMessage { message_id, seq }) => {
+                    self.go_to_message(id, &message_id, seq, true);
                 }
                 SplitAction::Chat(id, chat) => self.chat_action(id, chat),
             }
@@ -2480,13 +2520,10 @@ impl ChatterinoApp {
         // the add-split button on the right.
         let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_HEIGHT));
         // `pinButton_` and `PinnedMessageWidget`: whether the banner shows.
-        let pin_banner = (split.kind == "twitch")
-            .then(|| {
-                channel_name
-                    .as_deref()
-                    .map(|name| self.update_pinned_banner(id, name))
-            })
-            .flatten();
+        let pin_banner = channel_name
+            .as_deref()
+            .filter(|name| is_twitch_name(name))
+            .map(|name| self.update_pinned_banner(id, name));
         let channel = channel_name
             .as_deref()
             .and_then(|c| self.session.state.channel(c));
@@ -2694,7 +2731,7 @@ impl ChatterinoApp {
         // `modeButton_`: for mods, the room modes open a menu that
         // changes them (`createChatModeMenu`).
         let mut room_mode = None;
-        let mode_menu = split.kind == "twitch" && channel.is_some_and(|c| self.has_mod_rights(c));
+        let mode_menu = channel.is_some_and(|c| c.is_twitch() && self.has_mod_rights(c));
         if mode_menu && let Some(c) = channel {
             header_ui
                 .menu_button(egui::RichText::new(&modes).small(), |ui| {
@@ -2888,7 +2925,7 @@ impl ChatterinoApp {
             input.pulse();
         }
         input.own_seen = own;
-        input.search_hotkeys = self.search_hotkeys.clone();
+        input.hotkeys = self.input_hotkeys.clone();
         let completion = self
             .session
             .state
@@ -2943,7 +2980,7 @@ impl ChatterinoApp {
         }
 
         // `PinnedMessageWidget`, between the header and the messages.
-        let body_top = if split.kind == "twitch" {
+        let body_top = if is_twitch_name(&name) {
             let area = egui::Rect::from_min_max(
                 egui::pos2(rect.min.x, body_top),
                 egui::pos2(rect.max.x, rect.max.y - input_height),
@@ -3290,11 +3327,12 @@ impl ChatterinoApp {
         self.search_popups.set_header_options(header_options);
         self.thread_popups.set_header_options(header_options);
         self.user_cards.set_header_options(header_options);
-        let elements = crate::chat_view::ElementOptions::from_settings(&self.session.settings);
-        self.chat_view.set_element_options(elements);
-        self.search_popups.set_element_options(elements);
-        self.thread_popups.set_element_options(elements);
-        self.user_cards.set_element_options(elements);
+        let elements =
+            crate::chat_view::ElementOptions::new(&self.session.settings, &self.session.names);
+        self.chat_view.set_element_options(&elements);
+        self.search_popups.set_element_options(&elements);
+        self.thread_popups.set_element_options(&elements);
+        self.user_cards.set_element_options(&elements);
         let timestamps = crate::chat_view::TimestampOptions::from_settings(&self.session.settings);
         self.chat_view.set_timestamp_options(&timestamps);
         self.search_popups.set_timestamp_options(&timestamps);
@@ -3422,6 +3460,7 @@ impl ChatterinoApp {
         self.update_tab_highlights();
         self.perf.part("highlights");
         self.active_window = self.session.layout.main_index().unwrap_or(0);
+        self.take_window_hotkeys(&ctx);
         self.title_bar_panel(ui, true);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -3443,6 +3482,12 @@ impl ChatterinoApp {
         self.browser_extension_events();
         self.popup_windows_ui(&ctx);
         self.overlays_ui(&ctx);
+        // Ctrl+wheel over the dialogs and the settings.
+        let change = crate::popup_viewport::take_zoom(&ctx);
+        if change != 0.0 {
+            let scale = chatterino_settings::clamped_ui_scale(&self.session.settings);
+            self.zoom_ui(scale + change);
+        }
         self.end_split_drag();
     }
 }

@@ -22,13 +22,14 @@ use chatterino_session::settings_pages::hotkeys::{
 use chatterino_session::settings_pages::table::{ColumnKind, Row, visible_rows};
 use chatterino_settings::hotkeys::{self, Category, Hotkey, Hotkeys, KeyCombo, KeySequence};
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, Keystroke, SharedString, Subscription, Window,
-    div, prelude::*, px, rgba,
+    AnyElement, Context, Div, Entity, Focusable, SharedString, Subscription, Window, div,
+    prelude::*, px, rgba,
 };
 
 use super::SettingsWindow;
 use super::widgets::{color, *};
 use crate::input::{Cancelled, ChatInput, InputColors, Submit};
+use crate::pressed_key::PressedKey;
 
 /// What is being recorded into.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,79 +69,6 @@ pub(super) struct HotkeysState {
     intercept: Option<Subscription>,
     dialog: Option<Dialog>,
     confirm_reset: bool,
-}
-
-/// The Qt key name for a GPUI key (`QKeySequence` portable text).
-fn qt_key_name(key: &str) -> Option<String> {
-    Some(match key {
-        "enter" => "Return".to_owned(),
-        "escape" => "Esc".to_owned(),
-        "pageup" => "PgUp".to_owned(),
-        "pagedown" => "PgDown".to_owned(),
-        "insert" => "Ins".to_owned(),
-        "delete" => "Del".to_owned(),
-        "backspace" => "Backspace".to_owned(),
-        "tab" => "Tab".to_owned(),
-        "space" => "Space".to_owned(),
-        "up" | "down" | "left" | "right" | "home" | "end" => {
-            let mut chars = key.chars();
-            let first = chars.next()?.to_ascii_uppercase();
-            std::iter::once(first).chain(chars).collect()
-        }
-        // F1..F24.
-        f if f.len() > 1 && f.starts_with('f') && f[1..].chars().all(|c| c.is_ascii_digit()) => {
-            f.to_ascii_uppercase()
-        }
-        k if k.chars().count() == 1 => k.to_ascii_uppercase(),
-        _ => return None,
-    })
-}
-
-/// The key combination a key press records, written like Qt does.
-/// `None` for keys without a Qt name and the Windows / Command key.
-fn combo_of(
-    key: &str,
-    key_char: Option<&str>,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-    other: bool,
-) -> Option<KeyCombo> {
-    if other {
-        return None;
-    }
-    let mut name = qt_key_name(key)?;
-    let mut shift = shift;
-    // `Ctrl++` is `Ctrl` and the `+` key, typed with Shift on most
-    // layouts: the stored text names the typed character, as the hotkeys
-    // at runtime look for it.
-    if shift
-        && let Some(typed) = key_char
-            .filter(|c| c.chars().count() == 1 && !c.chars().all(char::is_alphanumeric))
-            .filter(|c| c.trim() != "")
-    {
-        name = typed.to_owned();
-        shift = false;
-    }
-    Some(KeyCombo {
-        ctrl,
-        alt,
-        shift,
-        meta: false,
-        key: name,
-    })
-}
-
-fn combo_of_keystroke(keystroke: &Keystroke) -> Option<KeyCombo> {
-    let m = keystroke.modifiers;
-    combo_of(
-        &keystroke.key,
-        keystroke.key_char.as_deref(),
-        m.control,
-        m.alt,
-        m.shift,
-        m.platform || m.function,
-    )
 }
 
 /// `arguments` as shown in the one-line field.
@@ -318,8 +246,11 @@ impl SettingsWindow {
                 return;
             }
             cx.stop_propagation();
-            this.update(cx, |this, cx| this.record_key(&event.keystroke, cx))
-                .ok();
+            let Some(key) = PressedKey::of(&event.keystroke, window.modifiers().shift) else {
+                return;
+            };
+            let combo = key.press().combo();
+            this.update(cx, |this, cx| this.record_key(combo, cx)).ok();
         }));
         self.hotkeys.recording = Some(Recording {
             target,
@@ -337,10 +268,7 @@ impl SettingsWindow {
 
     /// A key press while recording; recording ends a second after the
     /// last one, or at the fourth.
-    fn record_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        let Some(combo) = combo_of_keystroke(keystroke) else {
-            return;
-        };
+    fn record_key(&mut self, combo: KeyCombo, cx: &mut Context<Self>) {
         let Some(Recording { target, started }) =
             self.hotkeys.recording.as_ref().map(|r| Recording {
                 target: r.target,
@@ -877,21 +805,6 @@ impl SettingsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn keys_are_written_like_qt() {
-        let combo = |key, ctrl, shift| combo_of(key, None, ctrl, false, shift, false).unwrap();
-        assert_eq!(combo("a", true, false).to_string(), "Ctrl+A");
-        assert_eq!(combo("enter", false, false).to_string(), "Return");
-        assert_eq!(combo("pageup", true, true).to_string(), "Ctrl+Shift+PgUp");
-        assert_eq!(combo("f5", false, false).to_string(), "F5");
-        assert_eq!(combo("escape", false, false).to_string(), "Esc");
-        // `Ctrl++`: Shift and `=` type `+`.
-        let plus = combo_of("=", Some("+"), true, false, true, false).unwrap();
-        assert_eq!(plus.to_string(), "Ctrl++");
-        assert!(combo_of("a", None, true, false, false, true).is_none());
-        assert!(combo_of("shift", None, false, false, true, false).is_none());
-    }
 
     #[test]
     fn arguments_line_round_trips() {

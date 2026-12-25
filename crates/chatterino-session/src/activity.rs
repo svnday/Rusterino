@@ -40,9 +40,10 @@ pub enum Hide {
 }
 
 impl Hide {
-    /// Saves the change; the feed's next alerts follow it.
+    /// Saves the change; the feed's next alerts follow it. Cancel in the
+    /// settings doesn't undo it.
     pub fn apply(&self, s: &mut Settings) {
-        match self {
+        s.change_for_good(|s| match self {
             Self::User(login) => {
                 let text = s.get(&keys::ACTIVITY_FEED_HIDDEN_USERS);
                 s.set(
@@ -51,7 +52,7 @@ impl Hide {
                 );
             }
             Self::Kind(kind) => s.set(enabled_key(*kind), false),
-        }
+        });
     }
 }
 
@@ -83,4 +84,24 @@ pub fn menu_entries(channel: &Channel, seq: u64, msg: &Message) -> Vec<(String, 
         Hide::Kind(alert.kind),
     ));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_in_the_settings_leaves_what_was_hidden() {
+        let mut settings = Settings::in_memory();
+        settings.save_snapshot();
+        settings.set(&keys::SHOW_JOINS, true);
+        Hide::User("someone".to_owned()).apply(&mut settings);
+        Hide::Kind(ActivityKind::Raid).apply(&mut settings);
+        settings.restore_snapshot();
+
+        assert!(!settings.get(&keys::SHOW_JOINS));
+        let options = options(&settings);
+        assert!(options.hidden_users.iter().any(|user| user == "someone"));
+        assert!(options.disabled.contains(&ActivityKind::Raid));
+    }
 }

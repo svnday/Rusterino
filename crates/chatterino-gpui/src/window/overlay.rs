@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use chatterino_core::layout::SplitId;
 use chatterino_core::overlay::{self as rules, Hit, InertiaTarget};
+use chatterino_settings::hotkeys::{Category, Hotkeys};
 use chatterino_settings::keys;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, Div, Entity,
@@ -24,6 +25,7 @@ use gpui::{
 };
 
 use super::confirm::cancel;
+use super::popups::close_windows;
 use super::{ChatWindow, HiddenEverywhere, SplitView, merged, shown_channel_name};
 use crate::message::{Assets, OnAction, message_row, theme_color};
 
@@ -43,6 +45,11 @@ pub(super) struct Overlays {
 }
 
 impl Overlays {
+    /// The OS windows that are open.
+    pub(super) fn handles(&self) -> impl Iterator<Item = AnyWindowHandle> {
+        self.open.iter().filter_map(|overlay| overlay.handle)
+    }
+
     /// The splits that have an overlay.
     pub(super) fn splits(&self) -> Vec<SplitId> {
         self.open.iter().map(|overlay| overlay.split).collect()
@@ -129,14 +136,18 @@ impl ChatWindow {
         cx.spawn(async move |this, cx| {
             let opened = opened.await;
             this.update(cx, |this, cx| {
+                let closing = this.closing_all();
                 let found = this.overlays.open.iter_mut().find(|o| o.split == split);
                 match (opened, found) {
-                    (Ok(handle), Some(overlay)) => overlay.handle = Some(handle.into()),
+                    (Ok(handle), Some(overlay)) if !closing => {
+                        overlay.handle = Some(handle.into());
+                    }
+                    // It closed, or the main window did, while it opened.
+                    (Ok(handle), _) => close_windows(vec![handle.into()], cx),
                     (Err(err), _) => {
                         tracing::error!("could not open the overlay: {err:#}");
                         this.overlay_closed(split, cx);
                     }
-                    _ => {}
                 }
             })
             .ok();
@@ -156,8 +167,13 @@ impl ChatWindow {
             rules::acquire_activation(level),
         );
         self.session.settings.save();
-        // The hotkeys' texts come with the hotkeys.
-        let text = rules::welcome_text("");
+        let hotkeys = Hotkeys::load(&mut self.session.settings);
+        let (shortcut, _) = rules::inertia_shortcut(&|args| {
+            hotkeys
+                .display_sequence(Category::Split, "toggleOverlayInertia", args)
+                .to_string()
+        });
+        let text = rules::welcome_text(&shortcut);
         self.confirm("Rusterino - Overlay", text, vec![cancel("OK")], cx);
     }
 
@@ -261,24 +277,24 @@ impl ChatWindow {
     }
 
     /// `OverlayWindow::wheelEvent`: Ctrl+wheel zooms.
-    fn overlay_wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+    fn overlay_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         if !event.modifiers.control {
             return;
         }
-        let delta = event.delta.pixel_delta(window.line_height()).y.as_f32();
-        if delta == 0.0 {
+        let Some(step) = super::zoom::wheel_step(event) else {
             return;
-        }
+        };
         let scale = chatterino_settings::clamped_overlay_scale(&self.session.settings);
-        chatterino_settings::set_clamped_overlay_scale(
-            &mut self.session.settings,
-            scale + 0.1 * delta.signum(),
-        );
-        // The rows' heights change with the zoom.
+        chatterino_settings::set_clamped_overlay_scale(&mut self.session.settings, scale + step);
+        self.remeasure_overlays();
+        cx.notify();
+    }
+
+    /// The rows' heights changed.
+    pub(super) fn remeasure_overlays(&self) {
         for overlay in &self.overlays.open {
             overlay.view.list.remeasure();
         }
-        cx.notify();
     }
 
     /// What the overlay window shows.
@@ -350,6 +366,18 @@ impl ChatWindow {
                     }),
             )
             .child(div().absolute().inset_0().overflow_hidden().child(messages))
+            // Over the messages: their list would scroll, away from the
+            // new messages, and nothing in an overlay brings it back.
+            .child(
+                div()
+                    .id("overlay-wheel")
+                    .absolute()
+                    .inset_0()
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.overlay_wheel(event, cx);
+                    })),
+            )
             .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                 this.overlay_touched(split, cx);
             }))
@@ -358,10 +386,7 @@ impl ChatWindow {
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.overlay_pressed(split, event, window, cx);
                 }),
-            )
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                this.overlay_wheel(event, window, cx);
-            }));
+            );
         // OverlayInteraction: the outline and the close button.
         if interacting {
             root = root
@@ -416,7 +441,9 @@ impl ChatWindow {
         style.system = theme_color(colors.system);
         style.link = theme_color(colors.link);
         style.selection = theme_color(self.theme.overlay_messages.selection);
+        // `OverlayWindow::desiredScale`: the images grow with the text.
         style.font_size *= scale;
+        style.zoom *= scale;
         let on_action: OnAction = Rc::new(|_, _, _| {});
         let shadows = overlay_shadows(&self.session.settings);
         let mut assets = Assets {

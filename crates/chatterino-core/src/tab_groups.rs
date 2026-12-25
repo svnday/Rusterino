@@ -2,7 +2,7 @@
 //! name collapse into one item in the tab strip, which opens a list of
 //! its tabs. Groups exist only through their tabs' `group` names.
 
-use crate::layout::{Container, Ids, Node, SplitTree, Tab};
+use crate::layout::{Container, Ids, Node, SplitTree, Tab, Window};
 
 /// One item in the tab strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -526,17 +526,7 @@ pub fn set_group(tabs: &mut Vec<Tab>, index: usize, group: Option<String>) -> us
         return index;
     }
     let anchor_group = group.clone().or_else(|| tabs[index].group.clone());
-    let old_group = tabs[index].group.clone();
-    if tabs[index].group != group {
-        tabs[index].pinned = false;
-    }
-    tabs[index].group = group.clone();
-    // The group it left keeps only one chat: that one is a plain tab again.
-    if old_group != group
-        && let Some(old) = old_group
-    {
-        dissolve_if_alone(tabs, &old);
-    }
+    set_group_in_place(tabs, index, group);
     let Some(anchor_group) = anchor_group else {
         return index;
     };
@@ -555,6 +545,29 @@ pub fn set_group(tabs: &mut Vec<Tab>, index: usize, group: Option<String>) -> us
     to
 }
 
+/// Puts the tab at `index` in `group` (or takes it out with `None`), but
+/// leaves it where it is in the strip, as a locked layout asks for.
+pub fn set_group_in_place(tabs: &mut [Tab], index: usize, group: Option<String>) {
+    let Some(tab) = tabs.get_mut(index).filter(|t| t.group != group) else {
+        return;
+    };
+    tab.pinned = false;
+    // The group it left keeps only one chat: that one is a plain tab again.
+    if let Some(old) = std::mem::replace(&mut tab.group, group) {
+        dissolve_if_alone(tabs, &old);
+    }
+}
+
+/// Takes a tab that closes out of the list. Only the group it was in can
+/// end with it: another one with a single chat was made like that.
+pub fn remove_tab(tabs: &mut Vec<Tab>, index: usize) -> Tab {
+    let closed = tabs.remove(index);
+    if let Some(group) = &closed.group {
+        dissolve_if_alone(tabs, group);
+    }
+    closed
+}
+
 /// A group left with a single tab is no group: that tab goes back to being
 /// a plain tab.
 pub fn dissolve_if_alone(tabs: &mut [Tab], name: &str) {
@@ -562,13 +575,6 @@ pub fn dissolve_if_alone(tabs: &mut [Tab], name: &str) {
     if let (Some(only), None) = (members.next(), members.next()) {
         only.group = None;
         only.pinned = false;
-    }
-}
-
-/// Ends every group with a single tab (after tabs were closed).
-pub fn dissolve_lone_groups(tabs: &mut [Tab]) {
-    for name in group_names(tabs) {
-        dissolve_if_alone(tabs, &name);
     }
 }
 
@@ -615,11 +621,11 @@ pub fn ungroup(tabs: &mut [Tab], name: &str) {
     }
 }
 
-/// The indexes of a group's tabs, highest first so they can be removed in
-/// order.
-pub fn members_descending(tabs: &[Tab], name: &str) -> Vec<usize> {
+/// The indexes of a group's tabs that are `shown`, highest first so they
+/// can be removed in order.
+pub fn shown_members_descending(tabs: &[Tab], name: &str, shown: &[bool]) -> Vec<usize> {
     let mut out: Vec<usize> = (0..tabs.len())
-        .filter(|&i| tabs[i].group.as_deref() == Some(name))
+        .filter(|&i| shown[i] && tabs[i].group.as_deref() == Some(name))
         .collect();
     out.reverse();
     out
@@ -688,18 +694,43 @@ pub fn with_group_color(saved: &str, name: &str, color: Option<&str>) -> String 
         Some(c) => colors.insert(name.to_owned(), c.to_owned()),
         None => colors.remove(name),
     };
+    write_colors(&colors)
+}
+
+fn write_colors(colors: &Colors) -> String {
     if colors.is_empty() {
         String::new()
     } else {
-        serde_json::to_string(&colors).unwrap_or_default()
+        serde_json::to_string(colors).unwrap_or_default()
     }
 }
 
-/// The color follows a group that is renamed.
-pub fn rename_group_color(saved: &str, from: &str, to: &str) -> String {
-    match chosen_color(saved, from) {
-        Some(c) => with_group_color(&with_group_color(saved, from, None), to.trim(), Some(&c)),
-        None => saved.to_owned(),
+/// Whether any window has a group of this name.
+fn group_in_use(windows: &[Window], name: &str) -> bool {
+    let mut tabs = windows.iter().flat_map(|w| &w.tabs);
+    tabs.any(|t| t.group.as_deref() == Some(name))
+}
+
+/// The setting's JSON without the groups that no window has any more.
+/// Names come back ("Group 1"), and a new group starts with its automatic
+/// color.
+pub fn colors_in_use(saved: &str, windows: &[Window]) -> String {
+    let mut colors = parse_colors(saved);
+    colors.retain(|name, _| group_in_use(windows, name));
+    write_colors(&colors)
+}
+
+/// The color follows a group that was renamed. Another of the `windows`
+/// can still have a group of the old name, which keeps it.
+pub fn rename_group_color(saved: &str, from: &str, to: &str, windows: &[Window]) -> String {
+    let Some(color) = chosen_color(saved, from) else {
+        return saved.to_owned();
+    };
+    let new = with_group_color(saved, to.trim(), Some(&color));
+    if group_in_use(windows, from) {
+        new
+    } else {
+        with_group_color(&new, from, None)
     }
 }
 
@@ -732,7 +763,7 @@ mod tests {
         assert_eq!(group_color("", "A"), Some(auto_group_color("A")));
         let s = with_group_color("", "A", Some("Red"));
         assert_eq!(group_color(&s, "A"), Some(PALETTE[4].1));
-        let s = rename_group_color(&s, "A", "B");
+        let s = rename_group_color(&s, "A", "B", &[]);
         assert_eq!(chosen_color(&s, "A"), None);
         assert_eq!(group_color(&s, "B"), Some(PALETTE[4].1));
         assert_eq!(with_group_color(&s, "B", None), "");
@@ -745,7 +776,7 @@ mod tests {
         assert_eq!(group_color(&s, "A"), None);
         // The others keep theirs.
         assert_eq!(group_color(&s, "B"), Some(auto_group_color("B")));
-        let s = rename_group_color(&s, "A", "B");
+        let s = rename_group_color(&s, "A", "B", &[]);
         assert_eq!(group_color(&s, "B"), None);
         // "Automatic" gives it a color again.
         let s = with_group_color(&s, "B", None);
@@ -814,9 +845,58 @@ mod tests {
             3
         );
         assert!(t.iter().all(|x| x.group.as_deref() != Some("g")));
-        let mut t = tabs(&[Some("g"), None]);
-        dissolve_lone_groups(&mut t);
-        assert!(t[0].group.is_none());
+    }
+
+    #[test]
+    fn closing_a_tab_ends_only_its_own_group() {
+        let mut t = tabs(&[Some("new"), None, Some("g"), Some("g")]);
+        remove_tab(&mut t, 1);
+        assert_eq!(group_names(&t), ["new", "g"]);
+        let closed = remove_tab(&mut t, 1);
+        assert_eq!(closed.group.as_deref(), Some("g"));
+        assert_eq!(group_names(&t), ["new"]);
+    }
+
+    #[test]
+    fn a_tab_changes_groups_in_place() {
+        // A new group starts with one chat, and more can follow.
+        let mut t = tabs(&[None, Some("g"), Some("g"), None]);
+        t[1].pinned = true;
+        for i in [0, 1, 3] {
+            set_group_in_place(&mut t, i, Some("new".into()));
+        }
+        assert_eq!(titles(&t), ["0", "1", "2", "3"]);
+        let groups: Vec<_> = t.iter().map(|x| x.group.as_deref()).collect();
+        assert_eq!(groups, [Some("new"), Some("new"), None, Some("new")]);
+        assert!(!t[1].pinned);
+        set_group_in_place(&mut t, 0, None);
+        set_group_in_place(&mut t, 9, None);
+        assert_eq!(group_names(&t), ["new"]);
+    }
+
+    #[test]
+    fn colors_end_with_the_last_group_of_the_name() {
+        let window = |groups: &[Option<&str>]| Window::main(tabs(groups));
+        let saved = with_group_color("", "Group 1", Some("Red"));
+        let saved = with_group_color(&saved, "other", Some("Blue"));
+        // Any window's group counts.
+        let windows = [
+            window(&[Some("other"), Some("other")]),
+            window(&[None, Some("Group 1")]),
+        ];
+        assert_eq!(colors_in_use(&saved, &windows), saved);
+        let left = colors_in_use(&saved, &windows[..1]);
+        assert_eq!(chosen_color(&left, "Group 1"), None);
+        assert_eq!(chosen_color(&left, "other").as_deref(), Some("Blue"));
+        assert_eq!(colors_in_use(&saved, &[]), "");
+
+        // A rename leaves the color of the other window's group.
+        let both = rename_group_color(&saved, "Group 1", " Mods ", &windows);
+        assert_eq!(chosen_color(&both, "Group 1").as_deref(), Some("Red"));
+        assert_eq!(chosen_color(&both, "Mods").as_deref(), Some("Red"));
+        let moved = rename_group_color(&saved, "Group 1", "Mods", &windows[..1]);
+        assert_eq!(chosen_color(&moved, "Group 1"), None);
+        assert_eq!(chosen_color(&moved, "Mods").as_deref(), Some("Red"));
     }
 
     #[test]
@@ -914,7 +994,9 @@ mod tests {
         assert!(!rename_group(&mut t, "a", " "));
         assert!(rename_group(&mut t, "a", "c"));
         assert_eq!(group_names(&t), ["c", "b"]);
-        assert_eq!(members_descending(&t, "c"), [2, 0]);
+        assert_eq!(shown_members_descending(&t, "c", &[true; 3]), [2, 0]);
+        // Closing a group leaves the tabs the bar hides.
+        assert_eq!(shown_members_descending(&t, "c", &[true, true, false]), [0]);
         // A taken name merges the groups.
         assert!(rename_group(&mut t, "b", "c"));
         assert_eq!(group_names(&t), ["c"]);

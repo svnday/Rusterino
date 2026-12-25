@@ -96,7 +96,15 @@ impl ChatWindow {
         cx.notify();
     }
 
-    /// A window closed: its menu, question and filter box go too.
+    /// Whether a question or the filter picker is open in the current
+    /// window: Enter is its OK button.
+    pub(super) fn asking_here(&self) -> bool {
+        let here = self.window().uid.0;
+        self.confirm.as_ref().is_some_and(|c| c.window == here)
+            || self.split_filters.picking_in(here)
+    }
+
+    /// A window closed: its menu, question and boxes go too.
     pub(super) fn forget_window_overlays(&mut self, uid: u64) {
         if self.confirm.as_ref().is_some_and(|c| c.window == uid) {
             self.confirm = None;
@@ -105,6 +113,7 @@ impl ChatWindow {
             self.context_menu = None;
         }
         self.split_filters.forget_window(uid);
+        self.dialogs.forget_window(uid);
     }
 
     /// The open question, if it is in the window being drawn.

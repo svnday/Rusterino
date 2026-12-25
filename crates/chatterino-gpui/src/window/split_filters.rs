@@ -36,6 +36,10 @@ impl SplitFilters {
         self.picker.is_some()
     }
 
+    pub(super) fn picking_in(&self, uid: u64) -> bool {
+        self.picker.as_ref().is_some_and(|p| p.window == uid)
+    }
+
     /// A window closed: its box goes too.
     pub(super) fn forget_window(&mut self, uid: u64) {
         self.picker.take_if(|picker| picker.window == uid);
@@ -97,6 +101,9 @@ impl ChatWindow {
         };
         if ok && let Some(split) = self.split_mut(picker.split) {
             split.filters = picker.selection;
+            // It shows other messages now.
+            self.selection
+                .take_if(|selection| selection.split == picker.split);
             self.session.save_layout();
             self.sync_views(cx);
         }

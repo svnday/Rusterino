@@ -75,8 +75,8 @@ use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Focusable, FollowMode, ListAlignment, ListOffset,
-    ListState, Task, Window, WindowAppearance, div, list, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, FocusHandle, Focusable, FollowMode, ListAlignment,
+    ListOffset, ListState, Task, Window, WindowAppearance, div, list, prelude::*, px,
 };
 use tokio::runtime::Handle;
 
@@ -289,12 +289,18 @@ pub struct ChatWindow {
     layouts: selection::Layouts,
     /// The open emote picker.
     picker: Option<emote_picker::Picker>,
-    /// The shown tab changed: its first split's input takes the keys.
+    /// The shown tab changed: one of its splits' inputs takes the keys.
     focus_input: bool,
+    /// Has the keys where there is no text field for them: a tab without
+    /// splits has hotkeys too.
+    root_focus: FocusHandle,
     /// The one-line question that is open, if any.
     prompt: Option<manage::Prompt>,
     /// The split whose input gets the keys when focus is handed out.
     focus_split: Option<SplitId>,
+    /// The split that had the keys last in each tab, by tab uid
+    /// (`Notebook::Item::selectedWidget`).
+    last_used: HashMap<u64, SplitId>,
     /// The main window and the popup windows open next to it.
     windows: popups::Windows,
     /// A split or divider being dragged.
@@ -320,7 +326,6 @@ pub struct ChatWindow {
     pause_modifier_held: bool,
     input_live: input_live::InputLive,
     thumbnail: stream_thumbnail::Thumbnail,
-    zoom: zoom::Zoom,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
@@ -442,8 +447,10 @@ impl ChatWindow {
             selection: None,
             layouts: selection::Layouts::default(),
             focus_input: true,
+            root_focus: cx.focus_handle(),
             prompt: None,
             focus_split: None,
+            last_used: HashMap::new(),
             windows: popups::Windows::default(),
             moving: split_drag::Moving::default(),
             drag_ended: false,
@@ -460,7 +467,6 @@ impl ChatWindow {
             pause_modifier_held: false,
             input_live: Default::default(),
             thumbnail: Default::default(),
-            zoom: Default::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
@@ -483,19 +489,32 @@ impl ChatWindow {
             chatterino_session::accounts::current_username(&window.session.settings);
         window.session.sync_channels(std::iter::empty());
         window.tick(cx);
+        if let Some((title, text)) = chatterino_session::unreadable_files::take_notice() {
+            window.confirm(title, text, vec![confirm::cancel("OK")], cx);
+        }
         window
+    }
+
+    /// Which settings [`Self::tick`] would apply now.
+    fn settings_generation(&self) -> u64 {
+        self.session.settings.generation() << 1
+            | u64::from(streamer_mode::is_active(&self.session.settings))
+    }
+
+    /// Whether the settings changed since [`Self::tick`] applied them.
+    fn settings_changed(&self) -> bool {
+        self.applied != Some(self.settings_generation())
     }
 
     /// Applies what arrived since the last call, like one egui frame's
     /// worth of bookkeeping.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let generation = self.session.settings.generation() << 1
-            | u64::from(streamer_mode::is_active(&self.session.settings));
-        if self.applied != Some(generation) {
-            self.applied = Some(generation);
+        if self.settings_changed() {
+            self.applied = Some(self.settings_generation());
             self.session.apply_chat_settings();
             self.load_appearance(cx);
             self.load_split_filters();
+            self.remeasure_messages();
         }
         self.session.apply_frame_settings();
         let pumped = self.session.pump();
@@ -515,7 +534,7 @@ impl ChatWindow {
             }
         }
         self.send_alerts(cx);
-        self.load_hotkeys();
+        self.load_hotkeys(cx);
         self.poll_streamlink();
         self.update_pinned_banners();
         self.update_poll_banners();
@@ -527,6 +546,17 @@ impl ChatWindow {
         self.update_tab_highlights();
         self.perf_tick(pumped.events, cx);
         cx.notify();
+    }
+
+    /// Measures all messages again after a setting changed: the lists
+    /// keep the height a row had, and many settings change it (the zoom,
+    /// the font, the density, what is shown).
+    fn remeasure_messages(&self) {
+        for view in self.splits.values() {
+            view.list.remeasure();
+        }
+        self.remeasure_overlays();
+        self.remeasure_dialogs();
     }
 
     /// The look, theme before custom colors, theme and chat font family:
@@ -590,8 +620,7 @@ impl ChatWindow {
         chatterino_core::color::set_light_theme(self.theme.is_light);
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
-        let zoom = self.zoom_factor();
-        let s = &self.session.settings;
+        let zoom = chatterino_settings::clamped_ui_scale(s);
         self.style = Style::new(&self.theme, &family, size as f32 * zoom);
         self.style.zoom = zoom;
         let colors = self.input_colors();
@@ -637,7 +666,7 @@ impl ChatWindow {
         self.style.bold_usernames = s.get(&keys::BOLD_USERNAMES);
         self.style.density = crate::message::Density::from_setting(&s.get(&keys::GPUI_DENSITY));
         self.style.system_emoji = s.get(&keys::GPUI_SYSTEM_EMOJI);
-        self.style.name_mode = chatterino_session::pinned::name_mode(s);
+        self.style.names = self.session.names.clone();
         self.paint = message_look::PaintOptions::from_settings(s, &self.theme);
         if self.glass_opacity().is_some() {
             self.paint.frost();
@@ -695,7 +724,7 @@ impl ChatWindow {
         for (i, tab) in self.window_mut().tabs.iter_mut().enumerate() {
             tab.selected = i == index;
         }
-        self.session.save_layout();
+        self.session.save_layout_soon();
         self.focus_input = true;
         self.sync_views(cx);
     }
@@ -740,8 +769,9 @@ impl ChatWindow {
                 cx.new(|cx| chat_list::ChatList::new(&window, id, cx))
             });
             let colors = self.input_colors();
+            let hotkeys = self.hotkeys.input.clone();
             let entry = self.inputs.entry(id).or_insert_with(|| {
-                let input = cx.new(|cx| ChatInput::new(colors, cx));
+                let input = cx.new(|cx| ChatInput::message_box(colors, hotkeys, cx));
                 let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
                     if let Some(sent) = this.send(id, text, cx) {
                         this.sent(id, &sent);
@@ -750,19 +780,12 @@ impl ChatWindow {
                 let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
                     this.input_event(id, *event, cx);
                 });
-                // Escape closes the menu and ends an inline reply.
+                // Escape, when no hotkey is on it.
                 let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
                     this.menu = None;
-                    // Escape closes the completion list first.
-                    if this.close_popup(id, cx) {
-                        return;
+                    if !this.close_popup(id, cx) {
+                        this.close_picker_of(id, cx);
                     }
-                    // Escape closes the emote picker before it ends a reply.
-                    if this.picker.as_ref().is_some_and(|p| p.split == id) {
-                        this.close_emote_picker(cx);
-                        return;
-                    }
-                    this.set_reply(id, None, cx);
                 });
                 typing::SplitInput::new(input, [sent, keys, cancelled])
             });
@@ -771,20 +794,14 @@ impl ChatWindow {
         self.start_slides(cx);
     }
 
-    /// Typing goes to the shown tab's first split.
-    fn focus_first_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.selected_tab();
-        let input = self.window().tabs.get(selected).and_then(|tab| {
-            let splits = tab.splits.splits();
-            splits
-                .iter()
-                .find(|split| Some(split.id) == self.focus_split)
-                .or(splits.first())
-                .and_then(|split| self.inputs.get(&split.id))
-        });
-        if let Some(entry) = input {
-            window.focus(&entry.input.focus_handle(cx), cx);
-        }
+    /// Typing goes to the shown tab's split that had the keys last.
+    fn focus_shown_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.typing_split().and_then(|id| self.inputs.get(&id));
+        let focus = match input {
+            Some(entry) => entry.input.focus_handle(cx),
+            None => self.root_focus.clone(),
+        };
+        window.focus(&focus, cx);
     }
 
     fn input_colors(&self) -> InputColors {
@@ -956,6 +973,7 @@ impl ChatWindow {
         let (Some(channel), Some(view)) = (channel, self.splits.get(&id)) else {
             return div().id("no-chat").size_full().into_any_element();
         };
+        self.forget_rows(id);
         let this = cx.weak_entity();
         let on_action = Self::on_action(id, cx);
         let on_layout = self.on_layout(id);
@@ -1037,12 +1055,10 @@ impl ChatWindow {
             // One line at least; taller as the text wraps, up to
             // `SplitInput::scaledMaxHeight`.
             .min_h(px(INPUT_HEIGHT))
-            .max_h(px(INPUT_MAX_HEIGHT))
+            .max_h(px(INPUT_MAX_HEIGHT * self.style.zoom))
             .overflow_hidden()
             .w_full()
             .flex()
-            .flex_none()
-            // Text taller than that keeps its last rows in view.
             .items_end()
             .px(px(8.0))
             .py(px(9.0))
@@ -1057,7 +1073,16 @@ impl ChatWindow {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()))
+                    .self_stretch()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    // Less tall than its text when the box is full: the
+                    // text scrolls in it.
+                    .children(
+                        (self.inputs.get(&split.id))
+                            .map(|entry| div().flex().min_h_0().child(entry.input.clone())),
+                    )
                     // On top, for its link.
                     .children(self.input_placeholder(split, cx)),
             )
@@ -1088,7 +1113,9 @@ impl ChatWindow {
         let input = match input_radius {
             Some(r) if !hidden => div()
                 .w_full()
-                .flex_none()
+                .flex()
+                .flex_col()
+                .min_h_0()
                 .px(px(8.0))
                 .pt(px(2.0))
                 .pb(px(8.0))
@@ -1104,9 +1131,8 @@ impl ChatWindow {
         };
         let reply_bar = self.reply_bar(split.id, cx);
         // The emote picker lies over the bottom of the chat, above the
-        // reply line and the input however tall they are.
-        let chat_height = rect.h - header::header_height(self.style.zoom) - INPUT_HEIGHT;
-        let picker = self.emote_picker(split.id, [rect.w, chat_height], cx);
+        // reply line and the input, while the chat has the room.
+        let picker = self.emote_picker(split.id, cx);
         let chat = div()
             .relative()
             .flex_1()
@@ -1208,8 +1234,11 @@ impl ChatWindow {
                 && self.prompt.is_none()
                 && !self.overlay_open()
             {
-                self.focus_first_input(window, cx);
+                self.focus_shown_input(window, cx);
             }
+        }
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
         }
         let size = window.viewport_size();
         let notebook = self.notebook_layout(size.width.as_f32(), size.height.as_f32(), window, cx);
@@ -1261,7 +1290,9 @@ impl ChatWindow {
                 );
             }
         }
-        let body = body.child(self.split_overlay(&placement, targets, area, window, cx));
+        let body = body
+            .child(self.split_overlay(&placement, targets, area, window, cx))
+            .children(self.raised_emote_picker());
         div()
             .size_full()
             // Tooltips that show their image only with Shift follow the key.
@@ -1269,6 +1300,8 @@ impl ChatWindow {
             .bg(self.backdrop_fill(theme_color(self.theme.splits.background)))
             .relative()
             .capture_key_down(cx.listener(Self::hotkey_down))
+            // No room, so that a click doesn't give it the keys.
+            .child(div().absolute().size_0().track_focus(&self.root_focus))
             .capture_action(cx.listener(Self::modal_send))
             .capture_action(cx.listener(Self::modal_cancel))
             .capture_action(cx.listener(Self::paste_upload))
@@ -1299,16 +1332,8 @@ impl ChatWindow {
                     .then(|| self.update_overlay(cx))
                     .flatten(),
             )
-            .children(
-                self.drawing_selected()
-                    .then(|| self.quick_switcher_overlay(window, cx))
-                    .flatten(),
-            )
-            .children(
-                self.drawing_selected()
-                    .then(|| self.channel_picker_overlay(window, cx))
-                    .flatten(),
-            )
+            .children(self.quick_switcher_overlay(window, cx))
+            .children(self.channel_picker_overlay(window, cx))
             .children(
                 self.drawing_selected()
                     .then(|| self.menu_overlay(None, window, cx))
@@ -1353,14 +1378,14 @@ impl CommandHost for ChatWindow {
         &self.commands
     }
 
+    fn split_showing(&self, channel: &str) -> Option<SplitId> {
+        self.split_for_channel(channel)
+    }
+
     /// The shown tab's split that has the keys, else its first, so `/popup`
     /// reaches [`Self::popup_split`] instead of printing its usage.
     fn main_selected_split(&mut self) -> Option<SplitId> {
-        let tab = self.window().tabs.get(self.selected_tab())?;
-        let splits = tab.splits.splits();
-        self.focus_split
-            .filter(|f| splits.iter().any(|s| s.id == *f))
-            .or_else(|| splits.first().map(|s| s.id))
+        self.typing_split()
     }
 
     fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {

@@ -1,7 +1,7 @@
 //! The quick switcher (Ctrl+K, `QuickSwitcherPopup`): jump to a tab or
 //! split by its channel or title, or open a channel in a new tab or
-//! popup. Drawn over the main window like the prompts; its suggestions
-//! come from `chatterino_core::quick_switcher`, as in egui.
+//! popup. Drawn over the window it was opened in; its suggestions come
+//! from `chatterino_core::quick_switcher`, as in egui.
 
 use chatterino_core::quick_switcher::{Item, TabEntry, suggestions};
 use chatterino_session::add_chat::typed_chat;
@@ -16,6 +16,8 @@ use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::theme_color;
 
 pub(super) struct QuickSwitcher {
+    /// The window (uid) it shows in, whose tabs it lists.
+    pub(super) window: u64,
     input: Entity<ChatInput>,
     /// The highlighted row.
     selected: usize,
@@ -30,7 +32,10 @@ impl ChatWindow {
     /// Opens the quick switcher, or gives it the keys if it is open.
     // Reached from the hotkeys.
     pub fn open_quick_switcher(&mut self, cx: &mut Context<Self>) {
-        if let Some(switcher) = &mut self.dialogs.switcher {
+        let window = self.window().uid.0;
+        if let Some(switcher) = &mut self.dialogs.switcher
+            && switcher.window == window
+        {
             switcher.focus = true;
             cx.notify();
             return;
@@ -71,6 +76,7 @@ impl ChatWindow {
             }
         });
         self.dialogs.switcher = Some(QuickSwitcher {
+            window,
             input,
             selected: 0,
             text: String::new(),
@@ -92,9 +98,13 @@ impl ChatWindow {
         self.window().tabs.iter().map(TabEntry::from_tab).collect()
     }
 
-    /// Whether the quick switcher or the channel picker has the keys.
+    /// Whether the quick switcher or the channel picker has the keys of
+    /// the current window.
     pub(super) fn overlay_open(&self) -> bool {
-        self.dialogs.switcher.is_some() || self.dialogs.picker.is_some()
+        let here = Some(self.window().uid.0);
+        let dialogs = &self.dialogs;
+        dialogs.switcher.as_ref().map(|s| s.window) == here
+            || dialogs.picker.as_ref().map(|p| p.window) == here
     }
 
     /// The rows for `text`.
@@ -136,17 +146,17 @@ impl ChatWindow {
         cx.notify();
     }
 
-    /// The switcher over the top of the window, and the keys to its text
-    /// field when it just opened.
+    /// The switcher over the top of the window being drawn, if it is in
+    /// it, and the keys to its text field when it just opened.
     pub(super) fn quick_switcher_overlay(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let text = self
-            .dialogs
-            .switcher
-            .as_ref()?
+        let here = self.window().uid.0;
+        let switcher = self.dialogs.switcher.as_ref();
+        let text = switcher
+            .filter(|s| s.window == here)?
             .input
             .read(cx)
             .text()

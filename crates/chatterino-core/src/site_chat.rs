@@ -644,10 +644,12 @@ impl ChatState {
 
     /// A moderator deleted a message. Returns whether it was there.
     pub fn delete_site_message(&mut self, key: &str, id: &str) -> bool {
-        self.site_chat(key).is_some_and(|chat| {
+        let deleted = self.site_chat(key).is_some_and(|chat| {
             chat.channel
                 .delete_message(id, &chat.highlighter.moderation)
-        })
+        });
+        self.grey_out_mentions();
+        deleted
     }
 
     /// The site took away everything a user wrote, without saying whether
@@ -660,11 +662,12 @@ impl ChatState {
         };
         let channel = chat.channel;
         let theirs = |m: &&Arc<Message>| {
-            m.timeout_key() == Some(&*user) && !m.moderation_action && !m.disabled
+            m.timeout_key() == Some(&*user) && !m.moderation_action && !channel.is_taken_away(m)
         };
         let Some(sender) = channel.messages.iter().rev().find(theirs) else {
             // There may still be old ones on disk, or in a filtered split.
             channel.disable_user(&user);
+            self.grey_out_mentions();
             return false;
         };
         let sender = sender.sender.clone();
@@ -680,6 +683,7 @@ impl ChatState {
         msg.set_timeout_user(Some(&user));
         let msg = channel.line_with_users(msg, &[named]);
         channel.add_or_replace_timeout(msg, chat.highlighter.moderation.stack_style);
+        self.grey_out_mentions();
         true
     }
 
@@ -719,6 +723,7 @@ impl ChatState {
         msg.set_timeout_user(Some(&user_key));
         let msg = channel.line_with_users(msg, &[by, user]);
         channel.add_or_replace_timeout(msg, chat.highlighter.moderation.stack_style);
+        self.grey_out_mentions();
     }
 
     /// `by` ended `user`'s ban or timeout. `by` may be unknown (no name).
@@ -769,7 +774,27 @@ impl ChatState {
                 clear_chat_message(1, Local::now()),
                 chat.highlighter.moderation.stack_style,
             );
+            self.grey_out_mentions();
         }
+    }
+}
+
+impl Channel {
+    /// Whether the site took away the message with the ID `id`.
+    pub fn is_gone(&self, id: &str) -> bool {
+        self.find_message(id)
+            .is_some_and(|m| self.is_taken_away(&m))
+    }
+
+    /// Whether the site took `msg` away. Greyed out messages were, except
+    /// for one that only is because it is similar to another: that one went
+    /// when a line since says that its author's messages did.
+    pub fn is_taken_away(&self, msg: &Message) -> bool {
+        let removes = |line: &Arc<Message>| {
+            line.timeout && line.rare.timeout_user.as_deref() == msg.timeout_key()
+        };
+        let mut since = self.messages.iter().rev().take_while(|m| m.seq != msg.seq);
+        msg.deleted || (msg.disabled && (!msg.similar || since.any(removes)))
     }
 }
 
@@ -1420,6 +1445,159 @@ mod tests {
         assert_eq!(disabled, [true, false, true, false]);
         assert_eq!(&*messages[3].text, "All messages from Bob were removed.");
         assert!(messages[3].moderation_action);
+    }
+
+    #[test]
+    fn a_message_greyed_out_as_similar_can_still_be_taken_away() {
+        let mut state = state();
+        state.similarity.enabled = true;
+        // Only the second is Bob's.
+        state.similarity.by_same_user = false;
+        state.add_site_message(KEY, &message("1", "Alice", "the very same words"));
+        state.add_site_message(KEY, &message("2", "Bob", "the very same words"));
+        let similar = &kick(&state).messages[1];
+        assert!(similar.similar && similar.disabled);
+        assert!(state.delete_site_author(KEY, "3"));
+        // Joining again brings the last ones once more.
+        assert!(!state.delete_site_author(KEY, "3"), "already gone");
+        let removed = "All messages from Bob were removed.";
+        assert_eq!(texts(kick(&state))[2..], [removed]);
+
+        // What Bob writes after that is there again.
+        state.add_site_message(KEY, &message("3", "Bob", "the very same words"));
+        assert!(kick(&state).messages[3].similar);
+        assert!(state.delete_site_message(KEY, "3"));
+        assert!(!state.delete_site_author(KEY, "3"), "deleted one by one");
+    }
+
+    #[test]
+    fn mentions_follow_what_the_chat_greys_out() {
+        let mut state = state();
+        let other = "kick:other";
+        state.open(other);
+        for key in [KEY, other] {
+            state.add_site_message(key, &message("1", "Bob", "one for me"));
+            state.add_site_message(key, &message("2", "Bob", "two for me"));
+            state.add_site_message(key, &message("3", "Alice", "three for me"));
+        }
+        let shown = |state: &ChatState| -> Vec<(bool, bool)> {
+            let mentions = state.mentions.messages.iter();
+            mentions.map(|m| (m.disabled, m.deleted)).collect()
+        };
+        let (plain, grey, deleted) = ((false, false), (true, false), (true, true));
+        assert_eq!(shown(&state), [plain; 6]);
+        assert!(state.delete_site_message(KEY, "1"));
+        assert_eq!(shown(&state)[..3], [deleted, plain, plain]);
+        state.add_site_timeout(KEY, SiteUser::default(), user("Bob"), Some(60));
+        assert_eq!(shown(&state)[..3], [deleted, grey, plain]);
+        // What someone writes after that is as it was.
+        state.add_site_message(KEY, &message("4", "Bob", "four for me"));
+        state.clear_site_chat(other);
+        let other_chat = [plain, grey, grey, grey];
+        assert_eq!(shown(&state)[2..6], other_chat);
+        assert_eq!(shown(&state)[6], plain);
+        assert!(state.delete_site_author(KEY, "3"));
+        assert_eq!(shown(&state)[6], grey);
+        assert_eq!(shown(&state)[2], plain);
+    }
+
+    #[test]
+    fn mentions_the_chat_no_longer_has_stay_as_they_are() {
+        let greyed_out = |limit: usize, on_disk: bool, change: fn(&mut ChatState)| {
+            let mut state = state();
+            let c = state.channel_mut(KEY).unwrap();
+            c.set_limit(limit);
+            if on_disk {
+                c.use_cold_storage(None, 2);
+            }
+            // Its time is from this computer, and later than the others'.
+            state.add_site_line(KEY, "Joined the chat.", &[]);
+            for i in 0..8 {
+                let name = if i % 2 == 0 { "Bob" } else { "Alice" };
+                let text = format!("{i} for me");
+                state.add_site_message(KEY, &at(i, message(&i.to_string(), name, &text)));
+            }
+            let mut filtered = FilteredChannel::default();
+            let rules = Rules {
+                includes: &|_| true,
+                generation: 0,
+                thread: &|_| None,
+            };
+            filtered.sync(&state.mentions, &rules);
+            change(&mut state);
+            filtered.sync(&state.mentions, &rules);
+            let shown = |c: &Channel| -> Vec<usize> {
+                let messages = c.messages.iter().enumerate();
+                let grey = messages.filter(|(_, m)| m.disabled);
+                grey.map(|(i, _)| i).collect()
+            };
+            let mentions = shown(&state.mentions);
+            assert_eq!(shown(&filtered.channel), mentions, "a split with filters");
+            mentions
+        };
+        let time_out: fn(&mut ChatState) =
+            |state| state.add_site_timeout(KEY, SiteUser::default(), user("Bob"), Some(1));
+        let remove: fn(&mut ChatState) = |state| {
+            state.delete_site_author(KEY, "3");
+        };
+        let clear: fn(&mut ChatState) = |state| state.clear_site_chat(KEY);
+        for (limit, on_disk) in [(5, false), (5, true)] {
+            // The line about it takes a place too.
+            assert_eq!(greyed_out(limit, on_disk, time_out), [4, 6]);
+            assert_eq!(greyed_out(limit, on_disk, remove), [4, 6]);
+            assert_eq!(greyed_out(limit, on_disk, clear), [4, 5, 6, 7]);
+        }
+        for on_disk in [false, true] {
+            assert_eq!(greyed_out(100, on_disk, time_out), [0, 2, 4, 6]);
+            assert_eq!(greyed_out(100, on_disk, remove), [0, 2, 4, 6]);
+            assert_eq!(greyed_out(100, on_disk, clear).len(), 8);
+        }
+        // A deleted message is deleted wherever it still shows.
+        let delete: fn(&mut ChatState) = |state| {
+            state.delete_site_message(KEY, "1");
+        };
+        assert_eq!(greyed_out(2, false, delete), [1]);
+        // A chat that was opened again has nothing yet.
+        let open_again: fn(&mut ChatState) = |state| {
+            state.channels.clear();
+            state.open(KEY);
+            state.clear_site_chat(KEY);
+        };
+        assert_eq!(greyed_out(100, false, open_again), [0; 0]);
+    }
+
+    #[test]
+    fn a_deleted_mention_on_disk_is_greyed_out_too() {
+        let mut state = state();
+        state.mentions.set_limit(100);
+        state.mentions.use_cold_storage(None, 2);
+        for i in 0..6 {
+            let text = if i == 3 { "hi" } else { "one for me" };
+            state.add_site_message(KEY, &message(&i.to_string(), "Bob", text));
+        }
+        let deleted = |state: &ChatState| {
+            let mut out = Vec::new();
+            state.mentions.for_each_message(&mut |m| {
+                assert_eq!(m.deleted, m.disabled);
+                if m.deleted {
+                    out.push(m.id.as_ref().unwrap().to_string());
+                }
+            });
+            out
+        };
+        // The chat still has all of them in memory.
+        assert!(state.delete_site_message(KEY, "1"));
+        assert_eq!(deleted(&state), ["1"]);
+        assert!(state.delete_site_message(KEY, "5"));
+        assert_eq!(deleted(&state), ["1", "5"]);
+        // Only so many are remembered, so none that never was there.
+        let changes = state.mentions.cold().changes();
+        assert!(state.delete_site_message(KEY, "3"));
+        assert_eq!(state.mentions.cold().changes(), changes);
+        // One the chat has lost can still be there.
+        state.channel_mut(KEY).unwrap().set_limit(1);
+        assert!(!state.delete_site_message(KEY, "2"));
+        assert_eq!(deleted(&state), ["1", "2", "5"]);
     }
 
     #[test]
