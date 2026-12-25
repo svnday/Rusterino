@@ -15,6 +15,7 @@ use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
 use chatterino_core::user_data::UserDataStore;
 use chatterino_core::{Channel, ChatState, Message, WHISPERS_CHANNEL};
 use chatterino_providers::twitch::HelixAuth;
+use chatterino_settings::files::{self, Loaded};
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{
     ClientConfig, ClientEvent, Credentials, ReadMode, TokenStatus, TwitchClient, TwitchEvent,
@@ -771,7 +772,7 @@ impl Session {
         if json == self.saved_layout {
             return;
         }
-        if let Err(err) = write_atomically(path, &json) {
+        if let Err(err) = write_layout(path, &json) {
             tracing::warn!(path = %path.display(), %err, "could not save the window layout");
             return;
         }
@@ -807,8 +808,9 @@ fn carry_over_settings_file(dir: &Path, old_dir: Option<&Path>) {
     if let Some(old) = old_dir.map(|d| d.join(chatterino_settings::FILE_NAME))
         && old.exists()
     {
-        let _ = std::fs::create_dir_all(dir);
-        if let Err(err) = std::fs::copy(&old, &new) {
+        let copied =
+            std::fs::read_to_string(&old).and_then(|text| files::save(&new, &text, |_| false));
+        if let Err(err) = copied {
             tracing::warn!(%err, "could not copy the old settings.json");
         }
     }
@@ -823,6 +825,12 @@ fn chatterino_layout_path() -> Option<PathBuf> {
 /// Our layout file; else, on first run, a Chatterino install's; else the
 /// tabs saved before splits existed (one split per tab).
 fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> WindowLayout {
+    match path.map(|p| files::load(p, |text| WindowLayout::parse(text, ids))) {
+        Some(Loaded::Found(layout)) => return layout,
+        // Not a first run, so not another app's tabs either.
+        Some(Loaded::Damaged(_)) => return tabs_from_before_splits(&Legacy::default(), ids),
+        Some(Loaded::Missing) | None => {}
+    }
     let mut read = |p: &PathBuf| -> Option<WindowLayout> {
         let text = std::fs::read_to_string(p).ok()?;
         match WindowLayout::parse(&text, ids) {
@@ -833,9 +841,6 @@ fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> Window
             }
         }
     };
-    if let Some(layout) = path.and_then(&mut read) {
-        return layout;
-    }
     let old = legacy
         .settings_dir
         .as_ref()
@@ -847,6 +852,11 @@ fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> Window
         tracing::info!("imported tabs from Chatterino's window-layout.json");
         return layout;
     }
+    tabs_from_before_splits(legacy, ids)
+}
+
+/// One tab per channel.
+fn tabs_from_before_splits(legacy: &Legacy, ids: &mut Ids) -> WindowLayout {
     let tabs = legacy
         .channels
         .iter()
@@ -864,14 +874,11 @@ fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> Window
     }
 }
 
-/// Writes to a temporary file first so a crash can't leave half a layout.
-fn write_atomically(path: &PathBuf, contents: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, path)
+/// Writes the layout; the old one becomes a backup, of which there are nine
+/// (`WindowManager::save`).
+fn write_layout(path: &Path, json: &str) -> std::io::Result<()> {
+    let is_good = |old: &str| WindowLayout::parse(old, &mut Ids::default()).is_ok();
+    files::save(path, json, is_good)
 }
 
 /// Helix calls need the client ID the token was made for.
@@ -1057,5 +1064,49 @@ mod tests {
             assert!(tabs[1].selected);
             assert_eq!(tabs[1].title(), "b");
         }
+    }
+
+    #[test]
+    fn a_damaged_layout_is_kept_and_its_backup_opened() {
+        let dir = std::env::temp_dir().join(format!("layout-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(WINDOW_LAYOUT_FILENAME);
+        // The tabs of another app, which only stand in on a first start.
+        let old = dir.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        let layout = |channel: &str| {
+            let legacy = Legacy {
+                channels: vec![channel.to_owned()],
+                ..Legacy::default()
+            };
+            tabs_from_before_splits(&legacy, &mut Ids::default())
+        };
+        std::fs::write(old.join(WINDOW_LAYOUT_FILENAME), layout("old").to_json()).unwrap();
+        let legacy = Legacy {
+            settings_dir: Some(old),
+            ..Legacy::default()
+        };
+        let titles = |path: &PathBuf| -> Vec<String> {
+            let layout = load_layout(Some(path), &legacy, &mut Ids::default());
+            let tabs = layout.windows.iter().flat_map(|w| &w.tabs);
+            tabs.map(Tab::title).collect()
+        };
+        assert_eq!(titles(&path), ["old"], "a first start");
+
+        // Without a backup it starts empty, and nothing is lost by saving.
+        std::fs::write(&path, "{\"windows\":[").unwrap();
+        assert!(titles(&path).is_empty());
+        write_layout(&path, &layout("one").to_json()).unwrap();
+        let aside = dir.join("window-layout.unreadable.json");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{\"windows\":[");
+        write_layout(&path, &layout("two").to_json()).unwrap();
+        assert_eq!(titles(&path), ["two"]);
+
+        // With one, that opens.
+        std::fs::write(&path, "\0\0\0").unwrap();
+        assert_eq!(titles(&path), ["one"]);
+        assert_eq!(titles(&path), ["one"], "and stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

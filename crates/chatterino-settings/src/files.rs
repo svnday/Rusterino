@@ -1,0 +1,448 @@
+//! Reading and writing the files that hold what the user set up
+//! (`settings.json`, `window-layout.json`, `commands.json` and
+//! `user-data.json`), so that a crash, a full disk or a damaged file
+//! doesn't lose it.
+//!
+//! [`save`] is `pajlada::Settings::Backup::saveWithBackup` with the nine
+//! slots C++ gives each of these files. [`load`] does what
+//! `backup::loadWithBackups` is for, without its dialog: when the file
+//! can't be read, the newest backup that can be takes its place. The file
+//! that couldn't be read is kept as `<name>.unreadable.json`.
+
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use crate::LoadError;
+
+/// `setBackupSlots(9)`.
+pub const BACKUP_SLOTS: u8 = 9;
+
+/// What [`load`] found.
+#[derive(Debug)]
+pub enum Loaded<T> {
+    /// What the file says, or its newest copy when it can't be read.
+    Found(T),
+    /// There is no file: a first start.
+    Missing,
+    /// The file can't be read, and there is no copy that can be.
+    Damaged(LoadError),
+}
+
+/// The files that couldn't even be opened, so nobody knows what is in them:
+/// [`save`] keeps them aside, also when they can be read again by then.
+static UNOPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Reads `path` with `parse`.
+///
+/// When that fails, the text of a save that was cut off (`.tmp`) or else
+/// the newest backup is used, and put in the file's place. The backups don't
+/// stand in for a file that isn't there: deleting it starts over.
+pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) -> Loaded<T> {
+    let error = match read_patiently(path).and_then(|text| parse_text(&text, &mut parse)) {
+        Ok(value) => {
+            mark_unopened(path, false);
+            return Loaded::Found(value);
+        }
+        Err(err) => err,
+    };
+    let missing = is_missing(&error);
+    mark_unopened(path, matches!(error, LoadError::Io(_)) && !missing);
+    let backups = if missing { 0 } else { BACKUP_SLOTS + 1 };
+    let copies = std::iter::once(temporary(path)).chain((0..backups).map(|n| backup(path, n)));
+    for copy in copies {
+        let Ok(text) = read_text(&copy) else {
+            continue;
+        };
+        let Ok(value) = parse_text(&text, &mut parse) else {
+            continue;
+        };
+        tracing::warn!("{}: {error}; using {}", path.display(), copy.display());
+        if let Err(err) = save(path, &text, |_| false) {
+            tracing::warn!("could not replace {}: {err}", path.display());
+        }
+        return Loaded::Found(value);
+    }
+    if missing {
+        return Loaded::Missing;
+    }
+    tracing::warn!("{}: {error}; there is no backup of it", path.display());
+    Loaded::Damaged(error)
+}
+
+/// Writes `text` to `path`, unless that is what it says already. The old
+/// file becomes the newest backup (`.bkp-1`), or is kept aside when it isn't
+/// a good one (`is_good`) and so no use as a backup.
+///
+/// The new text is on the disk before the old file is touched, and takes
+/// its place in one step. So whenever this stops, there is a file to load.
+pub fn save(path: &Path, text: &str, is_good: impl Fn(&str) -> bool) -> io::Result<()> {
+    let old = read_text(path);
+    if old.as_ref().is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = temporary(path);
+    write_synced(&tmp, text.as_bytes())?;
+    match old {
+        Err(err) if is_missing(&err) => {}
+        Ok(old) if is_good(&old) && !was_unopened(path) => back_up(path),
+        _ => {
+            let kept = keep_aside(path)?;
+            tracing::warn!("{} is kept as {}", path.display(), kept.display());
+        }
+    }
+    rename(&tmp, path)?;
+    mark_unopened(path, false);
+    Ok(())
+}
+
+/// Reads any file with `parse`, just once.
+pub(crate) fn read<T>(
+    path: &Path,
+    mut parse: impl FnMut(&str) -> Result<T, String>,
+) -> Result<T, LoadError> {
+    parse_text(&read_text(path)?, &mut parse)
+}
+
+fn parse_text<T>(
+    text: &str,
+    parse: &mut impl FnMut(&str) -> Result<T, String>,
+) -> Result<T, LoadError> {
+    parse(text).map_err(LoadError::Json)
+}
+
+/// Without the byte order mark that some Windows programs put at the start:
+/// Chatterino reads such files, a JSON parser doesn't.
+fn read_text(path: &Path) -> Result<String, LoadError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(match text.strip_prefix('\u{feff}') {
+            Some(rest) => rest.to_owned(),
+            None => text,
+        }),
+        // The bytes are there, but aren't text.
+        Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+            Err(LoadError::Json(err.to_string()))
+        }
+        Err(err) => Err(LoadError::Io(err)),
+    }
+}
+
+/// Waits up to a second for a file that something else holds, like a virus
+/// scanner or a backup program.
+fn read_patiently(path: &Path) -> Result<String, LoadError> {
+    for _ in 0..10 {
+        match read_text(path) {
+            Err(LoadError::Io(err)) if err.kind() != io::ErrorKind::NotFound => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+    read_text(path)
+}
+
+fn is_missing(err: &LoadError) -> bool {
+    matches!(err, LoadError::Io(err) if err.kind() == io::ErrorKind::NotFound)
+}
+
+/// Where [`save`] writes first.
+fn temporary(path: &Path) -> PathBuf {
+    with_suffix(path, ".tmp")
+}
+
+/// `.bkp-1` is the newest. `.bkp-0` is one that [`back_up`] was cut off
+/// with.
+fn backup(path: &Path, slot: u8) -> PathBuf {
+    with_suffix(path, &format!(".bkp-{slot}"))
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Writes a file and waits until it is on the disk. Without that, a file
+/// renamed over another can be empty after a power cut.
+fn write_synced(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
+}
+
+/// `fs::rename`, over what is there. Tries a few times, as a virus scanner
+/// can hold a file that was just written.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..4 {
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    fs::rename(from, to)
+}
+
+/// Makes the file as it is now the newest backup, and drops the oldest one
+/// if every slot is taken. The file itself stays in place. A save doesn't
+/// fail because of its backup.
+fn back_up(path: &Path) {
+    // First in a slot of its own, so that no backup is dropped when there
+    // is no room for the new one.
+    let new = backup(path, 0);
+    let _ = fs::remove_file(&new);
+    // Some file systems have no links.
+    let made = fs::hard_link(path, &new).or_else(|_| fs::copy(path, &new).map(|_| ()));
+    if let Err(err) = made {
+        tracing::warn!("could not back up {}: {err}", path.display());
+        let _ = fs::remove_file(&new);
+        return;
+    }
+    let free = (1..BACKUP_SLOTS).find(|n| !backup(path, *n).exists());
+    for slot in (0..free.unwrap_or(BACKUP_SLOTS)).rev() {
+        if let Err(err) = fs::rename(backup(path, slot), backup(path, slot + 1)) {
+            tracing::warn!("could not move a backup of {}: {err}", path.display());
+            return;
+        }
+    }
+}
+
+/// Keeps a file that can't be read as `<name>.unreadable.json`, or with a
+/// number when there is one already. Returns where.
+fn keep_aside(path: &Path) -> io::Result<PathBuf> {
+    let names = || {
+        std::iter::once("unreadable.json".to_owned())
+            .chain((2..).map(|n: u32| format!("unreadable-{n}.json")))
+            .map(|name| path.with_extension(name))
+    };
+    let copy = || {
+        let contents = fs::read(path)?;
+        for name in names() {
+            match fs::read(&name) {
+                Ok(kept) if kept == contents => return Ok(name),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    return write_synced(&name, &contents)
+                        .inspect_err(|_| drop(fs::remove_file(&name)))
+                        .map(|()| name);
+                }
+                _ => {}
+            }
+        }
+        unreachable!("there is always another number")
+    };
+    copy().or_else(|_: io::Error| {
+        // It can't be read at all, or there is no room for a copy.
+        let name = names().find(|name| !name.exists()).unwrap_or_default();
+        rename(path, &name).map(|()| name)
+    })
+}
+
+fn unopened() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    UNOPENED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn was_unopened(path: &Path) -> bool {
+    unopened().iter().any(|other| other == path)
+}
+
+fn mark_unopened(path: &Path, unknown: bool) {
+    let mut paths = unopened();
+    paths.retain(|other| other != path);
+    if unknown {
+        paths.push(path.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = format!("chatterino-files-test-{name}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(dir);
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> PathBuf {
+            self.0.join("file.json")
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            fs::write(self.0.join(name), text).unwrap();
+        }
+
+        fn read(&self, name: &str) -> String {
+            fs::read_to_string(self.0.join(name)).unwrap_or_else(|_| "-".to_owned())
+        }
+
+        fn names(&self) -> Vec<String> {
+            let entries = fs::read_dir(&self.0).unwrap().flatten();
+            let mut names: Vec<String> = entries
+                .map(|e| e.file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+
+        fn load(&self) -> Loaded<i32> {
+            load(&self.path(), number)
+        }
+
+        fn save(&self, value: i32) {
+            save(&self.path(), &value.to_string(), |old| number(old).is_ok()).unwrap();
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn number(text: &str) -> Result<i32, String> {
+        text.parse().map_err(|_| format!("not a number: {text}"))
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_and_the_newest_good_backup_used() {
+        let dir = Folder::new("damaged");
+        dir.write("file.json", "\0\0\0");
+        dir.write("file.json.bkp-1", "4\0");
+        dir.write("file.json.bkp-2", "3");
+        dir.write("file.json.bkp-3", "2");
+        assert!(matches!(dir.load(), Loaded::Found(3)));
+        assert_eq!(dir.read("file.unreadable.json"), "\0\0\0");
+        assert_eq!(dir.read("file.json"), "3");
+        assert_eq!(dir.read("file.json.bkp-3"), "2", "the backups stay");
+
+        // The next start and save know nothing of it.
+        assert!(matches!(dir.load(), Loaded::Found(3)));
+        dir.save(5);
+        assert_eq!(dir.read("file.json"), "5");
+        assert_eq!(dir.read("file.json.bkp-1"), "3");
+        assert_eq!(dir.read("file.unreadable.json"), "\0\0\0");
+    }
+
+    #[test]
+    fn a_damaged_file_without_backups_is_kept_by_the_next_save() {
+        let dir = Folder::new("no-backup");
+        dir.write("file.json", "{ half");
+        assert!(matches!(dir.load(), Loaded::Damaged(LoadError::Json(_))));
+        assert_eq!(dir.names(), ["file.json"], "nothing changes by looking");
+        dir.save(1);
+        assert_eq!(dir.read("file.json"), "1");
+        assert_eq!(dir.names(), ["file.json", "file.unreadable.json"]);
+
+        // Another one doesn't push the first out, the same one isn't kept
+        // twice.
+        for text in ["{ other", "{ half"] {
+            dir.write("file.json", text);
+            dir.save(2);
+        }
+        assert_eq!(dir.read("file.unreadable.json"), "{ half");
+        assert_eq!(dir.read("file.unreadable-2.json"), "{ other");
+        assert_eq!(dir.read("file.unreadable-3.json"), "-");
+    }
+
+    #[test]
+    fn a_save_that_was_cut_off_is_finished() {
+        let dir = Folder::new("cut-off");
+        // Before the file was replaced: the old one is good.
+        dir.write("file.json", "1");
+        dir.write("file.json.tmp", "2");
+        dir.write("file.json.bkp-0", "1");
+        assert!(matches!(dir.load(), Loaded::Found(1)));
+        // It is damaged, or gone: the new text is newer than any backup.
+        for damaged in [true, false] {
+            fs::remove_file(dir.path()).unwrap();
+            if damaged {
+                dir.write("file.json", "");
+            }
+            dir.write("file.json.tmp", "2");
+            assert!(matches!(dir.load(), Loaded::Found(2)));
+            assert_eq!(dir.read("file.json"), "2");
+            assert_eq!(dir.read("file.json.tmp"), "-");
+        }
+        // Half a new text.
+        dir.write("file.json", "");
+        dir.write("file.json.tmp", "");
+        assert!(matches!(dir.load(), Loaded::Found(1)), "the backup");
+    }
+
+    #[test]
+    fn a_missing_file_starts_over() {
+        let dir = Folder::new("missing");
+        dir.write("file.json.bkp-1", "1");
+        assert!(matches!(dir.load(), Loaded::Missing));
+        dir.save(2);
+        assert_eq!(dir.read("file.json"), "2");
+        assert_eq!(dir.read("file.json.bkp-1"), "1");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_no_damage() {
+        let dir = Folder::new("bom");
+        dir.write("file.json", "\u{feff}7");
+        assert!(matches!(dir.load(), Loaded::Found(7)));
+        dir.save(8);
+        assert_eq!(dir.read("file.json.bkp-1"), "\u{feff}7");
+    }
+
+    #[test]
+    fn only_changes_push_backups_out() {
+        let dir = Folder::new("rotate");
+        for value in 0..12 {
+            dir.save(value);
+            dir.save(value);
+        }
+        assert_eq!(dir.read("file.json"), "11");
+        for slot in 1..=9 {
+            let name = format!("file.json.bkp-{slot}");
+            assert_eq!(dir.read(&name), (11 - slot).to_string());
+        }
+        assert_eq!(dir.names().len(), 10);
+        // A gap is filled before one is dropped.
+        fs::remove_file(dir.0.join("file.json.bkp-3")).unwrap();
+        dir.save(12);
+        assert_eq!(dir.read("file.json.bkp-3"), "9");
+        assert_eq!(dir.read("file.json.bkp-9"), "2");
+    }
+
+    #[test]
+    fn a_file_that_opens_again_later_is_kept_too() {
+        // A folder can't be opened as a file, like one that is locked.
+        let dir = Folder::new("locked");
+        fs::create_dir(dir.path()).unwrap();
+        assert!(matches!(dir.load(), Loaded::Damaged(LoadError::Io(_))));
+        fs::remove_dir(dir.path()).unwrap();
+        dir.write("file.json", "1");
+        dir.save(2);
+        assert_eq!(dir.read("file.json"), "2");
+        assert_eq!(dir.read("file.unreadable.json"), "1", "nobody saw it");
+        // From now on the file is this one's own.
+        dir.save(3);
+        assert_eq!(dir.names().len(), 3);
+        assert_eq!(dir.read("file.json.bkp-1"), "2");
+    }
+
+    #[test]
+    fn a_save_that_fails_changes_nothing() {
+        let dir = Folder::new("full");
+        dir.save(1);
+        dir.save(2);
+        // No room for the new text.
+        fs::create_dir(dir.0.join("file.json.tmp")).unwrap();
+        save(&dir.path(), "3", |_| true).unwrap_err();
+        assert_eq!(dir.read("file.json"), "2");
+        assert_eq!(dir.read("file.json.bkp-1"), "1");
+    }
+}

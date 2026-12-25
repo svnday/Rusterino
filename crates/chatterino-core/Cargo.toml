@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 chatterino-helix.workspace = true
 chatterino-providers.workspace = true
+chatterino-settings.workspace = true
 chatterino-twitch.workspace = true
 chrono.workspace = true
 regex.workspace = true

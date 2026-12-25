@@ -15,6 +15,7 @@ use std::time::SystemTime;
 use serde_json::{Map, Value};
 
 use crate::Setting;
+use crate::files::{self, Loaded};
 use crate::value::SettingValue;
 
 /// File name inside the settings directory.
@@ -25,9 +26,6 @@ use crate::value::SettingValue;
 const UNSNAPSHOTTED_KEYS: [&str; 2] = ["accounts", "hotkeys"];
 
 pub const FILE_NAME: &str = "settings.json";
-
-/// `settingsInstance->setBackupSlots(9)` in `Settings.cpp`.
-pub const BACKUP_SLOTS: u8 = 9;
 
 /// Why `settings.json` couldn't be loaded (`SettingManager::LoadError`).
 #[derive(Debug)]
@@ -112,13 +110,13 @@ impl Settings {
     ///
     /// Like `SettingManager::loadFrom` with `attemptLoadFromTemporaryFile`,
     /// a broken or missing `settings.json` is recovered from
-    /// `settings.json.tmp` (left behind by a save that crashed halfway).
+    /// `settings.json.tmp` (left behind by a save that crashed halfway), and
+    /// a broken one else from the newest good backup ([`files::load`]).
     /// A missing file is not an error: it's a first launch.
     ///
-    /// On any other error the returned settings are empty but still point at
-    /// the file, so the caller can offer the backups from
-    /// [`find_backups`] and call [`Settings::reload`]. Saving over a broken
-    /// file only happens after a setting changes, the same as in C++.
+    /// On an error there is nothing to recover from, and the returned
+    /// settings are empty. Saving them keeps the broken file under another
+    /// name.
     pub fn load(dir: &Path) -> (Self, Option<LoadError>) {
         let mut settings = Self::in_memory();
         settings.file = Some(dir.join(FILE_NAME));
@@ -159,43 +157,18 @@ impl Settings {
         let Some(path) = self.file.clone() else {
             return Ok(());
         };
-        let result = match read_document(&path) {
-            Ok(doc) => Ok(doc),
-            Err(err) => {
-                let tmp = with_suffix(&path, ".tmp");
-                match read_document(&tmp) {
-                    Ok(doc) => {
-                        tracing::warn!(
-                            "{}: {err}; recovered from {}",
-                            path.display(),
-                            tmp.display()
-                        );
-                        // Save the recovered contents as the real file, then
-                        // drop the temporary one.
-                        if let Err(e) = write_document(&path, &doc) {
-                            tracing::warn!("could not save recovered settings: {e}");
-                        } else {
-                            let _ = fs::remove_file(&tmp);
-                        }
-                        Ok(doc)
-                    }
-                    Err(_) => Err(err),
-                }
-            }
-        };
-        match result {
-            Ok(doc) => {
+        match files::load(&path, parse_document) {
+            Loaded::Found(doc) => {
                 self.doc = doc;
                 self.unsaved = false;
                 self.generation += 1;
                 Ok(())
             }
-            Err(LoadError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+            Loaded::Missing => {
                 self.doc = Map::new();
                 Ok(())
             }
-            Err(err) => {
-                tracing::warn!("Settings failed to load: {err}");
+            Loaded::Damaged(err) => {
                 self.doc = Map::new();
                 Err(err)
             }
@@ -335,7 +308,8 @@ impl Settings {
     /// The file is first written to `settings.json.tmp`; then the backups
     /// are shifted (`.bkp-1` to `.bkp-2`, ..., dropping `.bkp-9`), the
     /// current file becomes `.bkp-1`, and the temporary file is renamed
-    /// over it, exactly like `pajlada::Settings::Backup::saveWithBackup`.
+    /// over it, like `pajlada::Settings::Backup::saveWithBackup`
+    /// ([`files::save`]).
     pub fn save(&mut self) -> SaveResult {
         if self.save_disabled || !self.unsaved {
             return SaveResult::Skipped;
@@ -343,7 +317,9 @@ impl Settings {
         let Some(path) = self.file.clone() else {
             return SaveResult::Skipped;
         };
-        match save_with_backup(&path, BACKUP_SLOTS, &self.doc) {
+        let is_good = |old: &str| parse_document(old).is_ok();
+        let saved = document_text(&self.doc).and_then(|text| files::save(&path, &text, is_good));
+        match saved {
             Ok(()) => {
                 self.unsaved = false;
                 SaveResult::Success
@@ -419,51 +395,26 @@ fn split_path(path: &str) -> impl Iterator<Item = &str> {
     path.split('/').filter(|p| !p.is_empty())
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
+fn read_document(path: &Path) -> Result<Map<String, Value>, LoadError> {
+    files::read(path, parse_document)
 }
 
-fn read_document(path: &Path) -> Result<Map<String, Value>, LoadError> {
-    let text = fs::read_to_string(path).map_err(LoadError::Io)?;
-    match serde_json::from_str::<Value>(&text) {
+fn parse_document(text: &str) -> Result<Map<String, Value>, String> {
+    match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(doc)) => Ok(doc),
-        Ok(_) => Err(LoadError::Json("root is not an object".into())),
-        Err(err) => Err(LoadError::Json(err.to_string())),
+        Ok(_) => Err("root is not an object".into()),
+        Err(err) => Err(err.to_string()),
     }
 }
 
-/// Writes JSON the way rapidjson's `PrettyWriter` does (4-space indent),
+/// The JSON the way rapidjson's `PrettyWriter` writes it (4-space indent),
 /// so diffs against a C++-written file stay small.
-fn write_document(path: &Path, doc: &Map<String, Value>) -> io::Result<()> {
+fn document_text(doc: &Map<String, Value>) -> io::Result<String> {
     let mut out = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
     let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
     serde::Serialize::serialize(doc, &mut ser).map_err(io::Error::other)?;
-    fs::write(path, out)
-}
-
-fn save_with_backup(path: &Path, slots: u8, doc: &Map<String, Value>) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = with_suffix(path, ".tmp");
-    write_document(&tmp, doc)?;
-
-    let bkp = |n: u8| with_suffix(path, &format!(".bkp-{n}"));
-    if slots > 1 {
-        let _ = fs::remove_file(bkp(slots));
-        for n in (1..slots).rev() {
-            if bkp(n).exists() {
-                fs::rename(bkp(n), bkp(n + 1))?;
-            }
-        }
-    }
-    if path.exists() {
-        fs::rename(path, bkp(1))?;
-    }
-    fs::rename(&tmp, path)
+    String::from_utf8(out).map_err(io::Error::other)
 }
 
 /// `backup::findBackupsFor`: the `settings.json.bkp-N` files in `dir`,
