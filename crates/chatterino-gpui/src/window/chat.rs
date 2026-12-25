@@ -7,7 +7,8 @@ use std::rc::Rc;
 use chatterino_core::layout::SplitId;
 use chatterino_core::{Channel, Message, threads};
 use gpui::{
-    ClipboardItem, Context, MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px,
+    ClipboardItem, Context, MouseButton, Pixels, Point, SharedString, Window, deferred, div,
+    prelude::*, px,
 };
 
 use chatterino_core::commands::Command;
@@ -766,15 +767,15 @@ impl ChatWindow {
             this.menu = None;
             cx.notify();
         });
-        Some(
-            div()
-                .id("menu-backdrop")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_any_mouse_down(close)
-                .child(panel),
-        )
+        let backdrop = div()
+            .id("menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_any_mouse_down(close)
+            .child(panel);
+        // Over the title bar too, as the tabs' menu.
+        Some(deferred(backdrop).with_priority(1))
     }
 }
 

@@ -11,7 +11,7 @@ use chatterino_session::user_card::CardAction;
 use chatterino_settings::keys;
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, Focusable, MouseButton, MouseDownEvent, Pixels,
-    Point, SharedString, Subscription, Window, div, prelude::*, px,
+    Point, SharedString, Subscription, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -403,9 +403,6 @@ impl ChatWindow {
         let hover = theme_color(self.theme.messages.selection);
         let panel = items.into_iter().enumerate().fold(
             div()
-                .absolute()
-                .left(at.x)
-                .top(at.y)
                 .min_w(px(180.0))
                 .py(px(4.0))
                 .rounded(px(3.0))
@@ -431,7 +428,7 @@ impl ChatWindow {
             },
         );
         // A click beside the menu closes it.
-        div()
+        let backdrop = div()
             .absolute()
             .inset_0()
             .occlude()
@@ -444,8 +441,8 @@ impl ChatWindow {
                     }
                 }),
             )
-            .child(panel)
-            .into_any_element()
+            .child(anchored().position(at).snap_to_window().child(panel));
+        deferred(backdrop).with_priority(1).into_any_element()
     }
 }
 
