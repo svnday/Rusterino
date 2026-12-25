@@ -1043,12 +1043,10 @@ impl ChatWindow {
             // One line at least; taller as the text wraps, up to
             // `SplitInput::scaledMaxHeight`.
             .min_h(px(INPUT_HEIGHT))
-            .max_h(px(INPUT_MAX_HEIGHT))
+            .max_h(px(INPUT_MAX_HEIGHT * self.style.zoom))
             .overflow_hidden()
             .w_full()
             .flex()
-            .flex_none()
-            // Text taller than that keeps its last rows in view.
             .items_end()
             .px(px(8.0))
             .py(px(9.0))
@@ -1063,7 +1061,16 @@ impl ChatWindow {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()))
+                    .self_stretch()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    // Less tall than its text when the box is full: the
+                    // text scrolls in it.
+                    .children(
+                        (self.inputs.get(&split.id))
+                            .map(|entry| div().flex().min_h_0().child(entry.input.clone())),
+                    )
                     // On top, for its link.
                     .children(self.input_placeholder(split, cx)),
             )
@@ -1094,7 +1101,9 @@ impl ChatWindow {
         let input = match input_radius {
             Some(r) if !hidden => div()
                 .w_full()
-                .flex_none()
+                .flex()
+                .flex_col()
+                .min_h_0()
                 .px(px(8.0))
                 .pt(px(2.0))
                 .pb(px(8.0))

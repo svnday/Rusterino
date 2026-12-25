@@ -8,11 +8,12 @@
 use std::ops::Range;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
+    relative, size,
 };
 
 use crate::edit::Editor;
@@ -56,6 +57,8 @@ const KEY_CONTEXT: &str = "ChatInput";
 
 /// What a [`ChatInput::masked`] input draws for each character.
 const MASK: char = '•';
+
+const CURSOR_WIDTH: Pixels = px(1.5);
 
 /// The input's keys. Call once, when the app starts.
 pub fn bind_keys(cx: &mut App) {
@@ -133,10 +136,13 @@ pub struct ChatInput {
     /// A password field: every character is drawn as a bullet, and the
     /// text can't be copied or cut (`QLineEdit::Password`).
     pub masked: bool,
-    /// The text as last drawn, and where, for clicks and input methods.
+    /// The text as last drawn, and where, for clicks and input methods:
+    /// with more rows than fit, `bounds` goes past the box.
     line: Option<WrappedLine>,
     bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
+    /// How far text taller than the box is scrolled up.
+    scroll: Pixels,
     /// The mouse is held down, selecting.
     selecting: bool,
     /// Enter emits [`InputEvent::Accept`] and leaves the text alone:
@@ -175,6 +181,7 @@ impl ChatInput {
             moved: false,
             bounds: None,
             line_height: px(0.0),
+            scroll: px(0.0),
             selecting: false,
         }
     }
@@ -489,6 +496,8 @@ impl Render for ChatInput {
         }
         div()
             .w_full()
+            // Passes the height a full box has left on to the text.
+            .flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -559,6 +568,20 @@ fn unmasked_offset(text: &str, offset: usize) -> usize {
 /// where typed text goes.
 struct Line {
     input: Entity<ChatInput>,
+}
+
+/// How far to scroll text of the height `text` in a box of the height
+/// `visible`, from `scroll`, so that the cursor's row (at `row`) is in
+/// view.
+fn scroll_to_row(
+    scroll: Pixels,
+    row: Pixels,
+    line_height: Pixels,
+    text: Pixels,
+    visible: Pixels,
+) -> Pixels {
+    let scroll = scroll.max(row + line_height - visible).min(row);
+    scroll.min(text - visible).max(px(0.0))
 }
 
 /// The rows a selection covers, as rectangles from the text's top left.
@@ -732,53 +755,79 @@ impl Element for Line {
         let line_height = window.line_height();
         let line = line.take();
         let input = self.input.read(cx);
-        let focus = input.focus.clone();
-        let colors = input.colors;
-        let selection = input.editor.selection();
-        let selection =
-            input.text_to_display(selection.start)..input.text_to_display(selection.end);
-        let cursor = input.text_to_display(input.editor.cursor());
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
         let position = |index: usize| {
             line.as_ref()
                 .and_then(|line| line.position_for_index(index.min(line.len()), line_height))
                 .unwrap_or_default()
         };
-        if !selection.is_empty() {
-            let rows = selection_rows(
-                position(selection.start),
-                position(selection.end),
-                bounds.size.width,
-                line_height,
-            );
-            for row in rows {
+        let text_height = line
+            .as_ref()
+            .map_or(line_height, |line| line.size(line_height).height)
+            .max(line_height);
+        let cursor = input.text_to_display(input.editor.cursor());
+        let scroll = scroll_to_row(
+            input.scroll,
+            position(cursor).y,
+            line_height,
+            text_height,
+            bounds.size.height,
+        );
+        // The rows out of view are cut off; the cursor may stand past the
+        // end of a row.
+        let mask = (text_height > bounds.size.height).then(|| ContentMask {
+            bounds: Bounds::new(bounds.origin, bounds.size + size(CURSOR_WIDTH, px(0.0))),
+        });
+        let bounds = Bounds::new(
+            bounds.origin - point(px(0.0), scroll),
+            size(bounds.size.width, text_height),
+        );
+        let focus = input.focus.clone();
+        let colors = input.colors;
+        let selection = input.editor.selection();
+        let selection =
+            input.text_to_display(selection.start)..input.text_to_display(selection.end);
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.input.clone()),
+            cx,
+        );
+        window.with_content_mask(mask, |window| {
+            if !selection.is_empty() {
+                let rows = selection_rows(
+                    position(selection.start),
+                    position(selection.end),
+                    bounds.size.width,
+                    line_height,
+                );
+                for row in rows {
+                    window.paint_quad(fill(
+                        Bounds::new(bounds.origin + row.origin, row.size),
+                        colors.selection,
+                    ));
+                }
+            }
+            if let Some(line) = &line {
+                let _ = line.paint(
+                    bounds.origin,
+                    line_height,
+                    gpui::TextAlign::Left,
+                    Some(bounds),
+                    window,
+                    cx,
+                );
+            }
+            if focus.is_focused(window) {
                 window.paint_quad(fill(
-                    Bounds::new(bounds.origin + row.origin, row.size),
-                    colors.selection,
+                    Bounds::new(
+                        bounds.origin + position(cursor),
+                        size(CURSOR_WIDTH, line_height),
+                    ),
+                    colors.cursor,
                 ));
             }
-        }
-        if let Some(line) = &line {
-            let _ = line.paint(
-                bounds.origin,
-                line_height,
-                gpui::TextAlign::Left,
-                Some(bounds),
-                window,
-                cx,
-            );
-        }
-        if focus.is_focused(window) {
-            window.paint_quad(fill(
-                Bounds::new(bounds.origin + position(cursor), size(px(1.5), line_height)),
-                colors.cursor,
-            ));
-        }
+        });
         self.input.update(cx, |input, _| {
+            input.scroll = scroll;
             input.line = line;
             input.bounds = Some(bounds);
             input.line_height = line_height;
@@ -803,6 +852,31 @@ mod tests {
             assert_eq!(unmasked_offset(text, masked_offset(text, offset)), offset);
         }
         assert_eq!(unmasked_offset(text, 100), text.len());
+    }
+
+    #[test]
+    fn tall_text_scrolls_to_the_cursor() {
+        // Rows of 10 px in a box of 35.
+        let to = |scroll: f32, row: f32, text: f32| {
+            f32::from(scroll_to_row(
+                px(scroll),
+                px(row),
+                px(10.0),
+                px(text),
+                px(35.0),
+            ))
+        };
+        // Text that fits stays where it is.
+        assert_eq!(to(0.0, 20.0, 30.0), 0.0);
+        // Typing at the end shows the last rows.
+        assert_eq!(to(0.0, 90.0, 100.0), 65.0);
+        // Home shows the first one, and a row in view moves nothing.
+        assert_eq!(to(65.0, 0.0, 100.0), 0.0);
+        assert_eq!(to(65.0, 70.0, 100.0), 65.0);
+        assert_eq!(to(65.0, 50.0, 100.0), 50.0);
+        // Deleted text pulls the rest down, up to all of it.
+        assert_eq!(to(65.0, 40.0, 50.0), 15.0);
+        assert_eq!(to(65.0, 0.0, 10.0), 0.0);
     }
 
     #[test]
