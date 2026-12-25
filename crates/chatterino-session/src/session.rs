@@ -376,6 +376,7 @@ impl Session {
         for name in &wanted {
             if self.state.channel(name).is_none() {
                 let opened = self.state.open(name);
+                self.emotes.channel_opened(name);
                 if self.state.channels[opened].is_twitch() {
                     let _ = self.client.join(name);
                 }
