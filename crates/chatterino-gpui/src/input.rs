@@ -342,12 +342,15 @@ impl ChatInput {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.selecting = true;
+        // The mouse can move a little before the button comes up again:
+        // what a double or triple click selects stays.
+        self.selecting = event.click_count < 2;
         let offset = self.offset_at(event.position);
-        if event.click_count >= 2 {
-            self.edit(window, cx, Editor::select_all);
-        } else {
-            self.edit(window, cx, |e| e.move_to(offset, event.modifiers.shift));
+        match event.click_count {
+            0 | 1 => self.edit(window, cx, |e| e.move_to(offset, event.modifiers.shift)),
+            // A hidden text doesn't show where its words are.
+            2 if !self.masked => self.edit(window, cx, |e| e.select_word(offset)),
+            _ => self.edit(window, cx, Editor::select_all),
         }
     }
 
