@@ -942,6 +942,9 @@ impl ChatterinoApp {
         for (i, tab) in self.window_mut().tabs.iter_mut().enumerate() {
             tab.selected = i == index;
         }
+        if new != old {
+            self.focus_selected_tab();
+        }
     }
 
     fn tab_index_of(&self, uid: u64) -> Option<usize> {
@@ -1315,7 +1318,8 @@ impl ChatterinoApp {
         if self.focused == Some(id) {
             // SplitContainer::releaseSplit focuses the first split left.
             let i = self.selected_tab_index();
-            self.focused = self.window().tabs[i].splits.splits().first().map(|s| s.id);
+            let first = self.window().tabs[i].splits.splits().first().map(|s| s.id);
+            self.focus_split(first);
         }
         self.sync_channels();
     }
@@ -1755,15 +1759,13 @@ impl ChatterinoApp {
             }
             CardAction::OpenChannelInPopup(name) => self.open_in_popup(&name),
             CardAction::OpenChannelInTab(name) => {
-                if let Some(split) = self.focused {
-                    self.chat_action(
-                        split,
-                        ChatAction::OpenChannel {
-                            name,
-                            new_tab: true,
-                        },
-                    );
-                }
+                self.chat_action(
+                    self.focused.unwrap_or_default(),
+                    ChatAction::OpenChannel {
+                        name,
+                        new_tab: true,
+                    },
+                );
             }
             // The rest needs no UI.
             other => {

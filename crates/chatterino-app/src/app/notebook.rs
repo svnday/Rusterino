@@ -1483,7 +1483,7 @@ impl ChatterinoApp {
             for (i, tab) in window.tabs.iter_mut().enumerate() {
                 tab.selected = i == next;
             }
-            self.focused = window.tabs[next].splits.splits().first().map(|s| s.id);
+            self.focus_selected_tab();
         }
         self.sync_channels();
     }
