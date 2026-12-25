@@ -1120,8 +1120,7 @@ impl ChatWindow {
         let reply_bar = self.reply_bar(split.id, cx);
         // The emote picker lies over the bottom of the chat, above the
         // reply line and the input however tall they are.
-        let chat_height = rect.h - header::header_height(self.style.zoom) - INPUT_HEIGHT;
-        let picker = self.emote_picker(split.id, [rect.w, chat_height], cx);
+        let picker = self.emote_picker(split.id, cx);
         let chat = div()
             .relative()
             .flex_1()
