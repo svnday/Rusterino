@@ -92,6 +92,17 @@ fn muted_name(split: &Split) -> Option<String> {
     twitch_name(split).or_else(|| other_site_chat(split))
 }
 
+/// The moderation mode the hotkey asks for; `None` in a split without a
+/// chat, where it does nothing. The chats of other sites have mod tools too.
+fn moderation_mode(split: &Split, mode: Toggle) -> Option<bool> {
+    twitch_name(split).or_else(|| other_site_chat(split))?;
+    Some(match mode {
+        Toggle::On => true,
+        Toggle::Off => false,
+        Toggle::Toggle => !split.moderation_mode,
+    })
+}
+
 /// The shortcut text of a menu action (`getDisplaySequence`).
 pub fn shortcut(hotkeys: &Hotkeys, action: MenuAction) -> String {
     let Some(hotkey) = split_menu::hotkey_for(action) else {
@@ -382,14 +393,7 @@ impl Session {
             // "Cannot create clips in a non-Twitch channel."
             "createClip" => MenuAction::CreateClip,
             "setModerationMode" => {
-                // "Cannot set moderation mode in a non-Twitch channel."
-                twitch_name?;
-                let on = match mode {
-                    Toggle::On => true,
-                    Toggle::Off => false,
-                    Toggle::Toggle => !split.moderation_mode,
-                };
-                return Some(SplitCommand::SetModerationMode(on));
+                return moderation_mode(split, mode).map(SplitCommand::SetModerationMode);
             }
             "openSubscriptionPage" => MenuAction::Subscribe,
             "setChannelNotification" => {
@@ -427,6 +431,26 @@ mod tests {
             Some(MENTIONS_CHANNEL)
         );
         assert_eq!(twitch_name(&split), None);
+    }
+
+    #[test]
+    fn moderation_mode_is_for_the_chats_of_any_site() {
+        let mut split = Split::chat(1, "Forsen");
+        for name in ["forsen", "kick:forsen", "youtube:@forsen"] {
+            split.set_chat(name);
+            assert_eq!(moderation_mode(&split, Toggle::Toggle), Some(true));
+            assert_eq!(moderation_mode(&split, Toggle::Off), Some(false));
+        }
+        let spec = chatterino_core::layout::MultiSpec {
+            children: vec!["forsen".to_owned(), "kick:forsen".to_owned()],
+            indicator: Default::default(),
+            active: 1,
+        };
+        let mut merged = Split::multi(2, spec);
+        merged.moderation_mode = true;
+        assert_eq!(moderation_mode(&merged, Toggle::Toggle), Some(false));
+        split.kind = "mentions".to_owned();
+        assert_eq!(moderation_mode(&split, Toggle::On), None);
     }
 
     #[test]
