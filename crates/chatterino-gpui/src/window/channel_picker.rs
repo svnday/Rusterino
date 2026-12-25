@@ -1,7 +1,7 @@
 //! The channel picker (`SelectChannelDialog`) for a new split or a
 //! split's "Change channel": a Twitch channel, whispers, mentions, live,
 //! AutoMod, or several channels in one split (chatterino7's "Multi").
-//! Drawn over the main window like the prompts; what it edits is
+//! Drawn over the window it was opened in; what it edits is
 //! `chatterino_core::channel_pick`, as in egui.
 
 use chatterino_core::channel_pick::{self, ChannelPick};
@@ -26,6 +26,8 @@ pub(super) enum Target {
 }
 
 pub(super) struct ChannelPicker {
+    /// The window (uid) it shows in, where a new split goes.
+    pub(super) window: u64,
     target: Target,
     pick: ChannelPick,
     /// The sites' pages' field and the Multi page's.
@@ -90,6 +92,7 @@ impl ChatWindow {
         });
         let focus_multi = pick.kind == "multi";
         self.dialogs.picker = Some(ChannelPicker {
+            window: self.window().uid.0,
             target,
             pick,
             text,
@@ -172,10 +175,12 @@ impl ChatWindow {
                 let mut split = Split::chat(id, "");
                 if picker.pick.apply(&mut split, target.as_ref()) {
                     self.focus_split = Some(id);
-                    let selected = self.selected_tab();
-                    if let Some(tab) = self.window_mut().tabs.get_mut(selected) {
-                        tab.splits.insert(split, relative, Direction::Right);
-                    }
+                    self.with_window(picker.window, |this| {
+                        let selected = this.selected_tab();
+                        if let Some(tab) = this.window_mut().tabs.get_mut(selected) {
+                            tab.splits.insert(split, relative, Direction::Right);
+                        }
+                    });
                 }
             }
             Target::Change(id) => {
@@ -198,14 +203,15 @@ impl ChatWindow {
         self.layout_changed(cx);
     }
 
-    /// The picker over the window, with the keys in its field when it
-    /// just opened.
+    /// The picker, if it is in the window being drawn, with the keys in
+    /// its field when it just opened.
     pub(super) fn channel_picker_overlay(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let picker = self.dialogs.picker.as_mut()?;
+        let here = self.window().uid.0;
+        let picker = self.dialogs.picker.as_mut().filter(|p| p.window == here)?;
         if let Some(multi) = picker.focus.take() {
             let field = if multi {
                 &picker.multi_text

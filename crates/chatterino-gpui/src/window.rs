@@ -1296,16 +1296,8 @@ impl ChatWindow {
                     .then(|| self.update_overlay(cx))
                     .flatten(),
             )
-            .children(
-                self.drawing_selected()
-                    .then(|| self.quick_switcher_overlay(window, cx))
-                    .flatten(),
-            )
-            .children(
-                self.drawing_selected()
-                    .then(|| self.channel_picker_overlay(window, cx))
-                    .flatten(),
-            )
+            .children(self.quick_switcher_overlay(window, cx))
+            .children(self.channel_picker_overlay(window, cx))
             .children(
                 self.drawing_selected()
                     .then(|| self.menu_overlay(None, window, cx))

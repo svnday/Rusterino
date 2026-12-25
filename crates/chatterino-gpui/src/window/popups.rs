@@ -70,11 +70,14 @@ impl Windows {
     /// Whether the window being drawn is the one last clicked or typed
     /// in: the one that gets the keys.
     fn drawing_selected(&self, layout: &WindowLayout) -> bool {
-        let uid = |w: Option<u64>| {
-            w.and_then(|uid| layout.index_of(WindowUid(uid)))
-                .or_else(|| layout.main_index())
-        };
-        uid(self.current) == uid(self.selected)
+        self.is_selected(layout, layout.windows[self.index(layout)].uid.0)
+    }
+
+    /// Whether the window `uid` is the one last clicked or typed in.
+    fn is_selected(&self, layout: &WindowLayout, uid: u64) -> bool {
+        let selected = self.selected.map(WindowUid);
+        let selected = selected.filter(|uid| layout.index_of(*uid).is_some());
+        selected.unwrap_or_else(|| self.main(layout)).0 == uid
     }
 }
 
@@ -90,8 +93,7 @@ impl ChatWindow {
         &mut self.session.layout.windows[index]
     }
 
-    /// Whether the window being drawn should take the keys (and show the
-    /// open prompt).
+    /// Whether the window being drawn should take the keys.
     pub(super) fn drawing_selected(&self) -> bool {
         self.windows.drawing_selected(&self.session.layout)
     }
@@ -196,8 +198,18 @@ impl ChatWindow {
 
     /// The user clicked or typed in this window.
     pub(super) fn select_window(&mut self, uid: u64) {
+        if !self.windows.is_selected(&self.session.layout, uid) {
+            self.close_window_menus();
+        }
         self.windows.selected = Some(uid);
         self.windows.current = Some(uid);
+    }
+
+    /// The message and split menus show in the selected window, and close
+    /// when another one is used, like Qt's.
+    fn close_window_menus(&mut self) {
+        self.menu = None;
+        self.split_menu = None;
     }
 
     /// `Split::popup`: the split's channel in a new popup window.
@@ -333,6 +345,7 @@ impl ChatWindow {
             self.windows.selected = None;
             self.windows.current = None;
             self.focus_split = None;
+            self.close_window_menus();
         }
         if gone(self.windows.prompt) {
             self.prompt = None;
