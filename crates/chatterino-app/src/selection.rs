@@ -195,14 +195,14 @@ impl Selection {
     }
 
     /// The selection in the rows of a view, if it selects any of them.
-    /// `rows` are those of its ends.
-    pub fn span(&self, rows: EndRows) -> Option<Span> {
+    /// `rows` are those of its ends; one that left the list was above the row
+    /// `top`.
+    pub fn span(&self, rows: EndRows, top: usize) -> Option<Span> {
         if self.is_empty() || rows == [None, None] {
             return None;
         }
-        let place = |row: Option<usize>, item: SelectionItem| {
-            row.map(|row| (row, item.index)).unwrap_or_default()
-        };
+        let place =
+            |row: Option<usize>, item: SelectionItem| row.map_or((top, 0), |row| (row, item.index));
         let (start, end) = (place(rows[0], self.start), place(rows[1], self.end));
         Some(Span {
             from: start.min(end),
@@ -350,8 +350,8 @@ mod tests {
         let row = |seq| [5, 9, 2, 7].iter().position(|s| *s == seq);
         let up = Selection::new(SelectionItem::new(2, 3), SelectionItem::new(9, 7));
         let down = Selection::new(up.end, up.start);
-        let span = up.span(up.rows(row)).unwrap();
-        assert_eq!(down.span(down.rows(row)), Some(span));
+        let span = up.span(up.rows(row), 0).unwrap();
+        assert_eq!(down.span(down.rows(row), 0), Some(span));
         assert_eq!(span.rows(), 1..=2);
         assert_eq!(span.range_in(0, 10), None);
         assert_eq!(span.range_in(1, 10), Some((7, 11)));
@@ -359,11 +359,15 @@ mod tests {
         assert_eq!(span.range_in(3, 10), None);
         // The message it began at is gone: everything down to the other.
         let gone = Selection::new(SelectionItem::new(1, 4), SelectionItem::new(9, 7));
-        let span = gone.span(gone.rows(row)).unwrap();
+        let span = gone.span(gone.rows(row), 0).unwrap();
         assert_eq!(span.range_in(0, 10), Some((0, 11)));
-        assert_eq!(gone.span([None, None]), None);
+        // Under the start of a thread.
+        let span = gone.span(gone.rows(row), 1).unwrap();
+        assert_eq!(span.range_in(0, 10), None);
+        assert_eq!(span.range_in(1, 10), Some((0, 7)));
+        assert_eq!(gone.span([None, None], 0), None);
         let nothing = Selection::new(up.start, up.start);
-        assert_eq!(nothing.span(nothing.rows(row)), None);
+        assert_eq!(nothing.span(nothing.rows(row), 0), None);
     }
 
     #[test]

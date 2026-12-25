@@ -95,7 +95,11 @@ static UNOPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) -> Loaded<T> {
     let asked = path;
     let path = match behind_link(path) {
-        Ok(path) => &{ path },
+        Ok(path) => {
+            // An earlier try may have failed to follow the link.
+            mark_unopened(asked, false);
+            &{ path }
+        }
         Err(err) => {
             tracing::warn!("{}: {err}", asked.display());
             mark_unopened(asked, true);
@@ -260,19 +264,25 @@ fn finish_save(path: &Path, missing: bool) -> io::Result<Option<PathBuf>> {
 /// now, as on a drive that isn't connected: nobody knows what is in it, and
 /// a file in the link's place would cut the connection for good.
 fn behind_link(path: &Path) -> io::Result<PathBuf> {
-    let is_link = |path: &Path| fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink());
-    if !is_link(path) {
-        return Ok(path.to_owned());
+    let mut file = path.to_owned();
+    // A link can lead to another one, or in the end to itself.
+    for _ in 0..32 {
+        let is_link = fs::symlink_metadata(&file).is_ok_and(|file| file.is_symlink());
+        if !is_link {
+            if file != path && !file.parent().is_some_and(Path::is_dir) {
+                break;
+            }
+            return Ok(file);
+        }
+        if let Ok(file) = fs::canonicalize(&file) {
+            return Ok(without_prefix(file));
+        }
+        let target = fs::read_link(&file)?;
+        file = file
+            .parent()
+            .map_or(target.clone(), |dir| dir.join(&target));
     }
-    if let Ok(file) = fs::canonicalize(path) {
-        return Ok(without_prefix(file));
-    }
-    let target = fs::read_link(path)?;
-    let target = path.parent().map_or(target.clone(), |dir| dir.join(target));
-    if target.parent().is_some_and(Path::is_dir) && !is_link(&target) {
-        return Ok(target);
-    }
-    let gone = format!("{} can't be reached", target.display());
+    let gone = format!("{} can't be reached", file.display());
     Err(io::Error::new(io::ErrorKind::NotFound, gone))
 }
 
@@ -817,12 +827,33 @@ mod tests {
         assert!(is_link());
         assert_eq!(read("mine.json"), "4");
         assert_eq!(read("mine.unreadable.json"), "7", "nobody saw it");
+        // Once it was read it is known, also when an earlier try failed.
+        fs::rename(&shared, dir.0.join("away")).unwrap();
+        assert!(matches!(dir.load(), Loaded::Damaged(LoadError::Io(_))));
+        fs::rename(dir.0.join("away"), &shared).unwrap();
+        fs::remove_file(shared.join("mine.unreadable.json")).unwrap();
+        assert!(matches!(dir.load(), Loaded::Found(4)));
+        dir.save(6);
+        assert_eq!(read("mine.json.bkp-1"), "4");
+        assert!(!shared.join("mine.unreadable.json").exists());
         // Only the file is missing.
         fs::remove_file(shared.join("mine.json")).unwrap();
         assert!(matches!(dir.load(), Loaded::Missing));
         dir.save(5);
         assert!(is_link());
         assert_eq!(read("mine.json"), "5");
+
+        // A link to that link.
+        let outer = dir.0.join("outer.json");
+        std::os::unix::fs::symlink("file.json", &outer).unwrap();
+        fs::remove_file(shared.join("mine.json")).unwrap();
+        save(&outer, "8", |_| true).unwrap();
+        assert!(is_link());
+        assert_eq!(read("mine.json"), "8");
+        // One in a circle leads nowhere.
+        fs::remove_file(dir.path()).unwrap();
+        std::os::unix::fs::symlink("outer.json", dir.path()).unwrap();
+        save(&outer, "9", |_| true).unwrap_err();
     }
 
     #[test]

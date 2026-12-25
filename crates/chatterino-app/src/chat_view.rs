@@ -726,6 +726,8 @@ struct SelectState {
     selection: Selection,
     /// The rows of its ends in the list as it is.
     rows: EndRows,
+    /// How many rows at the top never leave the list.
+    fixed: usize,
     /// `isLeftMouseDown_`: dragging selects characters.
     left_down: bool,
     /// `isDoubleClick_`: dragging selects whole words.
@@ -754,6 +756,7 @@ impl SelectState {
     /// Finds the selection again after the list changed. One that is over
     /// ends the drag that made it, too. The first `fixed` rows never leave.
     fn follow(&mut self, channel: &Channel, index: &MessageIndex, fixed: usize) {
+        self.fixed = fixed;
         let dragging = self.left_down || self.double_click;
         if self.selection.is_empty() && !dragging {
             return;
@@ -1636,7 +1639,7 @@ impl ChatView {
                 let fade_history = self.fade_history;
                 let backgrounds = self.paint;
                 let last_read = view.last_read;
-                let selected = select.selection.span(select.rows);
+                let selected = select.selection.span(select.rows, select.fixed);
                 let clients = client_view();
                 // Channel::shouldIgnoreHighlights, as in the layout.
                 let ignore_highlights =
@@ -2552,7 +2555,7 @@ fn full_selection_text(
     key: (u32, u64),
     expanded: &HashSet<u64>,
 ) -> String {
-    let Some(span) = select.selection.span(select.rows) else {
+    let Some(span) = select.selection.span(select.rows, select.fixed) else {
         return String::new();
     };
     let mut lines = Vec::new();

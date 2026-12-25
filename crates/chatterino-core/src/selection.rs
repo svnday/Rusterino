@@ -9,7 +9,8 @@
 use crate::Channel;
 
 /// The rows of a selection's two ends in the list a view shows. An end
-/// without one left at the top, and all from there on is selected.
+/// without one left at the top, and all from the first row that can leave is
+/// selected.
 pub type EndRows = [Option<usize>; 2];
 
 /// Finds the ends of a selection after the list changed: `ends` are the
@@ -44,7 +45,7 @@ pub fn follow_ends(
         (None, _) => true,
         // Whatever left at the top took all above it along: only what was
         // between the ends can be above the other one now.
-        (Some(end), Some(other)) => end >= fixed && rest < fixed + other.saturating_sub(end),
+        (Some(end), Some(other)) => end >= fixed && other > end && rest < fixed + other - end,
         (Some(_), None) => false,
     };
     at_the_top.then_some(rows)
@@ -109,6 +110,15 @@ mod tests {
         assert_eq!(follow(before, &[1, 4, 5]), Some([None, Some(1)]));
         assert_eq!(follow(before, &[1, 5]), None);
         assert_eq!(follow(before, &[1, 2, 3, 5]), None);
+
+        // From the start itself: what is left of it would be the part that
+        // wasn't selected.
+        let follow = |now: &[u64]| {
+            let find = |seq| now.iter().position(|s| *s == seq);
+            follow_ends(&mut [1, 3], [Some(0), Some(2)], find, Some(&c), 1)
+        };
+        assert_eq!(follow(&[1, 3, 4]), Some([Some(0), Some(1)]));
+        assert_eq!(follow(&[1, 4]), None);
     }
 
     #[test]

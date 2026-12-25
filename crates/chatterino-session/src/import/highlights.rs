@@ -8,7 +8,7 @@ use chatterino_core::filters::FilterRecord;
 use chatterino_core::highlights::{
     Background, Highlight, HighlightSettings, Kind, Outcome, Rgba, migrate_legacy,
 };
-use chatterino_settings::Settings;
+use chatterino_settings::{Settings, keys};
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -211,8 +211,14 @@ impl Highlights {
 }
 
 /// Changes the highlights that version 0.4.1 or older brought over for some
-/// chats only, for [`rewrite_chats`].
+/// chats only, for [`rewrite_chats`]. Just once: a filter that is written so
+/// later means what it says. Those versions didn't note theirs.
 pub fn update_imported(settings: &mut Settings) {
+    let before = settings.get(&keys::CURRENT_VERSION);
+    settings.set(&keys::CURRENT_VERSION, env!("CARGO_PKG_VERSION").to_owned());
+    if !before.is_empty() {
+        return;
+    }
     let saved = settings.get_raw(HighlightSettings::HIGHLIGHTS_PATH);
     let mut here = HighlightSettings::from_values(saved, None);
     if rewrite_chats(&mut here.highlights) > 0 {
@@ -949,10 +955,7 @@ mod tests {
         ] {
             assert_eq!(matches(here[i], chat, "a", text), expected, "{i} {chat}");
         }
-        // Once is enough, and the import knows them.
-        let now = settings.get_raw(list).cloned();
-        update_imported(&mut settings);
-        assert_eq!(settings.get_raw(list), now.as_ref());
+        // The import knows them.
         let merged = theirs.merge(&mut settings);
         assert_eq!((merged.added, merged.filled, merged.kept), (0, 0, 0));
 
@@ -966,6 +969,11 @@ mod tests {
         });
         assert_eq!(other.merge(&mut settings).added, 0);
         assert!(!matches(&other.phrases[0], "kick:forsen", "a", "give"));
+
+        // The user wants one in both chats after all.
+        settings.set_raw(list, json!(saved[..1]));
+        update_imported(&mut settings);
+        assert_eq!(settings.get_raw(list), Some(&json!(saved[..1])));
     }
 
     #[test]

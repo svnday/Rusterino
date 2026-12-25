@@ -59,12 +59,12 @@ impl Span {
     /// The ends, given where their messages are in the list. Messages
     /// are ordered by their row, not their number: one replaced in
     /// place has a newer number than its neighbours. A selection one end
-    /// of which has left the list starts at the top.
-    fn new(a: (Option<usize>, usize), b: (Option<usize>, usize)) -> Option<Self> {
+    /// of which has left the list starts at the row `top`.
+    fn new(a: (Option<usize>, usize), b: (Option<usize>, usize), top: usize) -> Option<Self> {
         let (from, to) = match (a.0, b.0) {
             (Some(x), Some(y)) => ((x, a.1).min((y, b.1)), (x, a.1).max((y, b.1))),
-            (None, Some(y)) => ((0, 0), (y, b.1)),
-            (Some(x), None) => ((0, 0), (x, a.1)),
+            (None, Some(y)) => ((top, 0), (y, b.1)),
+            (Some(x), None) => ((top, 0), (x, a.1)),
             (None, None) => return None,
         };
         (from < to).then_some(Self { from, to })
@@ -101,7 +101,7 @@ impl Selection {
         };
         [anchor.seq, head.seq] = ends;
         self.rows = rows;
-        self.span = Span::new((rows[0], anchor.item), (rows[1], head.item));
+        self.span = Span::new((rows[0], anchor.item), (rows[1], head.item), 0);
         // Nothing selected yet while the drag has not moved.
         self.span.is_some() || self.dragging
     }
@@ -230,6 +230,8 @@ pub(super) struct LocalSelection {
     dragging: bool,
     /// Picked by a double or triple click: a drag leaves it as it is.
     multi: bool,
+    /// How many rows at the top never leave the list.
+    fixed: usize,
     /// Where the rows report their items.
     pub(super) layouts: Layouts,
 }
@@ -302,6 +304,7 @@ impl LocalSelection {
         channel: Option<&Channel>,
         fixed: usize,
     ) {
+        self.fixed = fixed;
         let Some((a, b)) = &mut self.ends else {
             return;
         };
@@ -319,7 +322,7 @@ impl LocalSelection {
     fn span(&self, shown: &[Arc<Message>]) -> Option<Span> {
         let (a, b) = self.ends?;
         let find = |place: Place| (row_of(shown, place.seq), place.item);
-        Span::new(find(a), find(b))
+        Span::new(find(a), find(b), self.fixed)
     }
 
     /// The selected items of the row at `index` of `shown`.
@@ -624,7 +627,7 @@ mod tests {
     #[test]
     fn a_selection_covers_whole_rows_between_its_ends() {
         // Dragged upwards: from row 9 item 2 to row 7 item 1.
-        let span = Span::new((Some(9), 2), (Some(7), 1)).unwrap();
+        let span = Span::new((Some(9), 2), (Some(7), 1), 0).unwrap();
         assert_eq!(span.items(6), None);
         assert_eq!(span.items(7), Some(1..usize::MAX));
         assert_eq!(span.items(8), Some(0..usize::MAX));
@@ -635,12 +638,16 @@ mod tests {
     #[test]
     fn a_selection_outlives_its_older_end_only() {
         // Nothing between two equal places.
-        assert_eq!(Span::new((Some(3), 1), (Some(3), 1)), None);
+        assert_eq!(Span::new((Some(3), 1), (Some(3), 1), 0), None);
         // The older end left the list: from the top.
-        let span = Span::new((None, 4), (Some(2), 1)).unwrap();
+        let span = Span::new((None, 4), (Some(2), 1), 0).unwrap();
         assert_eq!(span.items(0), Some(0..usize::MAX));
         assert_eq!(span.items(2), Some(0..1));
-        assert_eq!(Span::new((None, 4), (None, 1)), None);
+        assert_eq!(Span::new((None, 4), (None, 1), 0), None);
+        // Under the start of a thread.
+        let span = Span::new((None, 4), (Some(2), 1), 1).unwrap();
+        assert_eq!(span.items(0), None);
+        assert_eq!(span.items(1), Some(0..usize::MAX));
     }
 
     fn time_out(channel: &mut Channel) {
