@@ -367,12 +367,8 @@ impl ChatWindow {
                 );
             }
             WindowAction::Zoom(arg) => self.zoom_hotkey(arg.as_deref(), cx),
-            // Not in the GPUI renderer yet (egui doesn't have it either).
-            WindowAction::ReopenSplit => {
-                if let Some(id) = split {
-                    self.split_notice(id, "This isn't in the GPUI renderer yet: switch to egui.");
-                }
-            }
+            // In neither renderer yet.
+            WindowAction::ReopenSplit => {}
         }
     }
 
