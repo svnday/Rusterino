@@ -226,7 +226,7 @@ pub fn store_actions(settings: &mut Settings, rows: &[ModerationAction]) {
     settings.set_serde(keys::MODERATION_ACTIONS, &rows);
 }
 
-pub const LOGS_COLUMNS: [Column; 1] = [Column::new("Twitch channels", ColumnKind::Text, true)];
+pub const LOGS_COLUMNS: [Column; 1] = [Column::new("Channels", ColumnKind::Text, true)];
 pub const ACTIONS_COLUMNS: [Column; 2] = [
     Column::new("Action", ColumnKind::Text, true),
     Column::new("Icon", ColumnKind::ReadOnly, false),

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use chatterino_core::channel_pick::ChatTarget;
 use chatterino_core::platform::{Platform, split_key};
-use chatterino_core::{ChatState, Message, site_chat};
+use chatterino_core::{ChatBlock, ChatState, Message, site_chat};
 use chatterino_kick::{
     Channel, ChatMessage, EmoteSet, Event, Feed, FeedUpdate, Livestream, Member, Modes, Room, Site,
     SiteError, content, slug,
@@ -75,6 +75,8 @@ struct Open {
     standing: Option<Task>,
     /// How many messages of theirs there were when that was asked.
     standing_asked_at: u64,
+    /// What kept them from chatting then.
+    block_asked_at: Option<ChatBlock>,
     /// Kick didn't say what the user is here.
     standing_unclear: bool,
     /// Once it is found.
@@ -370,7 +372,9 @@ impl KickChats {
         };
         open.standing_unclear = false;
         open.standing = None;
-        open.standing_asked_at = state.channel(key).map_or(0, |c| c.own_messages);
+        let chat = state.channel(key);
+        open.standing_asked_at = chat.map_or(0, |c| c.own_messages);
+        open.block_asked_at = chat.and_then(|c| c.chat_block);
         let (Some(channel), Some(me)) = (&open.channel, &self.me) else {
             return;
         };
@@ -458,6 +462,7 @@ impl KickChats {
                 history: None,
                 standing: None,
                 standing_asked_at: 0,
+                block_asked_at: None,
                 standing_unclear: false,
                 channel: None,
                 modes: Modes::default(),
@@ -583,7 +588,13 @@ impl KickChats {
                 open.troubled = true;
                 open.say(line, state, key);
             }
-            Update::Joined => self.joined(key, state, settings),
+            Update::Joined => {
+                self.joined(key, state, settings);
+                // Nobody says that a ban ended while the chat was lost.
+                if state.channel(key).is_some_and(|c| c.chat_block.is_some()) {
+                    self.ask_standing(key, state);
+                }
+            }
             Update::Lost(why) => {
                 tracing::warn!(key, why, "Kick chat");
                 let line = "Can't reach the Kick chat right now. Trying again...";
@@ -601,6 +612,15 @@ impl KickChats {
                 let Some(channel) = state.channel_mut(key) else {
                     return;
                 };
+                let is_banned = member.as_ref().ok().and_then(|m| m.is_banned);
+                // A ban since then is a new one.
+                if is_banned == Some(false)
+                    && channel.chat_block.is_some()
+                    && channel.chat_block == open.block_asked_at
+                {
+                    channel.chat_block = None;
+                    channel.set_send_wait(0);
+                }
                 match member {
                     // A message of theirs since says it too, and knows best.
                     _ if channel.own_messages > open.standing_asked_at => {}
@@ -616,18 +636,14 @@ impl KickChats {
                     }
                 }
             }
-            Update::Event(Event::WentLive { title }) => {
+            Update::Event(Event::WentLive(stream)) => {
                 open.live_event = Some((Instant::now(), true));
                 let (Some(about), Some(channel)) = (&open.channel, state.channel_mut(key)) else {
                     return;
                 };
                 if channel.live.status.live {
-                    channel.update_stream_title(&title);
+                    channel.update_stream_title(&stream.title);
                 } else {
-                    let stream = Livestream {
-                        title,
-                        ..Livestream::default()
-                    };
                     let stream = live_stream(about, &stream);
                     channel.update_stream_status(Some(&stream), chrono::Utc::now());
                 }
@@ -811,9 +827,15 @@ fn live_stream(channel: &Channel, stream: &Livestream) -> chatterino_helix::Stre
     let started = stream
         .started_at_ms
         .and_then(chrono::DateTime::from_timestamp_millis);
+    // This names the stream's log file, so the chat and the website have to
+    // agree on it. When it started can differ by a moment.
+    let id = match (stream.id, started) {
+        (Some(id), _) => id.to_string(),
+        (None, Some(at)) => at.timestamp().to_string(),
+        (None, None) => String::new(),
+    };
     chatterino_helix::Stream {
-        // Kick's own ID isn't read; this names the stream's log files.
-        id: started.map_or_else(String::new, |at| at.timestamp().to_string()),
+        id,
         user_name: channel.name.clone(),
         title: stream.title.clone(),
         kind: "live".to_owned(),
@@ -856,7 +878,7 @@ impl LookUp {
 
 #[cfg(test)]
 mod tests {
-    use chatterino_kick::{Sender as Author, SiteEmote, User, UserId};
+    use chatterino_kick::{Ban, Sender as Author, SiteEmote, User, UserId};
 
     use super::*;
 
@@ -934,6 +956,7 @@ mod tests {
             slug: "xqc".to_owned(),
             name: "xQc".to_owned(),
             livestream: live.map(|title| Livestream {
+                id: Some(31),
                 title: title.to_owned(),
                 viewers: 5,
                 started_at_ms: Some(1_700_000_000_000),
@@ -1044,15 +1067,23 @@ mod tests {
         let room = found(None).room();
         s.looked_up(KEY, Ok(found(None)));
         assert!(!s.is_live());
-        let title = "new".to_owned();
-        s.feed(FeedUpdate::Event(room, Event::WentLive { title }));
+        let started = Livestream {
+            viewers: 0,
+            ..found(Some("new")).livestream.unwrap()
+        };
+        s.feed(FeedUpdate::Event(room, Event::WentLive(started)));
         s.poll();
+        // Its log and its uptime start now.
+        let status = s.state.channel(KEY).unwrap().live.status.clone();
+        assert_eq!((&*status.stream_id, &*status.title), ("31", "new"));
+        assert!(!status.uptime.is_empty());
         // The website doesn't know yet.
         s.looked_up(KEY, Ok(found(None)));
         assert!(s.is_live());
         s.looked_up(KEY, Ok(found(Some("newer"))));
         let status = &s.state.channel(KEY).unwrap().live.status;
         assert_eq!((status.title.as_str(), status.viewer_count), ("newer", 5));
+        assert_eq!(status.stream_id, "31", "still the same log");
         s.feed(FeedUpdate::Event(room, Event::WentOffline));
         s.looked_up(KEY, Ok(found(Some("newer"))));
         assert!(!s.is_live());
@@ -1184,6 +1215,78 @@ mod tests {
 
         sign_in(&mut s, None);
         assert!(!can(&s));
+    }
+
+    #[test]
+    fn a_ban_lifted_while_the_chat_was_lost_is_noticed() {
+        let mut s = Setup::new(&[KEY]);
+        let room = found(None).room();
+        let bob = User {
+            id: UserId(9),
+            name: "Bob".to_owned(),
+            slug: "bob".to_owned(),
+        };
+        let blocked = |s: &Setup| {
+            let chat = s.state.channel(KEY).unwrap();
+            let now = Instant::now();
+            (
+                chat.chat_block_text(now).is_some(),
+                chat.send_wait_text(now).is_some(),
+            )
+        };
+        s.chats.set_me(Some(&me(9, "Bob")), &mut s.state);
+        s.looked_up(KEY, Ok(found(None)));
+        s.feed(FeedUpdate::Joined(room));
+        let ban = |s: &mut Setup, minutes| {
+            s.feed(FeedUpdate::Event(
+                room,
+                Event::Banned(Ban {
+                    user: bob.clone(),
+                    minutes,
+                    ..Ban::default()
+                }),
+            ));
+            s.poll();
+        };
+        let answer = |s: &mut Setup, is_banned: Result<_, SiteError>| {
+            let member = is_banned.map(|is_banned| Member {
+                is_banned,
+                ..Member::default()
+            });
+            let update = Update::Standing("Bob".to_owned(), member);
+            let serial = s.chats.open[KEY].serial;
+            s.chats.updates.send(KEY, serial, update);
+            s.poll();
+        };
+        for minutes in [None, Some(1_500)] {
+            ban(&mut s, minutes);
+            let banned = (true, minutes.is_some());
+            assert_eq!(blocked(&s), banned);
+            s.chats.open.get_mut(KEY).unwrap().standing = None;
+            s.feed(FeedUpdate::Lost(room, "gone".to_owned()));
+            s.feed(FeedUpdate::Joined(room));
+            s.poll();
+            assert!(s.chats.open[KEY].standing.is_some(), "Kick is asked");
+            for unclear in [Ok(None), Ok(Some(true)), Err(SiteError::Refused(403))] {
+                answer(&mut s, unclear);
+                assert_eq!(blocked(&s), banned);
+            }
+            answer(&mut s, Ok(Some(false)));
+            assert_eq!(blocked(&s), (false, false));
+        }
+
+        // "Reconnect" asks as well.
+        ban(&mut s, None);
+        s.chats.reconnect(KEY, &mut s.state);
+        s.looked_up(KEY, Ok(found(None)));
+        // The answer can be older than what the chat says.
+        ban(&mut s, Some(5));
+        answer(&mut s, Ok(Some(false)));
+        assert_eq!(blocked(&s), (true, true));
+        s.chats.reconnect(KEY, &mut s.state);
+        s.looked_up(KEY, Ok(found(None)));
+        answer(&mut s, Ok(Some(false)));
+        assert_eq!(blocked(&s), (false, false));
     }
 
     #[test]

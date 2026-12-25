@@ -23,6 +23,7 @@ mod youtube;
 
 use std::path::{Path, PathBuf};
 
+use chatterino_core::Channel;
 use chatterino_core::commands::{Command, CommandController, CommandEnv, CommandsFile, Execution};
 use chatterino_core::layout::SplitId;
 use chatterino_core::platform::Platform;
@@ -264,6 +265,17 @@ pub fn completion_items(commands: &Commands) -> Vec<chatterino_core::completion:
     )
 }
 
+/// `{stream.game}` and `{stream.title}` of a channel, while it is live.
+fn stream_of(channel: Option<&Channel>) -> (Option<String>, Option<String>) {
+    let status = channel.map(|c| &c.live.status).filter(|s| s.live);
+    // Not every site says all of it.
+    let known = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+    (
+        status.and_then(|s| known(&s.game)),
+        status.and_then(|s| known(&s.title)),
+    )
+}
+
 /// The values custom command `{variables}` refer to.
 pub fn command_env(session: &Session, channel_name: &str) -> CommandEnv {
     let channel = session.state.channel(channel_name);
@@ -282,12 +294,12 @@ pub fn command_env(session: &Session, channel_name: &str) -> CommandEnv {
         }
     };
     let (my_id, my_name) = me.unwrap_or_default();
+    let (stream_game, stream_title) = stream_of(channel);
     CommandEnv {
         channel_name: channel_name.to_owned(),
         channel_id: channel.and_then(|c| c.room_state.room_id.clone()),
-        // Filled in once live status is tracked.
-        stream_game: None,
-        stream_title: None,
+        stream_game,
+        stream_title,
         my_id,
         my_name,
         message: None,
@@ -355,7 +367,41 @@ pub fn logs_url(template: &str, channel: &str, user: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::logs_url;
+    use super::*;
+
+    #[test]
+    fn commands_can_name_the_stream() {
+        let mut channel = Channel::new("streamer");
+        let expand = |channel: &Channel, text: &str| {
+            let (stream_game, stream_title) = stream_of(Some(channel));
+            let env = CommandEnv {
+                stream_game,
+                stream_title,
+                ..CommandEnv::default()
+            };
+            let mut commands = Commands::default();
+            commands.set_custom_commands(vec![Command::new("!game", text)]);
+            match commands.exec_command("!game", &env, false) {
+                Execution::Send(text) => text,
+                Execution::Builtin { .. } => panic!("not a built-in"),
+            }
+        };
+        let status = &mut channel.live.status;
+        status.game = "Chess".to_owned();
+        status.title = "Blitz".to_owned();
+        // The last one stays known while the channel is offline.
+        assert_eq!(
+            expand(&channel, "{stream.game;nothing} {stream.title}"),
+            "nothing "
+        );
+        channel.live.status.live = true;
+        let playing = "Playing {stream.game}: {stream.title;nothing}";
+        assert_eq!(expand(&channel, playing), "Playing Chess: Blitz");
+        // Not every site says what is played.
+        channel.live.status.game = String::new();
+        assert_eq!(expand(&channel, "{stream.game;something}"), "something");
+        assert_eq!(stream_of(None), (None, None));
+    }
 
     #[test]
     fn logs_urls_fill_the_template() {

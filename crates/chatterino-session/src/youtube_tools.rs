@@ -202,7 +202,7 @@ impl Session {
             Ask::Delete(id) => {
                 let message = self.state.channel(key).and_then(|c| c.find_message(id));
                 // The same words again would look like it now.
-                if message.as_ref().is_some_and(|m| m.deleted || m.disabled) {
+                if youtube_message::is_gone(&self.state, key, id) {
                     return Err("That message is gone already, so nothing was done.".to_owned());
                 }
                 let target = message.as_deref().and_then(target);

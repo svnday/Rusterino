@@ -307,6 +307,23 @@ impl GreyedOut {
     }
 }
 
+impl crate::ChatState {
+    /// Greys out in `/mentions` what the chats just greyed out. In C++ both
+    /// have the same message; here it has a copy.
+    pub(crate) fn grey_out_mentions(&mut self) {
+        for channel in &mut self.channels {
+            let seen =
+                std::mem::replace(&mut channel.greyed_out_in_mentions, channel.log.greyed_out);
+            if seen == channel.log.greyed_out {
+                continue;
+            }
+            for change in channel.greyed_out_since(seen) {
+                self.mentions.grey_out(change.clone().within(&channel.name));
+            }
+        }
+    }
+}
+
 impl Channel {
     /// Greys out the messages `change` is about, on disk too.
     pub(crate) fn grey_out(&mut self, change: GreyedOut) {

@@ -70,6 +70,8 @@ impl Channel {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Livestream {
+    /// Tells it from the channel's other streams.
+    pub id: Option<u64>,
     pub title: String,
     pub viewers: u64,
     pub started_at_ms: Option<i64>,
@@ -82,6 +84,8 @@ pub struct Member {
     pub is_owner: bool,
     /// `None` if Kick didn't say.
     pub is_moderator: Option<bool>,
+    /// Banned or timed out. `None` if Kick didn't say.
+    pub is_banned: Option<bool>,
     pub following_since_ms: Option<i64>,
     /// 0 if they aren't subscribed.
     pub subscribed_months: u64,
@@ -352,13 +356,24 @@ fn parse_channel(data: &Value) -> Result<Channel, SiteError> {
             subscribers: flag(&chatroom["subscribers_mode"]),
             emotes: flag(&chatroom["emotes_mode"]),
         },
-        livestream: is_live.then(|| Livestream {
-            title: text(&live["session_title"]),
-            viewers: number(&live["viewer_count"]).unwrap_or(0),
-            started_at_ms: time_ms(&live["start_time"]).or_else(|| time_ms(&live["created_at"])),
-        }),
+        livestream: is_live.then(|| parse_livestream(live)),
         subscriber_badges,
     })
+}
+
+/// A stream as the website and the chat describe it.
+pub(crate) fn parse_livestream(live: &Value) -> Livestream {
+    Livestream {
+        id: number(&live["id"]).filter(|id| *id != 0),
+        title: text(&live["session_title"]),
+        viewers: number(&live["viewer_count"]).unwrap_or(0),
+        started_at_ms: time_ms(&live["start_time"]).or_else(|| time_ms(&live["created_at"])),
+    }
+}
+
+/// Whether a member's `banned` tells of a ban: it is null without one.
+fn says_banned(banned: &Value) -> bool {
+    !matches!(banned, Value::Null | Value::Bool(false))
 }
 
 fn parse_member(data: &Value) -> Result<Member, SiteError> {
@@ -368,6 +383,7 @@ fn parse_member(data: &Value) -> Result<Member, SiteError> {
         user_id: UserId(id.ok_or(SiteError::BadAnswer("no user ID"))?),
         is_owner: flag(&data["is_channel_owner"]),
         is_moderator: (!is_moderator.is_null()).then(|| flag(is_moderator)),
+        is_banned: data.get("banned").map(says_banned),
         following_since_ms: time_ms(&data["following_since"]),
         subscribed_months: number(&data["subscribed_for"]).unwrap_or(0),
     })
@@ -427,6 +443,7 @@ mod tests {
                 {"id": 1, "months": 1, "badge_image": {"src": "https://files.kick.com/1"}}
             ],
             "livestream": {
+                "id": 31,
                 "session_title": "LIVE\nHERE",
                 "is_live": true,
                 "viewer_count": 123,
@@ -460,6 +477,7 @@ mod tests {
         );
         let live = c.livestream.clone().unwrap();
         assert_eq!((live.title.as_str(), live.viewers), ("LIVE HERE", 123));
+        assert_eq!(live.id, Some(31));
         assert_eq!(live.started_at_ms, Some(1_797_897_921_000));
         assert_eq!(c.subscriber_badge(0), None);
         assert_eq!(c.subscriber_badge(2), Some("https://files.kick.com/1"));
@@ -492,6 +510,7 @@ mod tests {
             user_id: UserId(7),
             is_owner: false,
             is_moderator: Some(true),
+            is_banned: Some(false),
             following_since_ms: Some(1_797_908_399_000),
             subscribed_months: 3,
         };
@@ -501,6 +520,9 @@ mod tests {
             (little.is_moderator, little.following_since_ms),
             (None, None)
         );
+        assert_eq!(little.is_banned, None);
+        let banned = json!({"id": 7, "banned": {"reason": "spam", "permanent": true}});
+        assert_eq!(parse_member(&banned).unwrap().is_banned, Some(true));
         assert!(parse_member(&json!({"is_moderator": true})).is_err());
     }
 

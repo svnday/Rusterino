@@ -99,7 +99,7 @@ pub struct MenuContext<'a> {
     /// An account is logged in ("Open whispers in browser" needs its
     /// name; the anonymous one has no whispers page).
     pub logged_in: bool,
-    /// Channel emotes can be reloaded (the app has a reload path).
+    /// The selected channel has emotes to reload: a Twitch or Kick channel.
     pub can_reload_emotes: bool,
     /// A multi-channel split's children and the active one.
     pub multi_children: &'a [String],
@@ -207,7 +207,7 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
     if ctx.is_twitch || ctx.other_site || ctx.kind == "multi" {
         menu.push(item("Reconnect", A::Reconnect, shortcut));
     }
-    if ctx.is_twitch && ctx.can_reload_emotes {
+    if ctx.can_reload_emotes {
         menu.push(item(
             "Reload channel emotes",
             A::ReloadChannelEmotes,
@@ -450,14 +450,14 @@ mod tests {
         MenuContext {
             kind,
             is_twitch: kind == "twitch",
-            other_site: kind == "youtube",
+            other_site: ["youtube", "kick"].contains(&kind),
             has_mod_rights: false,
             live: false,
             has_custom_player: false,
             notified: false,
             muted: false,
             mention_tab_highlights: true,
-            can_reload_emotes: true,
+            can_reload_emotes: ["twitch", "kick"].contains(&kind),
             logged_in: true,
             multi_children: &[],
             multi_active: 0,
@@ -504,6 +504,17 @@ mod tests {
                 "More[Toggle moderation mode,Subscribe,Notify when live,Mute highlight sounds,-,Clear messages]",
             ]
         );
+    }
+
+    #[test]
+    fn a_kick_chats_emotes_can_be_reloaded() {
+        let reconnect = |kind| {
+            let entries = labels(&main_menu(&ctx(kind), &|_| String::new()));
+            let at = entries.iter().position(|label| label == "Reconnect");
+            entries[at.unwrap() + 1].clone()
+        };
+        assert_eq!(reconnect("kick"), "Reload channel emotes");
+        assert_eq!(reconnect("youtube"), "-");
     }
 
     #[test]

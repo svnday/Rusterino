@@ -68,6 +68,9 @@ enum Use {
 
 /// Turns command text into what does the same here.
 pub(super) struct Converter {
+    /// The other app is Moltorino. In another Chatterino the text of its
+    /// commands means what it does here.
+    moltorino: bool,
     /// How long Moltorino pins when that isn't said; `None` is forever.
     pin_time: Option<u64>,
     /// The names of the user's own commands that come over.
@@ -98,6 +101,7 @@ fn has_unknown(text: &str) -> bool {
 impl Converter {
     pub fn new(source: &Source) -> Self {
         let mut converter = Self {
+            moltorino: source.is_moltorino(),
             pin_time: source
                 .get("/moltorino/pinnedMessages/defaultDuration")
                 .and_then(Value::as_u64)
@@ -130,7 +134,7 @@ impl Converter {
         let text = text.trim();
         let first = text.split_whitespace().next()?;
         // `/pin` on a button is Moltorino's own in any case.
-        if used == Use::Button && first == "/pin" {
+        if self.moltorino && used == Use::Button && first == "/pin" {
             return self.convert(text, used);
         }
         if runs(&self.missing, text) || has_unknown(text) {
@@ -156,7 +160,7 @@ impl Converter {
         if let Some((_, name)) = RENAMED.iter().find(|(old, _)| *old == command) {
             return Some(format!("{name} {rest}").trim_end().to_owned());
         }
-        match command {
+        let here = match command {
             "/pin" => self.pin(rest, used),
             // Opens a dialog in Moltorino.
             "/poll" | "/prediction" if rest.is_empty() => None,
@@ -169,7 +173,8 @@ impl Converter {
                 }
             }
             _ => Some(text.to_owned()),
-        }
+        };
+        here.or_else(|| (!self.moltorino).then(|| text.to_owned()))
     }
 
     /// `/pin`, which takes a message's ID in Moltorino. Here that text would
@@ -183,7 +188,7 @@ impl Converter {
         let time = match MESSAGE.find(rest) {
             Some(id) => rest[id.end()..].trim(),
             // On a button it's about the button's message.
-            None if used == Use::Button => rest,
+            None if used == Use::Button && (self.moltorino || !rest.is_empty()) => rest,
             // Shows the pinned message here, and how to use it there.
             None if rest.is_empty() => return Some("/pin".to_owned()),
             None => return None,
@@ -271,6 +276,7 @@ mod tests {
 
     fn converter() -> Converter {
         Converter {
+            moltorino: true,
             pin_time: None,
             custom: vec!["/mine".to_owned(), "/pin".to_owned(), "so true".to_owned()],
             missing: vec!["go".to_owned(), "/ban2".to_owned()],

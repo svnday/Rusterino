@@ -90,7 +90,7 @@ pub fn apply(state: &mut ChatState, key: &str, event: Event, about: &Channel, mo
             *modes = new;
         }
         // The first two are the channel's, not the chat's: see `kick.rs`.
-        Event::WentLive { .. } | Event::WentOffline | Event::Other(_) => {}
+        Event::WentLive(_) | Event::WentOffline | Event::Other(_) => {}
     }
 }
 

@@ -7,6 +7,8 @@
 
 use serde_json::Value;
 
+use crate::site::{Livestream, parse_livestream};
+
 /// A person's number on Kick; 0 if Kick didn't say. A channel and its chat
 /// have numbers of their own, so this has its own type: a mod action must
 /// never get one of those.
@@ -163,9 +165,7 @@ pub enum Event {
         viewers: u64,
     },
     ModesChanged(Modes),
-    WentLive {
-        title: String,
-    },
+    WentLive(Livestream),
     WentOffline,
     /// An event this app doesn't use.
     Other(String),
@@ -231,9 +231,7 @@ pub fn parse(name: &str, data: &Value) -> Option<Event> {
             viewers: number(&data["number_viewers"]).unwrap_or(0),
         },
         "ChatroomUpdatedEvent" => Event::ModesChanged(parse_modes(data)),
-        "StreamerIsLive" => Event::WentLive {
-            title: text(&data["livestream"]["session_title"]),
-        },
+        "StreamerIsLive" => Event::WentLive(parse_livestream(&data["livestream"])),
         "StopStreamBroadcast" => Event::WentOffline,
         other => Event::Other(other.to_owned()),
     })
@@ -645,6 +643,19 @@ mod tests {
                     by: "A".into(),
                     viewers: 7,
                 },
+            ),
+            (
+                "StreamerIsLive",
+                json!({"livestream": {
+                    "id": 31, "channel_id": 668, "session_title": "Blitz\nchess",
+                    "source": null, "created_at": "2026-12-22T00:05:21.000000Z"
+                }}),
+                Event::WentLive(Livestream {
+                    id: Some(31),
+                    title: "Blitz chess".into(),
+                    viewers: 0,
+                    started_at_ms: Some(1_797_897_921_000),
+                }),
             ),
             (
                 "KicksGifted",

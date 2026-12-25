@@ -492,3 +492,70 @@ fn folders_without_settings() {
     let import = Import::open(&folders.theirs.join("Settings"), Some(&folders.own)).unwrap();
     assert_eq!(import.app(), "Chatterino");
 }
+
+#[test]
+fn chatterinos_own_commands_come_over_as_they_are() {
+    let folders = Folders::new("plain");
+    let commands = [
+        ("!rules", "/pin Please read the rules"),
+        ("/say", "/pin {1+}"),
+        ("/won", "/completeprediction {1}"),
+    ];
+    let hotkey = |command: &str, keys: &str| {
+        json!({
+            "action": "runCommand", "arguments": [command], "category": "split",
+            "keySequence": keys,
+        })
+    };
+    let settings = |extra: &str, value: Value| {
+        let buttons = ["!rules", "/pin be nice", "/pin", "/pin {msg.id} 10m"];
+        let buttons = buttons.map(|pattern| json!({ "pattern": pattern, "icon": "" }));
+        let mut settings = json!({
+            "moderation": { "actions": buttons },
+            "hotkeys": {
+                "rules": hotkey("!rules", "Ctrl+Shift+F9"),
+                "nice": hotkey("/pin be nice", "Ctrl+Shift+F10"),
+            },
+        });
+        settings[extra] = value;
+        settings
+    };
+    let all = commands.map(|(name, func)| json!({ "name": name, "func": func }));
+    folders.write("Settings/commands.json", &json!({ "commands": all }));
+
+    folders.write("Settings/settings.json", &settings("misc", json!({})));
+    let import = folders.open();
+    assert_eq!(import.app(), "Chatterino");
+    assert!(import.left_out.is_empty(), "{:?}", import.left_out);
+    let here: Vec<_> = (import.commands.iter())
+        .map(|c| (c.name.as_str(), c.func.as_str()))
+        .collect();
+    assert_eq!(here, commands);
+    let mut own = Settings::in_memory();
+    import.merge_settings(&mut own, true);
+    let hotkeys = Hotkeys::load(&mut own);
+    assert_eq!(hotkeys.by_name("rules").unwrap().arguments, ["!rules"]);
+    assert_eq!(hotkeys.by_name("nice").unwrap().arguments, ["/pin be nice"]);
+    let buttons: Vec<_> = as_list(own.get_raw(keys::MODERATION_ACTIONS))
+        .iter()
+        .map(|button| Entry(button).text("pattern").to_owned())
+        .collect();
+    assert_eq!(
+        buttons,
+        [
+            "!rules",
+            "/pin be nice",
+            "/pin",
+            // An ID is no text to send, so this was made with Moltorino.
+            "/pin --id {msg.id} --duration 600",
+        ]
+    );
+
+    // There the same texts are about a message's ID.
+    let molto = json!({ "chat": { "enableTwitchGifs": false } });
+    folders.write("Settings/settings.json", &settings("moltorino", molto));
+    let import = folders.open();
+    assert_eq!(import.app(), "Moltorino");
+    assert!(import.commands.is_empty());
+    assert_eq!(import.left_out.len(), 7, "{:?}", import.left_out);
+}

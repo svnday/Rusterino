@@ -87,6 +87,12 @@ fn other_site_chat(split: &Split) -> Option<String> {
     split_channel_name(split).filter(|c| Platform::of(c) != Platform::Twitch)
 }
 
+/// The chat whose emotes a split's menu reloads. YouTube's have none.
+fn emotes_name(split: &Split) -> Option<String> {
+    twitch_name(split)
+        .or_else(|| other_site_chat(split).filter(|c| Platform::of(c) == Platform::Kick))
+}
+
 /// The chat whose highlight sounds a split's menu turns off.
 fn muted_name(split: &Split) -> Option<String> {
     twitch_name(split).or_else(|| other_site_chat(split))
@@ -155,17 +161,22 @@ impl Session {
 
     /// The `reloadEmotes` split action (`Split::actions`) for `channel`:
     /// its third-party emotes unless the argument is `subscriber`, and the
-    /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
-    /// subscriber emotes are not reloaded: the Rust app has none to reload.
+    /// global badges of a Twitch chat unless it is `channel` or
+    /// `subscriber`. Twitch subscriber emotes are not reloaded: the Rust app
+    /// has none to reload.
     pub fn reload_emotes(&mut self, channel: &str, arg: Option<&str>) {
-        if self.state.channel(channel).is_none_or(|c| !c.is_twitch()) {
+        let Some(chat) = self.state.channel(channel) else {
+            return;
+        };
+        let is_twitch = chat.is_twitch();
+        if !is_twitch && chat.platform() != Platform::Kick {
             return;
         }
         if arg != Some("subscriber") {
             self.emotes
                 .reload_channel_emotes(channel, std::time::Instant::now());
         }
-        if !matches!(arg, Some("channel" | "subscriber")) {
+        if is_twitch && !matches!(arg, Some("channel" | "subscriber")) {
             self.emotes.reload_global_badges(channel);
         }
     }
@@ -226,7 +237,7 @@ impl Session {
             }),
             mention_tab_highlights: self.settings.get(&keys::HIGHLIGHT_MENTIONS),
             logged_in: self.account.is_some(),
-            can_reload_emotes: true,
+            can_reload_emotes: emotes_name(split).is_some(),
             multi_children: children,
             multi_active: active,
         };
@@ -316,7 +327,7 @@ impl Session {
             // SplitHeader::reloadChannelEmotes
             MenuAction::ReloadChannelEmotes => {
                 self.emotes
-                    .reload_channel_emotes(&twitch_name?, std::time::Instant::now());
+                    .reload_channel_emotes(&emotes_name(split)?, std::time::Instant::now());
                 return None;
             }
             MenuAction::ToggleMentionTabHighlights => {
@@ -438,5 +449,17 @@ mod tests {
         }
         split.kind = "mentions".to_owned();
         assert_eq!(muted_name(&split), None);
+    }
+
+    #[test]
+    fn chats_with_emotes_of_their_own_can_reload_them() {
+        let mut split = Split::chat(1, "Forsen");
+        assert_eq!(emotes_name(&split).as_deref(), Some("forsen"));
+        split.set_chat("kick:xqc");
+        assert_eq!(emotes_name(&split).as_deref(), Some("kick:xqc"));
+        split.set_chat("youtube:@quiet");
+        assert_eq!(emotes_name(&split), None);
+        split.kind = "mentions".to_owned();
+        assert_eq!(emotes_name(&split), None);
     }
 }
