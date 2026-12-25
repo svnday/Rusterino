@@ -248,7 +248,7 @@ impl ChatWindow {
     }
 
     /// A split showing `channel`: the one that has the keys if it does.
-    fn split_for_channel(&self, channel: &str) -> Option<SplitId> {
+    pub(super) fn split_for_channel(&self, channel: &str) -> Option<SplitId> {
         let splits: Vec<SplitId> = self
             .session
             .layout

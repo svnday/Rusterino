@@ -1372,6 +1372,10 @@ impl CommandHost for ChatWindow {
         &self.commands
     }
 
+    fn split_showing(&self, channel: &str) -> Option<SplitId> {
+        self.split_for_channel(channel)
+    }
+
     /// The shown tab's split that has the keys, else its first, so `/popup`
     /// reaches [`Self::popup_split`] instead of printing its usage.
     fn main_selected_split(&mut self) -> Option<SplitId> {
