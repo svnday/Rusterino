@@ -22,6 +22,7 @@ use chatterino_core::layout::{
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
+use chatterino_core::platform::is_twitch_name;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::{Settings, keys};
@@ -2480,13 +2481,10 @@ impl ChatterinoApp {
         // the add-split button on the right.
         let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_HEIGHT));
         // `pinButton_` and `PinnedMessageWidget`: whether the banner shows.
-        let pin_banner = (split.kind == "twitch")
-            .then(|| {
-                channel_name
-                    .as_deref()
-                    .map(|name| self.update_pinned_banner(id, name))
-            })
-            .flatten();
+        let pin_banner = channel_name
+            .as_deref()
+            .filter(|name| is_twitch_name(name))
+            .map(|name| self.update_pinned_banner(id, name));
         let channel = channel_name
             .as_deref()
             .and_then(|c| self.session.state.channel(c));
@@ -2694,7 +2692,7 @@ impl ChatterinoApp {
         // `modeButton_`: for mods, the room modes open a menu that
         // changes them (`createChatModeMenu`).
         let mut room_mode = None;
-        let mode_menu = split.kind == "twitch" && channel.is_some_and(|c| self.has_mod_rights(c));
+        let mode_menu = channel.is_some_and(|c| c.is_twitch() && self.has_mod_rights(c));
         if mode_menu && let Some(c) = channel {
             header_ui
                 .menu_button(egui::RichText::new(&modes).small(), |ui| {
@@ -2943,7 +2941,7 @@ impl ChatterinoApp {
         }
 
         // `PinnedMessageWidget`, between the header and the messages.
-        let body_top = if split.kind == "twitch" {
+        let body_top = if is_twitch_name(&name) {
             let area = egui::Rect::from_min_max(
                 egui::pos2(rect.min.x, body_top),
                 egui::pos2(rect.max.x, rect.max.y - input_height),
