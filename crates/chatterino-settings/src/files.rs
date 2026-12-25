@@ -108,6 +108,17 @@ pub fn save(path: &Path, text: &str, is_good: impl Fn(&str) -> bool) -> io::Resu
     Ok(())
 }
 
+/// Writes `text` to `path` without a backup, for a file whose old contents
+/// must not stay behind: who was signed in. A power cut leaves the old file
+/// or the new one.
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
+    // Not the one that another copy of the app is writing.
+    let tmp = with_suffix(path, &format!(".{}.tmp", std::process::id()));
+    write_synced(&tmp, text.as_bytes())
+        .and_then(|()| rename(&tmp, path))
+        .inspect_err(|_| drop(fs::remove_file(&tmp)))
+}
+
 /// Puts the text of a save that was cut off (`.tmp`) in the file's place.
 /// Writing it again would empty the only good copy first.
 fn finish_save(path: &Path, missing: bool) -> io::Result<()> {
@@ -578,5 +589,20 @@ mod tests {
         ] {
             assert_eq!(plain(path), path);
         }
+    }
+
+    #[test]
+    fn a_file_without_backups_leaves_no_copy() {
+        let dir = Folder::new("replace");
+        for text in ["signed in", "signed out"] {
+            replace(&dir.path(), text).unwrap();
+            assert_eq!(dir.read("file.json"), text);
+            assert_eq!(dir.names(), ["file.json"]);
+        }
+        // Nor when it can't take the file's place.
+        fs::remove_file(dir.path()).unwrap();
+        fs::create_dir(dir.path()).unwrap();
+        replace(&dir.path(), "signed in").unwrap_err();
+        assert_eq!(dir.names(), ["file.json"]);
     }
 }

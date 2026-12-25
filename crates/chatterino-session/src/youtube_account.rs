@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use chatterino_settings::files;
 use chatterino_signin::{Secret, SecretStore, StoreError};
 use chatterino_youtube_api::{
     Call, Channel, Endpoints, Error, ErrorKind, OAuthClient, Quota, SharedQuota, SignIn,
@@ -820,11 +821,7 @@ impl YouTubeAccount {
         };
         let written = serde_json::to_string_pretty(&file)
             .map_err(std::io::Error::other)
-            .and_then(|json| {
-                let tmp = path.with_extension("json.tmp");
-                std::fs::write(&tmp, json)?;
-                std::fs::rename(&tmp, path)
-            });
+            .and_then(|json| files::replace(path, &json));
         match written {
             Ok(()) => {
                 if file.project == self.file.project {
