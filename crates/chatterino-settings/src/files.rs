@@ -40,7 +40,11 @@ static UNOPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// When that fails, the text of a save that was cut off (`.tmp`) or else
 /// the newest backup is used, and put in the file's place. The backups don't
 /// stand in for a file that isn't there: deleting it starts over.
+///
+/// Of a link, here and in [`save`], this all goes for the file it leads to:
+/// that one may be shared with another app or computer.
 pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) -> Loaded<T> {
+    let path = &behind_link(path);
     let error = match read_patiently(path).and_then(|text| parse_text(&text, &mut parse)) {
         Ok(value) => {
             mark_unopened(path, false);
@@ -84,6 +88,7 @@ pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) ->
 /// The new text is on the disk before the old file is touched, and takes
 /// its place in one step. So whenever this stops, there is a file to load.
 pub fn save(path: &Path, text: &str, is_good: impl Fn(&str) -> bool) -> io::Result<()> {
+    let path = &behind_link(path);
     let old = read_text(path);
     if old.as_ref().is_ok_and(|old| old == text) {
         return Ok(());
@@ -115,6 +120,27 @@ fn finish_save(path: &Path, missing: bool) -> io::Result<()> {
     rename(&tmp, path)?;
     mark_unopened(path, false);
     Ok(())
+}
+
+/// The file that `path` leads to when it is a link, else `path` itself.
+fn behind_link(path: &Path) -> PathBuf {
+    if !fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink()) {
+        return path.to_owned();
+    }
+    fs::canonicalize(path).map_or_else(|_| path.to_owned(), without_prefix)
+}
+
+/// `fs::canonicalize` answers `\\?\C:\file` on Windows, which not every
+/// program and no user understands.
+fn without_prefix(path: PathBuf) -> PathBuf {
+    let plain = path.to_str().and_then(|path| {
+        let rest = path.strip_prefix(r"\\?\")?;
+        match rest.strip_prefix(r"UNC\") {
+            Some(share) => Some(format!(r"\\{share}")),
+            None => (rest.get(1..2) == Some(":")).then(|| rest.to_owned()),
+        }
+    });
+    plain.map_or(path, PathBuf::from)
 }
 
 /// Reads any file with `parse`, just once.
@@ -509,5 +535,48 @@ mod tests {
             assert_eq!(dir.read("file.json.tmp"), "-");
         }
         assert_eq!(dir.read("file.unreadable.json"), "half");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_and_its_file_is_changed() {
+        let dir = Folder::new("link");
+        let shared = dir.0.join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("mine.json"), "1").unwrap();
+        std::os::unix::fs::symlink("shared/mine.json", dir.path()).unwrap();
+        let is_link = || fs::symlink_metadata(dir.path()).unwrap().is_symlink();
+        let read = |name: &str| fs::read_to_string(shared.join(name)).unwrap();
+        assert!(matches!(dir.load(), Loaded::Found(1)));
+        dir.save(2);
+        assert!(is_link());
+        assert_eq!(read("mine.json"), "2");
+        assert_eq!(read("mine.json.bkp-1"), "1");
+
+        // A backup takes the place of the shared file, too.
+        fs::write(shared.join("mine.json"), "").unwrap();
+        assert!(matches!(dir.load(), Loaded::Found(1)));
+        assert!(is_link());
+        assert_eq!(read("mine.json"), "1");
+        assert_eq!(dir.names(), ["file.json", "shared"]);
+
+        // One that leads nowhere is no file.
+        fs::remove_dir_all(&shared).unwrap();
+        assert!(matches!(dir.load(), Loaded::Missing));
+    }
+
+    #[test]
+    fn windows_paths_look_like_windows_paths() {
+        let plain = |path: &str| without_prefix(path.into()).to_str().unwrap().to_owned();
+        assert_eq!(plain(r"\\?\C:\a b\c.json"), r"C:\a b\c.json");
+        assert_eq!(plain(r"\\?\UNC\pc\share\c.json"), r"\\pc\share\c.json");
+        for path in [
+            r"\\?\Volume{1-2}\c.json",
+            r"\\?\",
+            r"C:\c.json",
+            "/home/c.json",
+        ] {
+            assert_eq!(plain(path), path);
+        }
     }
 }
