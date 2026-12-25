@@ -1026,27 +1026,9 @@ impl ChatterinoApp {
     /// filter dialogs and the quick switcher, and its hotkeys. Drawn in
     /// that window's pass, so they open in it.
     fn window_dialogs_ui(&mut self, ctx: &egui::Context) {
-        if let Some(zoom) = fonts::zoom_hotkeys(ctx, ctx.zoom_factor()) {
-            ctx.set_zoom_factor(zoom);
-        }
         self.channel_dialog_window();
         self.room_mode_prompt_window(ctx);
         self.select_filters_window(ctx);
-        // Ctrl+F / Ctrl+Shift+F: the default "showSearch" and
-        // "showGlobalSearch" split hotkeys.
-        if let Some(shift) = ctx.input(|i| {
-            (i.modifiers.command && i.key_pressed(egui::Key::F)).then_some(i.modifiers.shift)
-        }) {
-            if shift {
-                self.show_search(None);
-            } else if let Some(id) = self.focused {
-                self.show_search(Some(id));
-            }
-        }
-        // Ctrl+P: the default "openSettings" window hotkey.
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
-            self.open_settings(Preference::None);
-        }
         self.tab_switching_ui(ctx);
     }
 
@@ -1113,10 +1095,14 @@ impl ChatterinoApp {
                             self.reload_emotes(id, arg.as_deref());
                         }
                     }
-                    // Not loaded here: egui has these built in.
-                    WindowAction::OpenSettings
-                    | WindowAction::Zoom(_)
-                    | WindowAction::ReopenSplit => {}
+                    WindowAction::OpenSettings => self.open_settings(Preference::None),
+                    WindowAction::Zoom(arg) => {
+                        if let Some(zoom) = fonts::zoomed(ctx.zoom_factor(), arg.as_deref()) {
+                            ctx.set_zoom_factor(zoom);
+                        }
+                    }
+                    // Not loaded: egui can't reopen splits yet.
+                    WindowAction::ReopenSplit => {}
                 }
             }
         }
