@@ -2174,6 +2174,7 @@ impl ChatterinoApp {
                             // own group above or below it, from elsewhere
                             // into the group.
                             if let (Some(from), Some(p)) = (dragged, pointer)
+                                && !group.menu.locked
                                 && from != tab.uid
                                 && chip.contains(p)
                             {
