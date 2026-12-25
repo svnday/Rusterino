@@ -105,13 +105,18 @@ impl ChatWindow {
         row
     }
 
-    /// Wraps a dialog's message list: dragging over it selects.
+    /// Wraps a dialog's message list, each time it is drawn: dragging
+    /// over it selects.
     pub(super) fn selectable_messages(
         &self,
         id: u64,
         list: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let dialog = self.dialogs.open.get(&id).map(|o| &o.dialog);
+        if let Some(messages) = dialog.and_then(Dialog::messages) {
+            messages.selection.forget_rows();
+        }
         list.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {

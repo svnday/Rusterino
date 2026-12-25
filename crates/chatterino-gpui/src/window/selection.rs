@@ -221,6 +221,12 @@ impl LocalSelection {
         })
     }
 
+    /// Before the list is drawn: the rows it shows report again, those
+    /// that scrolled out of it don't.
+    pub(super) fn forget_rows(&self) {
+        self.layouts.borrow_mut().clear();
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.ends.is_none_or(|(a, b)| a == b)
     }
@@ -614,6 +620,25 @@ mod tests {
         selection.press(point(px(1.0), px(5.0)), 1);
         selection.release();
         assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn a_row_that_scrolled_out_is_not_under_the_pointer() {
+        let mut selection = LocalSelection::default();
+        let on_layout = selection.on_layout();
+        let draw = |rows: &[(u64, f32)]| {
+            for (seq, y) in rows {
+                on_layout(*seq, vec![item(0.0, *y, 40.0, 20.0)]);
+            }
+        };
+        draw(&[(1, 0.0), (2, 20.0), (3, 40.0)]);
+        // Scrolled up by almost two rows: 3 is below the list's end now.
+        selection.forget_rows();
+        draw(&[(1, 38.0), (2, 58.0)]);
+        for clicks in [1, 2, 3] {
+            selection.press(point(px(5.0), px(45.0)), clicks);
+            assert_eq!(selection.ends.unwrap().0.seq, 1, "{clicks}");
+        }
     }
 
     #[test]
