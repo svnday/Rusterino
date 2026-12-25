@@ -6,16 +6,21 @@
 //! asks for. The editing itself is in [`crate::edit`].
 
 use std::ops::Range;
+use std::rc::Rc;
 
+use chatterino_session::hotkeys::{InputHotkey, Pressed, Sequence, input_hotkey};
+use chatterino_settings::hotkeys::Hotkey;
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    GlobalElementId, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
+    relative, size,
 };
 
 use crate::edit::Editor;
+use crate::pressed_key::PressedKey;
 
 actions!(
     chat_input,
@@ -46,13 +51,14 @@ actions!(
         CompletePrevious,
         HistoryPrevious,
         HistoryNext,
-        EmotePicker,
-        ReplyOlder,
-        ReplyNewer,
     ]
 );
 
 const KEY_CONTEXT: &str = "ChatInput";
+
+/// A split's or reply thread's message box: its hotkeys come from the
+/// settings ([`ChatInput::hotkeys`]).
+const MESSAGE_BOX_CONTEXT: &str = "ChatInput MessageBox";
 
 /// What a [`ChatInput::masked`] input draws for each character.
 const MASK: char = '•';
@@ -60,6 +66,7 @@ const MASK: char = '•';
 /// The input's keys. Call once, when the app starts.
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
+    let field = Some("ChatInput && !MessageBox");
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
@@ -81,15 +88,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-c", Copy, context),
         KeyBinding::new("ctrl-x", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
-        KeyBinding::new("enter", Send, context),
+        KeyBinding::new("enter", Send, field),
         KeyBinding::new("escape", Cancel, context),
         KeyBinding::new("tab", CompleteNext, context),
         KeyBinding::new("shift-tab", CompletePrevious, context),
-        KeyBinding::new("up", HistoryPrevious, context),
-        KeyBinding::new("down", HistoryNext, context),
-        KeyBinding::new("ctrl-e", EmotePicker, context),
-        KeyBinding::new("ctrl-up", ReplyOlder, context),
-        KeyBinding::new("ctrl-down", ReplyNewer, context),
+        KeyBinding::new("up", HistoryPrevious, field),
+        KeyBinding::new("down", HistoryNext, field),
     ]);
 }
 
@@ -102,19 +106,21 @@ pub struct Cancelled;
 /// A key the input leaves to its owner, or a change it reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
+    /// Send the text and leave it in the box (`sendMessage keepInput`).
+    SendAndKeep,
     /// Tab (`true`) or Shift+Tab.
     Complete(bool),
     /// Up (`true`) or Down.
     History(bool),
     /// The user changed the text or moved the cursor.
     Edited,
-    /// Ctrl+E.
     EmotePicker,
+    CancelReply,
     /// Enter while [`ChatInput::enter_accepts`] is set.
     Accept,
     /// Ctrl+C with no text selected in the input.
     Copy,
-    /// Ctrl+Up (`true`) or Ctrl+Down: reply to an older or newer message.
+    /// Reply to an older (`true`) or newer message.
     ReplyTarget(bool),
 }
 
@@ -142,6 +148,10 @@ pub struct ChatInput {
     /// Enter emits [`InputEvent::Accept`] and leaves the text alone:
     /// set while the owner shows a list Enter picks from.
     pub enter_accepts: bool,
+    /// The message box hotkeys from the settings; `None` for other text
+    /// fields, whose keys are fixed.
+    pub hotkeys: Option<Rc<[Hotkey]>>,
+    sequence: Sequence,
     /// `messageOverflow`: text past this many characters is drawn in
     /// the color (Highlight), or can't be typed (Prevent).
     pub limit: Option<(usize, Rgba)>,
@@ -170,12 +180,22 @@ impl ChatInput {
             masked: false,
             line: None,
             enter_accepts: false,
+            hotkeys: None,
+            sequence: Sequence::default(),
             limit: None,
             prevent_overflow: false,
             moved: false,
             bounds: None,
             line_height: px(0.0),
             selecting: false,
+        }
+    }
+
+    /// A split's or reply thread's box, with the message box hotkeys.
+    pub fn message_box(colors: InputColors, hotkeys: Rc<[Hotkey]>, cx: &mut Context<Self>) -> Self {
+        Self {
+            hotkeys: Some(hotkeys),
+            ..Self::new(colors, cx)
         }
     }
 
@@ -314,6 +334,76 @@ impl ChatInput {
         let text = self.editor.take();
         self.changed(window, cx);
         cx.emit(Submit(text));
+    }
+
+    /// A key of a message box that isn't plain editing.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hotkeys) = self.hotkeys.clone() else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        // The list sees the keys first, and hotkeys wait until it closes
+        // (`SplitInput::eventFilter`).
+        if self.enter_accepts {
+            match key {
+                "enter" => self.key(InputEvent::Accept, cx),
+                "up" | "down" => self.key(InputEvent::History(key == "up"), cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let pressed = PressedKey::of(&event.keystroke, window.modifiers().shift)
+            .map(|key| self.sequence.press_in_box(&hotkeys, key.press()));
+        match pressed {
+            Some(Pressed::Hotkeys(found)) => {
+                if let Some(hotkey) = found.iter().find_map(input_hotkey) {
+                    self.run_hotkey(hotkey, event.is_held, window, cx);
+                }
+            }
+            Some(Pressed::Part) => {}
+            // Without a hotkey, Enter types nothing.
+            _ if key == "enter" => {}
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn run_hotkey(
+        &mut self,
+        hotkey: InputHotkey,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match hotkey {
+            InputHotkey::Send { keep_input: false } => self.send(&Send, window, cx),
+            // Holding the key would send the text over and over.
+            InputHotkey::Send { keep_input: true } if held => {}
+            InputHotkey::Send { keep_input: true } => self.key(InputEvent::SendAndKeep, cx),
+            InputHotkey::OpenEmotes => self.key(InputEvent::EmotePicker, cx),
+            InputHotkey::CancelReply => self.key(InputEvent::CancelReply, cx),
+            InputHotkey::SelectReplyTarget { older } => {
+                self.key(InputEvent::ReplyTarget(older), cx);
+            }
+            InputHotkey::PreviousMessage => self.key(InputEvent::History(true), cx),
+            InputHotkey::NextMessage => self.key(InputEvent::History(false), cx),
+            InputHotkey::CursorToStart { select } => {
+                self.edit(window, cx, |e| e.move_to(0, select));
+            }
+            InputHotkey::CursorToEnd { select } => {
+                self.edit(window, cx, |e| e.move_to(usize::MAX, select));
+            }
+            InputHotkey::Copy => self.copy(&Copy, window, cx),
+            InputHotkey::CopyFromChat => self.key(InputEvent::Copy, cx),
+            // As the action, for the image uploader's sake.
+            InputHotkey::Paste => window.dispatch_action(Box::new(Paste), cx),
+            InputHotkey::Clear => self.edit(window, cx, |e| e.set("", 0)),
+            InputHotkey::SelectAll => self.edit(window, cx, Editor::select_all),
+            InputHotkey::SelectWord => {}
+            // This box has no history search.
+            InputHotkey::SearchHistory { .. } => {}
+        }
     }
 
     /// The text offset under a point in the window.
@@ -489,8 +579,13 @@ impl Render for ChatInput {
         }
         div()
             .w_full()
-            .key_context(KEY_CONTEXT)
+            .key_context(if self.hotkeys.is_some() {
+                MESSAGE_BOX_CONTEXT
+            } else {
+                KEY_CONTEXT
+            })
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
             .cursor(CursorStyle::IBeam)
             .on_action(on::<Backspace>(cx, Editor::backspace))
             .on_action(on::<Delete>(cx, Editor::delete))
@@ -525,15 +620,6 @@ impl Render for ChatInput {
             }))
             .on_action(cx.listener(|this, _: &HistoryNext, _, cx| {
                 this.key(InputEvent::History(false), cx);
-            }))
-            .on_action(cx.listener(|this, _: &ReplyOlder, _, cx| {
-                this.key(InputEvent::ReplyTarget(true), cx);
-            }))
-            .on_action(cx.listener(|this, _: &ReplyNewer, _, cx| {
-                this.key(InputEvent::ReplyTarget(false), cx);
-            }))
-            .on_action(cx.listener(|this, _: &EmotePicker, _, cx| {
-                this.key(InputEvent::EmotePicker, cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

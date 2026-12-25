@@ -24,6 +24,7 @@ use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
+use chatterino_settings::hotkeys::{Category, Hotkey};
 use chatterino_settings::{Settings, keys};
 use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
@@ -47,6 +48,7 @@ use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
+use chatterino_session::hotkeys::of_categories;
 use chatterino_session::merged::{self, MergedChats};
 use chatterino_session::split_filters::{FilterRules, HiddenEverywhere};
 use chatterino_session::youtube::Tone;
@@ -392,11 +394,11 @@ pub struct ChatterinoApp {
     quick_switcher: QuickSwitcher,
     /// The single-key window hotkeys that switch tabs, and the settings
     /// generation they were read at.
-    window_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
+    window_hotkeys: Vec<Hotkey>,
     /// The popup window hotkeys user cards act on.
-    popup_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
-    /// `incremental-search-history` bindings for the input boxes.
-    search_hotkeys: std::sync::Arc<[crate::split_input::SearchHotkey]>,
+    popup_hotkeys: Vec<Hotkey>,
+    /// The message boxes'.
+    input_hotkeys: std::sync::Arc<[Hotkey]>,
     applied_hotkeys_generation: Option<u64>,
     /// Who has the keys: the splits, or a window over them.
     keys: keyboard::Keys,
@@ -529,7 +531,7 @@ impl ChatterinoApp {
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
             popup_hotkeys: Vec::new(),
-            search_hotkeys: Default::default(),
+            input_hotkeys: Default::default(),
             hotkeys: Default::default(),
             keys: keyboard::Keys::default(),
             tutorial: None,
@@ -1053,14 +1055,8 @@ impl ChatterinoApp {
             self.applied_hotkeys_generation = Some(generation);
             self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.session.settings);
             self.window_hotkeys = window_hotkeys::load(&self.hotkeys);
-            self.popup_hotkeys = self
-                .hotkeys
-                .all()
-                .iter()
-                .filter(|h| h.category == chatterino_settings::hotkeys::Category::PopupWindow)
-                .cloned()
-                .collect();
-            self.search_hotkeys = crate::split_input::SearchHotkey::load(&self.hotkeys).into();
+            self.popup_hotkeys = of_categories(&self.hotkeys, &[Category::PopupWindow]);
+            self.input_hotkeys = of_categories(&self.hotkeys, &[Category::SplitInput]).into();
         }
         self.track_keys(ctx);
         let hotkey_split = self.hotkey_split(ctx);
@@ -1902,8 +1898,10 @@ impl ChatterinoApp {
 
     /// Draws the reply thread popups and does what they ask.
     fn thread_popups_ui(&mut self, ctx: &egui::Context) {
-        self.thread_popups
-            .set_input_style(input_style(&self.session.settings, &self.theme));
+        self.thread_popups.set_input_style(
+            input_style(&self.session.settings, &self.theme),
+            &self.input_hotkeys,
+        );
         let state = &self.session.state;
         let channel_of = |name: &str| state.channel(name);
         let merged = &self.multi;
@@ -2888,7 +2886,7 @@ impl ChatterinoApp {
             input.pulse();
         }
         input.own_seen = own;
-        input.search_hotkeys = self.search_hotkeys.clone();
+        input.hotkeys = self.input_hotkeys.clone();
         let completion = self
             .session
             .state

@@ -513,7 +513,7 @@ impl ChatWindow {
             }
         }
         self.send_alerts(cx);
-        self.load_hotkeys();
+        self.load_hotkeys(cx);
         self.poll_streamlink();
         self.update_pinned_banners();
         self.update_poll_banners();
@@ -737,8 +737,9 @@ impl ChatWindow {
                 cx.new(|cx| chat_list::ChatList::new(&window, id, cx))
             });
             let colors = self.input_colors();
+            let hotkeys = self.hotkeys.input.clone();
             let entry = self.inputs.entry(id).or_insert_with(|| {
-                let input = cx.new(|cx| ChatInput::new(colors, cx));
+                let input = cx.new(|cx| ChatInput::message_box(colors, hotkeys, cx));
                 let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
                     if let Some(sent) = this.send(id, text, cx) {
                         this.sent(id, &sent);
@@ -759,7 +760,9 @@ impl ChatWindow {
                         this.close_emote_picker(cx);
                         return;
                     }
-                    this.set_reply(id, None, cx);
+                    if this.hotkeys.escape_ends_reply() {
+                        this.set_reply(id, None, cx);
+                    }
                 });
                 typing::SplitInput::new(input, [sent, keys, cancelled])
             });

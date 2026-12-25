@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use chatterino_core::completion::{CommandItem, CompletionSettings};
 use chatterino_core::{Channel, Message, platform};
+use chatterino_settings::hotkeys::Hotkey;
 use eframe::egui;
 
 use crate::chat_view::{ChatAction, ChatView, ReplyViewOptions};
@@ -127,8 +128,13 @@ impl ReplyThreadPopups {
 
     /// The popup's box, for sending.
     /// The input settings, for every popup's box.
-    pub fn set_input_style(&mut self, style: crate::split_input::InputStyle) {
+    pub fn set_input_style(
+        &mut self,
+        style: crate::split_input::InputStyle,
+        hotkeys: &Arc<[Hotkey]>,
+    ) {
         for popup in &mut self.popups {
+            popup.input.hotkeys = hotkeys.clone();
             popup.input.style = crate::split_input::InputStyle {
                 limit: chatterino_session::message_limit(&popup.channel),
                 ..style

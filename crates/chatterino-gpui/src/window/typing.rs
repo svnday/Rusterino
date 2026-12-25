@@ -82,6 +82,7 @@ impl Popup {
 }
 
 /// The target of an inline reply.
+#[derive(Clone)]
 pub(super) struct ReplyTo {
     pub(super) id: String,
     display_name: String,
@@ -202,6 +203,8 @@ impl ChatWindow {
             InputEvent::Accept => {}
             InputEvent::Complete(forward) => self.tab_complete(split, forward, cx),
             InputEvent::EmotePicker => self.toggle_emote_picker(split, cx),
+            InputEvent::CancelReply => self.set_reply(split, None, cx),
+            InputEvent::SendAndKeep => self.send_and_keep(split, cx),
             InputEvent::ReplyTarget(older) => self.navigate_reply_target(split, older, cx),
             InputEvent::Copy => self.copy_selection(cx),
             InputEvent::History(up) => {
@@ -230,6 +233,22 @@ impl ChatWindow {
                     };
                     input.set_text_and_cursor(&text, cursor, cx);
                 });
+            }
+        }
+    }
+
+    /// `sendMessage` with `keepInput`: the text and what it answers stay.
+    fn send_and_keep(&mut self, split: SplitId, cx: &mut Context<Self>) {
+        let Some(entry) = self.inputs.get(&split) else {
+            return;
+        };
+        let text = entry.input.read(cx).text().to_owned();
+        let reply = entry.reply.clone();
+        let sent = self.send(split, &text, cx);
+        if let Some(entry) = self.inputs.get_mut(&split) {
+            entry.reply = reply;
+            if let Some(sent) = sent {
+                entry.history.push(&sent);
             }
         }
     }

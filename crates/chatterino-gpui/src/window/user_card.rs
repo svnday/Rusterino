@@ -110,10 +110,27 @@ impl CardDialog {
         true
     }
 
+    /// Asks before it blocks or bans.
+    pub(super) fn asking(&self) -> bool {
+        self.confirm_block || self.confirm_ban
+    }
+
+    pub(super) fn ask_ban(&mut self) {
+        self.confirm_ban = true;
+    }
+
+    pub(super) fn toggle_pinned(&mut self) {
+        self.pinned = !self.pinned;
+    }
+
+    pub(super) fn info(&self) -> &CardInfo {
+        &self.info
+    }
+
     /// "Automatically close usercard when it loses focus", unless pinned
     /// or asking something.
     pub(super) fn closes_on_focus_loss(&self) -> bool {
-        !self.pinned && !self.confirm_block && !self.confirm_ban && self.notes.is_none()
+        !self.pinned && !self.asking() && self.notes.is_none()
     }
 }
 
@@ -512,7 +529,7 @@ impl ChatWindow {
                     .tooltip(self.tip("Pin window"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.with_card(id, cx, |card| {
-                            card.pinned = !card.pinned;
+                            card.toggle_pinned();
                             None
                         });
                     }))

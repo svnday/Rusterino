@@ -14,6 +14,7 @@ use chatterino_core::{Channel, ChatState};
 use chatterino_helix::Helix;
 use chatterino_providers::seventv;
 use chatterino_session::card_tools::CardTools;
+use chatterino_session::hotkeys::{Pressed, Sequence};
 pub use chatterino_session::user_card::CardAction;
 use chatterino_session::user_card::{
     CardInfo, CardLoader, FetchOptions, localize_number, viewercard_url,
@@ -90,6 +91,8 @@ struct Card {
     confirm_block: bool,
     confirm_ban: bool,
     pinned: bool,
+    /// The hotkeys' keys pressed so far.
+    sequence: Sequence,
     open: bool,
     /// The size it opened at; the window is only told this once.
     size: egui::Vec2,
@@ -210,6 +213,7 @@ impl UserCards {
             confirm_block: false,
             confirm_ban: false,
             pinned: false,
+            sequence: Sequence::default(),
             open: true,
             size: self.size,
             window: crate::popup_viewport::DialogWindow::at_cursor(&self.ctx, vec2(140.0, 100.0)),
@@ -341,13 +345,23 @@ fn popup_hotkeys(ui: &egui::Ui, card: &mut Card, env: &CardEnv, actions: &mut Ve
             .filter_map(crate::settings_dialog::hotkeys::press_of)
             .collect()
     });
+    // What is typed in a text field is only text.
+    let typing = ui.ctx().egui_wants_keyboard_input();
     for press in presses {
-        for (action, arguments) in chatterino_session::hotkeys::popup_pressed(env.hotkeys, press) {
-            match action {
-                "execModeratorAction" => match env.session.card_hotkey(&card.info, arguments) {
-                    Ok(action) => card.moderate(action, actions),
-                    Err(err) => tracing::warn!("{err}"),
-                },
+        if typing && press.types_text() {
+            continue;
+        }
+        let Pressed::Hotkeys(found) = card.sequence.press(env.hotkeys, press) else {
+            continue;
+        };
+        for hotkey in found {
+            match hotkey.action.as_str() {
+                "execModeratorAction" => {
+                    match env.session.card_hotkey(&card.info, &hotkey.arguments) {
+                        Ok(action) => card.moderate(action, actions),
+                        Err(err) => tracing::warn!("{err}"),
+                    }
+                }
                 "pin" => card.pinned = !card.pinned,
                 _ => {}
             }

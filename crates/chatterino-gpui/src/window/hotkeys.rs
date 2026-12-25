@@ -1,105 +1,64 @@
 //! The stored window and split hotkeys (`Window::addShortcuts`,
 //! `Split::addShortcuts`), read from the settings so rebinding them works.
-//! The split input's own hotkeys stay with the input.
+//! The message box's own hotkeys go to the box ([`crate::input`]).
+
+use std::rc::Rc;
 
 use chatterino_core::layout::{Rect, SplitId};
 use chatterino_core::notebook as nb;
-use chatterino_session::hotkeys::{self, Press, SPLIT_ACTIONS, WindowAction};
+use chatterino_session::hotkeys::{self, Pressed, SPLIT_ACTIONS, Sequence, WindowAction};
 use chatterino_session::split_menu::{change_multichannel_context, split_channel_name};
 use chatterino_session::streamer_mode;
-use chatterino_settings::hotkeys::{Hotkey, Hotkeys};
+use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys};
 use chatterino_settings::keys;
-use gpui::{Context, Focusable, FollowMode, KeyDownEvent, Keystroke, ListOffset, Window, px};
+use gpui::{Context, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, px};
 
 use super::ChatWindow;
 use super::manage::PromptKind;
+use crate::pressed_key::PressedKey;
 
 /// The hotkeys, and the settings generation they were read at.
 #[derive(Default)]
 pub(super) struct LoadedHotkeys {
     generation: Option<u64>,
+    /// The window's and the splits'.
     hotkeys: Vec<Hotkey>,
+    /// The keys of theirs pressed so far.
+    sequence: Sequence,
+    /// The message boxes'.
+    pub(super) input: Rc<[Hotkey]>,
+    /// The user card's and reply thread's.
+    pub(super) popup: Vec<Hotkey>,
 }
 
-/// Qt's name for a GPUI key (`KeySequence::toString`'s portable names).
-fn qt_key_name(key: &str) -> Option<String> {
-    Some(match key {
-        "enter" => "Return".to_owned(),
-        "escape" => "Esc".to_owned(),
-        "pageup" => "PgUp".to_owned(),
-        "pagedown" => "PgDown".to_owned(),
-        "insert" => "Ins".to_owned(),
-        "delete" => "Del".to_owned(),
-        "backspace" => "Backspace".to_owned(),
-        "tab" => "Tab".to_owned(),
-        "space" => "Space".to_owned(),
-        "up" | "down" | "left" | "right" | "home" | "end" => {
-            let mut chars = key.chars();
-            let first = chars.next()?.to_ascii_uppercase();
-            std::iter::once(first).chain(chars).collect()
-        }
-        // F1..F24.
-        f if f.len() > 1 && f.starts_with('f') && f[1..].chars().all(|c| c.is_ascii_digit()) => {
-            f.to_ascii_uppercase()
-        }
-        k if k.chars().count() == 1 => k.to_ascii_uppercase(),
-        _ => return None,
-    })
-}
-
-/// A key press a hotkey can be on.
-pub(super) struct PressedKey {
-    name: String,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-    shifted_sign: bool,
-}
-
-impl PressedKey {
-    /// `None` for keys without a Qt name, and with the Windows key held.
-    /// GPUI gives a sign typed with Shift without the Shift (`|`), so
-    /// `shift_held` says whether it really was held.
-    pub(super) fn of(keystroke: &Keystroke, shift_held: bool) -> Option<Self> {
-        let m = keystroke.modifiers;
-        if m.platform || m.function {
-            return None;
-        }
-        // Where it gives the key itself (`\\`), what was typed tells.
-        let typed = keystroke
-            .key_char
-            .as_deref()
-            .filter(|typed| m.shift && hotkeys::is_sign(typed) && *typed != " ")
-            .filter(|_| keystroke.key.chars().count() == 1);
-        let name = qt_key_name(typed.unwrap_or(&keystroke.key))?;
-        let shifted_sign = typed.is_some() || shift_held && !m.shift && hotkeys::is_sign(&name);
-        Some(Self {
-            name,
-            ctrl: m.control,
-            alt: m.alt,
-            shift: m.shift || shifted_sign,
-            shifted_sign,
-        })
-    }
-
-    pub(super) fn press(&self) -> Press<'_> {
-        Press {
-            key: &self.name,
-            ctrl: self.ctrl,
-            alt: self.alt,
-            shift: self.shift,
-            shifted_sign: self.shifted_sign,
-        }
+impl LoadedHotkeys {
+    /// Whether Escape is the key that ends a reply.
+    pub(super) fn escape_ends_reply(&self) -> bool {
+        self.input
+            .iter()
+            .any(|h| h.action == "cancelReply" && h.key_sequence.to_string() == "Esc")
     }
 }
 
 impl ChatWindow {
     /// Reads the hotkeys again when the settings changed.
-    pub(super) fn load_hotkeys(&mut self) {
+    pub(super) fn load_hotkeys(&mut self, cx: &mut Context<Self>) {
         let generation = self.session.settings.generation();
         if self.hotkeys.generation != Some(generation) {
-            self.hotkeys.generation = Some(generation);
-            self.hotkeys.hotkeys = hotkeys::single_key(&Hotkeys::load(&mut self.session.settings));
+            let all = Hotkeys::load(&mut self.session.settings);
+            self.hotkeys = LoadedHotkeys {
+                generation: Some(generation),
+                hotkeys: hotkeys::of_categories(&all, &[Category::Window, Category::Split]),
+                sequence: Sequence::default(),
+                input: hotkeys::of_categories(&all, &[Category::SplitInput]).into(),
+                popup: hotkeys::of_categories(&all, &[Category::PopupWindow]),
+            };
+            let threads = self.dialogs.thread_inputs();
+            let splits = self.inputs.values().map(|entry| entry.input.clone());
+            for input in splits.chain(threads).collect::<Vec<_>>() {
+                let hotkeys = self.hotkeys.input.clone();
+                input.update(cx, |input, _| input.hotkeys = Some(hotkeys));
+            }
         }
     }
 
@@ -151,21 +110,25 @@ impl ChatWindow {
         // like Qt's modal dialogs, they keep hotkeys from the window.
         if !self.streamlink_popups.is_empty() {
             match keystroke.key.as_str() {
-                "escape" | "enter" => {
+                "enter" => self.accept_streamlink_popup(),
+                "escape" => {
                     self.streamlink_popups.remove(0);
-                    cx.stop_propagation();
-                    cx.notify();
                 }
-                _ => {}
+                _ => return,
             }
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if self.split_menu.is_some() {
-            if keystroke.key == "escape" {
-                self.split_menu = None;
-                cx.stop_propagation();
-                cx.notify();
+            match keystroke.key.as_str() {
+                "escape" => self.split_menu = None,
+                // Not for the message box below it.
+                "enter" => {}
+                _ => return,
             }
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if self.prompt.is_some()
@@ -185,10 +148,14 @@ impl ChatWindow {
             self.clear_multi(cx);
             return;
         }
-        let actions = hotkeys::pressed(&self.hotkeys.hotkeys, key.press());
-        if actions.is_empty() {
-            return;
-        }
+        let LoadedHotkeys {
+            hotkeys, sequence, ..
+        } = &mut self.hotkeys;
+        let actions: Vec<_> = match sequence.press(hotkeys, key.press()) {
+            Pressed::Hotkeys(found) => found.iter().filter_map(hotkeys::action_of).collect(),
+            Pressed::Part => Vec::new(),
+            Pressed::Nothing => return,
+        };
         cx.stop_propagation();
         for action in actions {
             self.window_action(action, cx);
@@ -196,10 +163,26 @@ impl ChatWindow {
         cx.notify();
     }
 
-    /// Enter in a focused input while a popup or the menu is open: the
-    /// input binds it, so it arrives as its action. Like Qt's modal
-    /// dialogs, the popup takes it: OK on the quality popup opens the
-    /// first (selected) quality.
+    /// OK on the first Streamlink popup: the one that asks for a quality
+    /// opens the first (selected) one.
+    fn accept_streamlink_popup(&mut self) {
+        if self.streamlink_popups.is_empty() {
+            return;
+        }
+        let popup = self.streamlink_popups.remove(0);
+        if let chatterino_session::streamlink::Popup::Qualities { url, options } = popup
+            && let Some(quality) = options.first()
+        {
+            chatterino_session::streamlink::open_with_quality(
+                &self.session.settings,
+                &url,
+                quality,
+            );
+        }
+    }
+
+    /// The SEND button, or Enter in a field, while a popup or the menu is
+    /// open. Like Qt's modal dialogs, the popup takes it.
     pub(super) fn modal_send(
         &mut self,
         _: &crate::input::Send,
@@ -208,17 +191,8 @@ impl ChatWindow {
     ) {
         if self.uploads.asking() {
             self.upload_answer(Some(false), cx);
-        } else if let Some(popup) = self.streamlink_popups.first() {
-            if let chatterino_session::streamlink::Popup::Qualities { url, options } = popup
-                && let Some(quality) = options.first()
-            {
-                chatterino_session::streamlink::open_with_quality(
-                    &self.session.settings,
-                    url,
-                    quality,
-                );
-            }
-            self.streamlink_popups.remove(0);
+        } else if !self.streamlink_popups.is_empty() {
+            self.accept_streamlink_popup();
         } else if self.split_menu.is_none() {
             return;
         }
@@ -484,81 +458,5 @@ impl ChatWindow {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(s, _)| s)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::Modifiers;
-
-    #[test]
-    fn gpui_keys_get_qt_names() {
-        assert_eq!(qt_key_name("a").as_deref(), Some("A"));
-        assert_eq!(qt_key_name("f5").as_deref(), Some("F5"));
-        assert_eq!(qt_key_name("pageup").as_deref(), Some("PgUp"));
-        assert_eq!(qt_key_name("enter").as_deref(), Some("Return"));
-        assert_eq!(qt_key_name("left").as_deref(), Some("Left"));
-        assert_eq!(qt_key_name("+").as_deref(), Some("+"));
-        assert_eq!(qt_key_name("shift"), None);
-    }
-
-    /// What a key press records, with Shift really held or not.
-    fn recorded(key: &str, modifiers: Modifiers, shift_held: bool) -> Option<String> {
-        let keystroke = Keystroke {
-            modifiers,
-            key: key.to_owned(),
-            key_char: None,
-        };
-        Some(
-            PressedKey::of(&keystroke, shift_held)?
-                .press()
-                .combo()
-                .to_string(),
-        )
-    }
-
-    #[test]
-    fn key_presses_are_written_like_qt() {
-        let ctrl = Modifiers::control();
-        let recorded = |key: &str, modifiers, shift| recorded(key, modifiers, shift).unwrap();
-        assert_eq!(recorded("a", ctrl, false), "Ctrl+A");
-        assert_eq!(recorded("enter", Modifiers::none(), false), "Return");
-        assert_eq!(recorded("escape", Modifiers::none(), false), "Esc");
-        assert_eq!(recorded("f5", Modifiers::none(), false), "F5");
-        assert_eq!(
-            recorded("pageup", Modifiers::control_shift(), true),
-            "Ctrl+Shift+PgUp"
-        );
-    }
-
-    #[test]
-    fn a_sign_typed_with_shift_keeps_the_shift() {
-        // GPUI drops the Shift that made the sign.
-        assert_eq!(
-            recorded("|", Modifiers::none(), true).as_deref(),
-            Some("Shift+|")
-        );
-        assert_eq!(
-            recorded("+", Modifiers::control(), true).as_deref(),
-            Some("Ctrl+Shift++")
-        );
-        assert_eq!(
-            recorded("+", Modifiers::control(), false).as_deref(),
-            Some("Ctrl++")
-        );
-        let unconverted = Keystroke {
-            modifiers: Modifiers::shift(),
-            key: "\\".to_owned(),
-            key_char: Some("|".to_owned()),
-        };
-        let key = PressedKey::of(&unconverted, true).unwrap();
-        assert_eq!(key.press().combo().to_string(), "Shift+|");
-    }
-
-    #[test]
-    fn keys_that_cannot_be_hotkeys() {
-        assert_eq!(recorded("a", Modifiers::command(), false), None);
-        assert_eq!(recorded("shift", Modifiers::shift(), true), None);
     }
 }

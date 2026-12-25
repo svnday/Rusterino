@@ -64,6 +64,14 @@ impl ThreadDialog {
         }
     }
 
+    pub(super) fn input(&self) -> Entity<ChatInput> {
+        self.input.clone()
+    }
+
+    pub(super) fn toggle_pinned(&mut self) {
+        self.pinned = !self.pinned;
+    }
+
     pub(super) fn selection_mut(&mut self) -> &mut LocalSelection {
         &mut self.selection
     }
@@ -95,7 +103,8 @@ impl ChatWindow {
             return;
         };
         let id = self.dialogs.next_id();
-        let input = cx.new(|cx| ChatInput::new(self.input_colors(), cx));
+        let hotkeys = self.hotkeys.input.clone();
+        let input = cx.new(|cx| ChatInput::message_box(self.input_colors(), hotkeys, cx));
         let submitted = cx.subscribe(&input, move |this, _, Submit(text), cx| {
             let text = text.clone();
             this.send_thread_reply(id, &text, cx);
@@ -154,6 +163,10 @@ impl ChatWindow {
         match event {
             InputEvent::Edited => thread.tab = None,
             InputEvent::Copy => self.copy_dialog_selection(id, cx),
+            InputEvent::SendAndKeep => {
+                let text = thread.input.read(cx).text().to_owned();
+                self.send_thread_reply(id, &text, cx);
+            }
             InputEvent::Complete(forward) => {
                 let Some(channel) = self.session.state.channel(&thread.channel) else {
                     return;
@@ -308,7 +321,7 @@ impl ChatWindow {
                             .tooltip(self.tip("Pin window"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(Dialog::Thread(t)) = this.dialogs.get_mut(id) {
-                                    t.pinned = !t.pinned;
+                                    t.toggle_pinned();
                                     cx.notify();
                                 }
                             })),

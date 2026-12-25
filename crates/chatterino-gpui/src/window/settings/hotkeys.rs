@@ -26,10 +26,10 @@ use gpui::{
     prelude::*, px, rgba,
 };
 
-use super::super::hotkeys::PressedKey;
 use super::SettingsWindow;
 use super::widgets::{color, *};
 use crate::input::{Cancelled, ChatInput, InputColors, Submit};
+use crate::pressed_key::PressedKey;
 
 /// What is being recorded into.
 #[derive(Clone, Copy, PartialEq, Eq)]

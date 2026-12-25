@@ -11,12 +11,15 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AnyView, AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyDownEvent,
+    AnyElement, AnyView, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
     SharedString, Subscription, WeakEntity, Window, WindowBounds, WindowOptions, div, point,
     prelude::*, px, size,
 };
 
 use chatterino_core::layout::SplitId;
+
+use chatterino_session::hotkeys::{Pressed, Sequence};
+use chatterino_session::user_card::CardAction;
 
 use super::ChatWindow;
 use super::chatter_list::ChatterListDialog;
@@ -24,7 +27,9 @@ use super::followed::FollowedDialog;
 use super::reply_thread::ThreadDialog;
 use super::search::SearchDialog;
 use super::user_card::CardDialog;
+use crate::input::ChatInput;
 use crate::message::theme_color;
+use crate::pressed_key::PressedKey;
 
 /// What a dialog window shows.
 pub(super) enum Dialog {
@@ -84,6 +89,14 @@ impl Dialogs {
         self.next_id
     }
 
+    /// The message boxes of the open reply threads.
+    pub(super) fn thread_inputs(&self) -> impl Iterator<Item = Entity<ChatInput>> {
+        self.open.values().filter_map(|open| match &open.dialog {
+            Dialog::Thread(thread) => Some(thread.input()),
+            _ => None,
+        })
+    }
+
     pub(super) fn get_mut(&mut self, id: u64) -> Option<&mut Dialog> {
         self.open.get_mut(&id).map(|open| &mut open.dialog)
     }
@@ -96,6 +109,8 @@ pub(super) struct DialogRoot {
     id: u64,
     focus: FocusHandle,
     focused: bool,
+    /// The popup window hotkeys' keys pressed so far.
+    sequence: Sequence,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -140,7 +155,45 @@ impl DialogRoot {
             id,
             focus: cx.focus_handle(),
             focused: false,
+            sequence: Sequence::default(),
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// The popup window hotkeys (`UserInfoPopup`'s and
+    /// `ReplyThreadPopup`'s `addShortcuts`). Whether the key was one.
+    fn popup_hotkey(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let shift = window.modifiers().shift;
+        let Some(key) = PressedKey::of(&event.keystroke, shift).filter(|_| !event.is_held) else {
+            return false;
+        };
+        // What is typed in one of its text fields is only text.
+        if key.press().types_text() && !self.focus.is_focused(window) {
+            return false;
+        }
+        let (id, sequence) = (self.id, &mut self.sequence);
+        let pressed = self.main.update(cx, |main, cx| {
+            if !main.dialog_takes_hotkeys(id) {
+                return Pressed::Nothing;
+            }
+            let pressed = sequence.press(&main.hotkeys.popup, key.press());
+            if let Pressed::Hotkeys(found) = &pressed {
+                for hotkey in found {
+                    main.dialog_hotkey(id, &hotkey.action, &hotkey.arguments, cx);
+                }
+            }
+            pressed
+        });
+        match pressed {
+            // Escape has more to close than the window.
+            Ok(Pressed::Hotkeys(found)) => found.iter().any(|h| h.action != "delete"),
+            Ok(Pressed::Part) => true,
+            _ => false,
         }
     }
 }
@@ -185,6 +238,10 @@ impl Render for DialogRoot {
                     let _ = this
                         .main
                         .update(cx, |main, cx| main.copy_dialog_selection(id, cx));
+                    return;
+                }
+                if this.popup_hotkey(event, window, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 if event.keystroke.key != "escape" {
@@ -361,6 +418,37 @@ impl ChatWindow {
 
     /// Escape in a dialog: `true` closes it, unless something inside it
     /// takes the key first.
+    /// Not while a card asks something: only its answer counts then.
+    fn dialog_takes_hotkeys(&self, id: u64) -> bool {
+        match self.dialogs.open.get(&id).map(|open| &open.dialog) {
+            Some(Dialog::UserCard(card)) => !card.asking(),
+            Some(Dialog::Thread(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn dialog_hotkey(
+        &mut self,
+        id: u64,
+        action: &str,
+        arguments: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        match (action, self.dialogs.get_mut(id)) {
+            ("pin", Some(Dialog::UserCard(card))) => card.toggle_pinned(),
+            ("pin", Some(Dialog::Thread(thread))) => thread.toggle_pinned(),
+            ("execModeratorAction", Some(Dialog::UserCard(card))) => {
+                match self.session.card_hotkey(card.info(), arguments) {
+                    Ok(CardAction::ConfirmBan) => card.ask_ban(),
+                    Ok(action) => self.card_action(action, cx),
+                    Err(err) => tracing::warn!("{err}"),
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
     fn dialog_escape(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
         // A message's menu closes first.
         if self.menu.as_ref().is_some_and(|m| m.dialog == Some(id)) {

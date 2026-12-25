@@ -1,4 +1,4 @@
-//! The stored window and split hotkeys as actions, for any renderer:
+//! The stored hotkeys as actions, for any renderer:
 //! which hotkey a key press is, and what it asks for. Each renderer
 //! turns its key events into Qt key names and carries the actions out.
 
@@ -74,13 +74,12 @@ pub const SPLIT_ACTIONS: &[&str] = &[
     "runCommand",
 ];
 
-/// The window and split hotkeys bound to one key press.
-pub fn single_key(hotkeys: &Hotkeys) -> Vec<Hotkey> {
+/// The hotkeys of some categories.
+pub fn of_categories(hotkeys: &Hotkeys, categories: &[Category]) -> Vec<Hotkey> {
     hotkeys
         .all()
         .iter()
-        .filter(|h| h.key_sequence.0.len() == 1)
-        .filter(|h| matches!(h.category, Category::Window | Category::Split))
+        .filter(|h| categories.contains(&h.category))
         .cloned()
         .collect()
 }
@@ -120,6 +119,86 @@ pub fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
     }
 }
 
+/// What a hotkey of the message box asks for (`SplitInput::addShortcuts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputHotkey {
+    /// `sendMessage`; with `keepInput` the text stays in the box.
+    Send {
+        keep_input: bool,
+    },
+    OpenEmotes,
+    CancelReply,
+    /// `selectReplyTarget`: `older` or `newer`.
+    SelectReplyTarget {
+        older: bool,
+    },
+    PreviousMessage,
+    NextMessage,
+    CursorToStart {
+        select: bool,
+    },
+    CursorToEnd {
+        select: bool,
+    },
+    /// `copy` with `splitInput` or `auto`: the box's selected text, or
+    /// else the chat's.
+    Copy,
+    /// `copy` with `split`: the chat's selected text.
+    CopyFromChat,
+    Paste,
+    Clear,
+    SelectAll,
+    SelectWord,
+    /// `incremental-search-history <forward/backward> <loop/noloop>`.
+    SearchHistory {
+        backwards: bool,
+        loop_around: bool,
+    },
+}
+
+/// What a message box hotkey asks for. `None` for one with a wrong
+/// argument, and for `undo` and `redo`: the boxes can't do them on request.
+pub fn input_hotkey(hotkey: &Hotkey) -> Option<InputHotkey> {
+    if hotkey.category != Category::SplitInput {
+        return None;
+    }
+    let arg = |n: usize| hotkey.arguments.get(n).map(String::as_str);
+    let select = || match arg(0) {
+        Some("withSelection") => Some(true),
+        Some("withoutSelection") => Some(false),
+        _ => None,
+    };
+    Some(match hotkey.action.as_str() {
+        "sendMessage" => InputHotkey::Send {
+            keep_input: hotkey.arguments.iter().any(|a| a == "keepInput"),
+        },
+        "openEmotesPopup" => InputHotkey::OpenEmotes,
+        "cancelReply" => InputHotkey::CancelReply,
+        "selectReplyTarget" => InputHotkey::SelectReplyTarget {
+            older: match arg(0) {
+                Some("older") => true,
+                Some("newer") => false,
+                _ => return None,
+            },
+        },
+        "previousMessage" => InputHotkey::PreviousMessage,
+        "nextMessage" => InputHotkey::NextMessage,
+        "cursorToStart" => InputHotkey::CursorToStart { select: select()? },
+        "cursorToEnd" => InputHotkey::CursorToEnd { select: select()? },
+        "copy" if arg(0) == Some("split") => InputHotkey::CopyFromChat,
+        "copy" => InputHotkey::Copy,
+        "paste" => InputHotkey::Paste,
+        "clear" => InputHotkey::Clear,
+        "selectAll" => InputHotkey::SelectAll,
+        "selectWord" => InputHotkey::SelectWord,
+        "incremental-search-history" => InputHotkey::SearchHistory {
+            backwards: arg(0) == Some("backward"),
+            loop_around: arg(1) == Some("loop"),
+        },
+        _ => return None,
+    })
+}
+
 /// The text a `runCommand` hotkey runs as if it was typed, with its
 /// variables filled in. `input` is what's in the split's input box.
 pub fn command_line(arguments: &[String], env: &CommandEnv, input: &str) -> Option<String> {
@@ -143,6 +222,11 @@ pub struct Press<'a> {
 }
 
 impl Press<'_> {
+    /// Whether a text field would write it.
+    pub fn types_text(&self) -> bool {
+        !self.ctrl && !self.alt && (self.key.chars().count() == 1 || self.key == "Space")
+    }
+
     /// The press as a hotkey records it.
     pub fn combo(&self) -> KeyCombo {
         KeyCombo {
@@ -174,27 +258,71 @@ pub fn combo_matches(combo: &KeyCombo, press: Press) -> bool {
 
 /// The actions of the hotkeys a key press is.
 pub fn pressed(hotkeys: &[Hotkey], press: Press) -> Vec<WindowAction> {
-    hotkeys
-        .iter()
-        .filter(|h| {
-            h.key_sequence
-                .0
-                .first()
-                .is_some_and(|combo| combo_matches(combo, press))
-        })
-        .filter_map(action_of)
-        .collect()
+    match Sequence::default().press(hotkeys, press) {
+        Pressed::Hotkeys(found) => found.iter().filter_map(action_of).collect(),
+        _ => Vec::new(),
+    }
 }
 
-/// The popup window hotkeys (`HotkeyCategory::PopupWindow`) bound to one
-/// key press that a key press is: each one's action and arguments.
-pub fn popup_pressed<'a>(hotkeys: &'a [Hotkey], press: Press) -> Vec<(&'a str, &'a [String])> {
-    hotkeys
-        .iter()
-        .filter(|h| h.category == Category::PopupWindow && h.key_sequence.0.len() == 1)
-        .filter(|h| combo_matches(&h.key_sequence.0[0], press))
-        .map(|h| (h.action.as_str(), h.arguments.as_slice()))
-        .collect()
+/// Follows hotkeys of several key presses in a row (`Ctrl+K, Ctrl+T`), as
+/// `QShortcutMap` does.
+#[derive(Debug, Default)]
+pub struct Sequence {
+    /// The hotkeys whose first `at` presses were made.
+    begun: Vec<Hotkey>,
+    at: usize,
+}
+
+/// What a key press is among some hotkeys.
+#[derive(Debug, PartialEq)]
+pub enum Pressed {
+    /// It is these hotkeys, or their last key.
+    Hotkeys(Vec<Hotkey>),
+    /// It is a part of a longer one. Nothing else gets the key.
+    Part,
+    Nothing,
+}
+
+impl Sequence {
+    /// The next key press. One that goes on with nothing ends what was
+    /// begun, and is used up with it.
+    pub fn press(&mut self, hotkeys: &[Hotkey], press: Press) -> Pressed {
+        let begun = std::mem::take(&mut self.begun);
+        let at = std::mem::take(&mut self.at);
+        let from = if at == 0 { hotkeys } else { &begun };
+        let matching = from.iter().filter(|h| {
+            let combo = h.key_sequence.0.get(at);
+            combo.is_some_and(|combo| combo_matches(combo, press))
+        });
+        let (done, longer): (Vec<_>, Vec<_>) =
+            matching.partition(|h| h.key_sequence.0.len() == at + 1);
+        if !done.is_empty() {
+            return Pressed::Hotkeys(done.into_iter().cloned().collect());
+        }
+        if !longer.is_empty() {
+            self.begun = longer.into_iter().cloned().collect();
+            self.at = at + 1;
+            return Pressed::Part;
+        }
+        if at > 0 {
+            Pressed::Part
+        } else {
+            Pressed::Nothing
+        }
+    }
+
+    /// The next key press in a message box. Shift+Enter without a hotkey
+    /// of its own is Enter: it is meant to be one of the defaults, but
+    /// `tryAddDefault` drops it, as its name is taken.
+    pub fn press_in_box(&mut self, hotkeys: &[Hotkey], press: Press) -> Pressed {
+        match self.press(hotkeys, press) {
+            Pressed::Nothing if press.shift && press.key == "Return" => {
+                let shift = false;
+                self.press(hotkeys, Press { shift, ..press })
+            }
+            pressed => pressed,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -236,14 +364,79 @@ mod tests {
         assert!(!is("Ctrl+T", press("T", true, true)));
     }
 
+    /// The names of the hotkeys that ran after each press.
+    fn run(hotkeys: &[Hotkey], presses: &[Press]) -> Vec<Option<Vec<String>>> {
+        let mut sequence = Sequence::default();
+        let names = |found: Pressed| match found {
+            Pressed::Hotkeys(h) => Some(h.into_iter().map(|h| h.name).collect()),
+            Pressed::Part => Some(Vec::new()),
+            Pressed::Nothing => None,
+        };
+        presses
+            .iter()
+            .map(|p| names(sequence.press(hotkeys, *p)))
+            .collect()
+    }
+
+    #[test]
+    fn hotkeys_of_two_presses_run_after_the_second() {
+        let hotkey = |keys: &str| Hotkey::new(Category::Window, keys, "newTab", &[], keys);
+        let hotkeys = [hotkey("Ctrl+K, Ctrl+T"), hotkey("Ctrl+K, X"), hotkey("F2")];
+        let (k, t) = (press("K", true, false), press("T", true, false));
+        let x = press("X", false, false);
+        let f2 = press("F2", false, false);
+        let ran = |name: &str| Some(vec![name.to_owned()]);
+        let part = Some(Vec::new());
+        assert_eq!(
+            run(&hotkeys, &[k, t, k, x, t]),
+            [
+                part.clone(),
+                ran("Ctrl+K, Ctrl+T"),
+                part.clone(),
+                ran("Ctrl+K, X"),
+                None
+            ]
+        );
+        // The wrong second key ends it, and does nothing itself.
+        assert_eq!(run(&hotkeys, &[k, f2, f2]), [part.clone(), part, ran("F2")]);
+        assert_eq!(run(&hotkeys, &[x, t]), [None, None]);
+    }
+
+    /// Everything the Hotkeys page lists for the message box by default
+    /// is something the box does.
+    #[test]
+    fn default_input_hotkeys_are_known() {
+        let mut settings = chatterino_settings::Settings::in_memory();
+        let hotkeys = of_categories(&Hotkeys::load(&mut settings), &[Category::SplitInput]);
+        assert!(hotkeys.iter().all(|h| input_hotkey(h).is_some()));
+        let of = |press| match Sequence::default().press_in_box(&hotkeys, press) {
+            Pressed::Hotkeys(found) => found.iter().find_map(input_hotkey),
+            _ => None,
+        };
+        let send = |keep_input| Some(InputHotkey::Send { keep_input });
+        assert_eq!(of(press("Return", false, false)), send(false));
+        assert_eq!(of(press("Return", false, true)), send(false));
+        assert_eq!(of(press("Return", true, false)), send(true));
+        assert_eq!(of(press("Return", true, true)), send(true));
+        assert_eq!(
+            of(press("Up", false, false)),
+            Some(InputHotkey::PreviousMessage)
+        );
+        let older = InputHotkey::SelectReplyTarget { older: true };
+        assert_eq!(of(press("Up", true, false)), Some(older));
+        assert_eq!(of(press("a", false, false)), None);
+    }
+
     #[test]
     fn popup_hotkeys_match_their_key() {
         let mut settings = chatterino_settings::Settings::in_memory();
-        let hotkeys = Hotkeys::load(&mut settings).all().to_vec();
-        let escape = press("Esc", false, false);
-        let pressed = popup_pressed(&hotkeys, escape);
-        assert!(pressed.iter().any(|(action, _)| *action == "delete"));
-        assert!(popup_pressed(&hotkeys, press("Esc", true, false)).is_empty());
+        let hotkeys = of_categories(&Hotkeys::load(&mut settings), &[Category::PopupWindow]);
+        let pressed = |press| match Sequence::default().press(&hotkeys, press) {
+            Pressed::Hotkeys(found) => found.into_iter().map(|h| h.action).collect(),
+            _ => Vec::new(),
+        };
+        assert!(pressed(press("Esc", false, false)).contains(&"delete".to_owned()));
+        assert!(pressed(press("Esc", true, false)).is_empty());
     }
 
     #[test]
@@ -267,26 +460,28 @@ mod tests {
     #[test]
     fn default_hotkeys_become_actions() {
         let mut settings = chatterino_settings::Settings::in_memory();
-        let hotkeys = single_key(&Hotkeys::load(&mut settings));
+        let loaded = Hotkeys::load(&mut settings);
+        let hotkeys = of_categories(&loaded, &[Category::Window, Category::Split]);
+        let pressed = |press| match Sequence::default().press(&hotkeys, press) {
+            Pressed::Hotkeys(found) => found.iter().filter_map(action_of).collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(pressed(press("t", true, true)), [WindowAction::NewTab]);
         assert_eq!(
-            pressed(&hotkeys, press("t", true, true)),
-            [WindowAction::NewTab]
-        );
-        assert_eq!(
-            pressed(&hotkeys, press("1", true, false)),
+            pressed(press("1", true, false)),
             [WindowAction::OpenTab("0".to_owned())]
         );
         assert_eq!(
-            pressed(&hotkeys, press("PgUp", false, false)),
+            pressed(press("PgUp", false, false)),
             [WindowAction::Split(
                 "scrollPage".to_owned(),
                 vec!["up".to_owned()]
             )]
         );
         assert_eq!(
-            pressed(&hotkeys, press("F5", false, false)),
+            pressed(press("F5", false, false)),
             [WindowAction::ReloadEmotes(None)]
         );
-        assert!(pressed(&hotkeys, press("t", false, false)).is_empty());
+        assert!(pressed(press("t", false, false)).is_empty());
     }
 }
