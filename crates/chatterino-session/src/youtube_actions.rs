@@ -49,6 +49,25 @@ pub struct Target {
     pub author_id: String,
     pub text: String,
     pub time: DateTime<Utc>,
+    /// The split has another message that can be taken for this one
+    /// ([`Self::looks_like`]).
+    pub has_twin: bool,
+}
+
+/// How far off the official time of a message can be: the two APIs may round
+/// differently.
+const NEAR: TimeDelta = TimeDelta::seconds(2);
+
+impl Target {
+    /// Whether `text`, written at `time` by the same person, can be taken for
+    /// this message. The official times of both can be off.
+    pub fn looks_like(&self, text: &str, time: DateTime<Utc>) -> bool {
+        (time - self.time).abs() <= NEAR * 2 && same_words(text, &self.text)
+    }
+}
+
+fn same_words(a: &str, b: &str) -> bool {
+    a.split_whitespace().eq(b.split_whitespace())
 }
 
 /// What an action came to.
@@ -467,29 +486,23 @@ fn is_unknown_id(error: &Error) -> bool {
     matches!(error.kind, ErrorKind::NotFound | ErrorKind::Other)
 }
 
-/// `target` among the official API's messages. Never a guess: the author
-/// has to be the same, and either the text or the exact time too.
+/// `target` among the official API's messages. Never a guess: the author has
+/// to be the same, and the exact time too, or the text of only this message.
+/// The one meant can be gone from the list while one like it is there.
 fn find<'a>(target: &Target, recent: &'a [LiveMessage]) -> Option<&'a LiveMessage> {
-    /// The two APIs may round differently.
-    const NEAR: TimeDelta = TimeDelta::seconds(2);
     /// Nobody sends two messages this close to each other. The text can
     /// differ: each API has its own way to write emojis.
     const SAME: TimeDelta = TimeDelta::milliseconds(20);
-    let words = |text: &str| {
-        text.split_whitespace()
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    let text = words(&target.text);
-    recent
-        .iter()
-        .filter(|m| m.author_id == target.author_id)
-        .map(|m| (m, (m.published - target.time).abs()))
-        .filter(|(m, off)| {
-            m.id == target.id || *off <= SAME || (*off <= NEAR && words(&m.text) == text)
-        })
-        .min_by_key(|(m, off)| (m.id != target.id, *off))
-        .map(|(m, _)| m)
+    let off = |m: &LiveMessage| (m.published - target.time).abs();
+    let theirs = || recent.iter().filter(|m| m.author_id == target.author_id);
+    let exact = theirs()
+        .filter(|m| m.id == target.id || off(m) <= SAME)
+        .min_by_key(|m| (m.id != target.id, off(m)));
+    if exact.is_some() || target.has_twin {
+        return exact;
+    }
+    let mut similar = theirs().filter(|m| off(m) <= NEAR && same_words(&m.text, &target.text));
+    similar.next().filter(|_| similar.next().is_none())
 }
 
 /// Whose ban a [`Record`] is about: by the channel ID each has.
@@ -1092,6 +1105,7 @@ mod tests {
             author_id: VIEWER.to_owned(),
             text: text.to_owned(),
             time: at(0),
+            has_twin: false,
         }
     }
 
@@ -1128,6 +1142,43 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_not_deleted_for_its_twin() {
+        // The one meant is gone already; another one reads the same.
+        let test = Test::new("twin", |line, _| {
+            video(line).unwrap_or_else(|| match line {
+                "DELETE liveChat/messages?id=web-id" => error(404, "liveChatMessageNotFound"),
+                l if l.starts_with("DELETE") => (204, String::new()),
+                _ => {
+                    let time = at(1_000).to_rfc3339();
+                    let message = format!(
+                        r#"{{"items":[{{"id":"twin","snippet":{{"authorChannelId":"{VIEWER}",
+                        "publishedAt":"{time}","displayMessage":"hi there"}}}}]}}"#
+                    );
+                    (200, message)
+                }
+            })
+        });
+        let mut actions = test.actions();
+        let with_twin = Target {
+            has_twin: true,
+            ..target("hi there")
+        };
+        for _ in 0..2 {
+            actions.delete(&test.youtube, &chat(), with_twin.clone());
+            let (what, error) = failure(&mut actions);
+            assert_eq!(what, "The message wasn't deleted");
+            assert!(error.message.starts_with("YouTube can't find it any more"));
+        }
+        let requests = test.requests();
+        let tried = |id: &str| {
+            let start = format!("DELETE liveChat/messages?id={id} ");
+            requests.iter().filter(|r| r.starts_with(&start)).count()
+        };
+        // It says nothing about how the IDs are.
+        assert_eq!((tried("web-id"), tried("twin")), (2, 0), "{requests:?}");
+    }
+
+    #[test]
     fn a_delete_that_may_have_worked_is_not_tried_again() {
         let test = Test::new("maybe", |_, _| error(503, "backendError"));
         let mut actions = test.actions();
@@ -1155,14 +1206,22 @@ mod tests {
             ]),
             None
         );
-        // The same text twice: the one closer in time.
-        assert_eq!(
-            found(&[
-                message("1", VIEWER, 1_500, "gg :wave:"),
-                message("2", VIEWER, 300, "gg :wave:"),
-            ]),
-            Some("2".to_owned())
-        );
+        // The same text twice: only the one at the same moment.
+        let first = message("1", VIEWER, 1_500, "gg :wave:");
+        let second = |millis| message("2", VIEWER, millis, "gg :wave:");
+        assert_eq!(found(&[first.clone(), second(300)]), None);
+        assert_eq!(found(&[first, second(15)]), Some("2".to_owned()));
+        // The split has another one like it, which YouTube's list may have
+        // instead of the one meant.
+        let with_twin = Target {
+            has_twin: true,
+            ..target("gg :wave:")
+        };
+        assert_eq!(find(&with_twin, &[second(300)]), None);
+        for exact in [second(15), message("web-id", VIEWER, 300, "gg :wave:")] {
+            let list = [exact];
+            assert_eq!(find(&with_twin, &list), Some(&list[0]));
+        }
         // Written differently, but at the same moment.
         assert_eq!(
             found(&[message("1", VIEWER, 0, "gg \u{1f44b}")]),

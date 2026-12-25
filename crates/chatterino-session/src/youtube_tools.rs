@@ -200,12 +200,14 @@ impl Session {
                 .ban(&youtube, &chat, person)
                 .map_err(|Busy| busy(person)),
             Ask::Delete(id) => {
-                let message = self.state.channel(key).and_then(|c| c.look_up_message(id));
+                let channel = self.state.channel(key);
+                let message = channel.and_then(|c| c.look_up_message(id));
+                let found = channel.zip(message.as_deref());
                 // The same words again would look like it now.
-                if youtube_message::is_gone(&self.state, key, id) {
+                if found.is_some_and(|(channel, message)| channel.is_taken_away(message)) {
                     return Err("That message is gone already, so nothing was done.".to_owned());
                 }
-                let target = message.as_deref().and_then(target);
+                let target = found.and_then(|(channel, message)| target(channel, message, id));
                 let target =
                     target.ok_or("That message isn't in this chat, so nothing was done.")?;
                 actions.delete(&youtube, &chat, target);
@@ -393,14 +395,23 @@ fn busy(person: &Person) -> String {
     )
 }
 
-/// What deleting `message` takes.
-fn target(message: &Message) -> Option<Target> {
-    Some(Target {
-        id: message.id.as_ref()?.to_string(),
-        author_id: message.user_id()?.to_owned(),
+/// What deleting the message with the ID `id` in `channel` takes.
+fn target(channel: &Channel, message: &Message, id: &str) -> Option<Target> {
+    let author_id = message.user_id()?;
+    let mut target = Target {
+        id: id.to_owned(),
+        author_id: author_id.to_owned(),
         text: message.text.to_string(),
         time: message.time.with_timezone(&Utc),
-    })
+        has_twin: false,
+    };
+    // YouTube only knows the latest ones, so none on disk.
+    target.has_twin = channel.messages.iter().any(|other| {
+        other.user_id() == Some(author_id)
+            && !other.has_id(id)
+            && target.looks_like(&other.text, other.time.with_timezone(&Utc))
+    });
+    Some(target)
 }
 
 /// The tools for someone in a chat that is `live` or not. `page` is where to
@@ -478,6 +489,31 @@ mod tests {
         assert!(sendable(None, &"ü".repeat(MAX_MESSAGE)).is_ok());
         assert!(sendable(None, &"ü".repeat(MAX_MESSAGE + 1)).is_err());
         assert!(sendable(Some("Al"), &"ü".repeat(MAX_MESSAGE)).is_err());
+    }
+
+    #[test]
+    fn a_message_to_delete_knows_of_others_like_it() {
+        let start = Local::now();
+        let mut channel = Channel::new("youtube:@early");
+        for (id, author, millis, text) in [
+            ("1", "UCa", 0, "buy followers"),
+            ("2", "UCa", 3_000, "buy  followers "),
+            ("3", "UCb", 3_000, "buy followers"),
+            ("4", "UCa", 3_500, "hi"),
+            ("5", "UCa", 9_000, "buy followers"),
+        ] {
+            let mut message = Message::system(text);
+            message.id = Some(id.into());
+            message.set_sender(None, "Someone", Some(author));
+            message.time = start + chrono::TimeDelta::milliseconds(millis);
+            channel.push(message);
+        }
+        let target = |id| target(&channel, &*channel.find_message(id)?, id);
+        let has_twin = |id| target(id).unwrap().has_twin;
+        let twins = ["1", "2", "3", "4", "5"].map(has_twin);
+        assert_eq!(twins, [true, true, false, false, false]);
+        assert_eq!(target("2").unwrap().author_id, "UCa");
+        assert_eq!(target("6"), None);
     }
 
     #[test]
