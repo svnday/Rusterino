@@ -511,9 +511,9 @@ impl ChatWindow {
         let Some(index) = self.tab_uid_index(uid) else {
             return;
         };
+        self.session.forget_ended_group_colors();
         if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
-            self.window_mut().tabs[index].group = group;
-            tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
+            tab_groups::set_group_in_place(&mut self.window_mut().tabs, index, group);
         } else {
             tab_groups::set_group(&mut self.window_mut().tabs, index, group);
         }
@@ -566,16 +566,12 @@ impl ChatWindow {
         let Some(from) = self.group_name(group) else {
             return;
         };
-        let window = self.window().uid.0;
-        if tab_groups::rename_group(&mut self.window_mut().tabs, &from, text) {
-            let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-            let new = tab_groups::rename_group_color(&saved, &from, text);
-            self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
-            if let Some(expanded) = self.notebook.expanded.get_mut(&window)
-                && expanded.remove(&from)
-            {
-                expanded.insert(text.trim().to_owned());
-            }
+        let window = self.window().uid;
+        if self.session.rename_tab_group(window, &from, text)
+            && let Some(expanded) = self.notebook.expanded.get_mut(&window.0)
+            && expanded.remove(&from)
+        {
+            expanded.insert(text.trim().to_owned());
         }
     }
 

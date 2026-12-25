@@ -858,6 +858,9 @@ impl ChatterinoApp {
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             let dropped = self.notebook.drop.take();
+            if dropped.is_some() {
+                self.session.forget_ended_group_colors();
+            }
             if let (Some((dragged, _)), Some((drop, _))) = (&self.notebook.dragging, dropped)
                 && !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT)
             {
@@ -1070,6 +1073,7 @@ impl ChatterinoApp {
                     });
             });
         if group {
+            self.session.forget_ended_group_colors();
             tab_groups::group_many(&mut self.window_mut().tabs, &picks);
         }
         if ungroup {
@@ -1469,9 +1473,9 @@ impl ChatterinoApp {
         let visible = self.visible_tabs();
         let was_selected = self.window().tabs[index].selected;
         let next = nb::selection_after_remove(&visible, index);
-        let uid = self.window_mut().tabs.remove(index).uid.0;
-        // A group left with one tab ends.
-        tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
+        let uid = tab_groups::remove_tab(&mut self.window_mut().tabs, index)
+            .uid
+            .0;
         self.tab_history.remove_page(uid);
         let window = self.window_mut();
         // The Rust layout always keeps one tab.
@@ -1580,19 +1584,12 @@ impl ChatterinoApp {
                             }
                         }
                         RenameTarget::Group(from) => {
-                            if tab_groups::rename_group(
-                                &mut self.window_mut().tabs,
-                                &from,
-                                &rename.text,
-                            ) {
-                                let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-                                let new =
-                                    tab_groups::rename_group_color(&saved, &from, &rename.text);
-                                self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
-                                if self.notebook.expanded.remove(&from) {
-                                    let to = rename.text.trim().to_owned();
-                                    self.notebook.expanded.insert(to);
-                                }
+                            let window = self.window().uid;
+                            if self.session.rename_tab_group(window, &from, &rename.text)
+                                && self.notebook.expanded.remove(&from)
+                            {
+                                let to = rename.text.trim().to_owned();
+                                self.notebook.expanded.insert(to);
                             }
                         }
                         RenameTarget::NewGroup(uid) => {
@@ -2301,10 +2298,10 @@ impl ChatterinoApp {
         let Some(index) = self.tab_index_of(uid) else {
             return;
         };
+        self.session.forget_ended_group_colors();
         // A locked layout keeps the tab where it is.
         if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
-            self.window_mut().tabs[index].group = group;
-            tab_groups::dissolve_lone_groups(&mut self.window_mut().tabs);
+            tab_groups::set_group_in_place(&mut self.window_mut().tabs, index, group);
             return;
         }
         tab_groups::set_group(&mut self.window_mut().tabs, index, group);

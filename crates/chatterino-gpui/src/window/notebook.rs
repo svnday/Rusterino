@@ -863,6 +863,7 @@ impl ChatWindow {
             .child(SharedString::from(format!("{} chats picked", picks.len())))
             .child(button("multi-group", "Group them").on_click(cx.listener(
                 move |this, _, _, cx| {
+                    this.session.forget_ended_group_colors();
                     tab_groups::group_many(&mut this.window_mut().tabs, &group_picks);
                     this.notebook.multi = None;
                     this.session.save_layout();
@@ -1411,6 +1412,7 @@ impl ChatWindow {
             }
             return true;
         }
+        self.session.forget_ended_group_colors();
         let out_of_panel = drag.from_panel && !self.on_panel(drag.window, pos);
         let over_tab = self
             .notebook

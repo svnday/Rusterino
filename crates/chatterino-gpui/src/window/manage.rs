@@ -5,6 +5,7 @@
 
 use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
 use chatterino_core::platform::{Platform, split_key};
+use chatterino_core::tab_groups;
 use chatterino_session::add_chat;
 use chatterino_session::room_modes::RoomMode;
 use chatterino_session::youtube::Tone;
@@ -101,9 +102,7 @@ pub(super) fn close_tab(window: &mut layout::Window, index: usize) {
     if index >= window.tabs.len() {
         return;
     }
-    let was_selected = window.tabs.remove(index).selected;
-    // A group left with one tab ends.
-    chatterino_core::tab_groups::dissolve_lone_groups(&mut window.tabs);
+    let was_selected = tab_groups::remove_tab(&mut window.tabs, index).selected;
     if window.tabs.is_empty() {
         window.tabs.push(Tab::new(SplitTree::default()));
     }
@@ -601,5 +600,14 @@ mod tests {
         assert_eq!(titles(&mut layout), [("one".to_owned(), true)]);
         close_tab(layout.main_window_mut(), 5);
         assert_eq!(layout.main_window_mut().tabs.len(), 1);
+    }
+
+    #[test]
+    fn closing_a_tab_leaves_other_groups() {
+        let (mut layout, _) = layout();
+        let window = layout.main_window_mut();
+        window.tabs[0].group = Some("new".to_owned());
+        close_tab(window, 1);
+        assert_eq!(window.tabs[0].group.as_deref(), Some("new"));
     }
 }
