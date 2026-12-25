@@ -139,15 +139,15 @@ if command -v xinput >/dev/null 2>&1; then
 fi
 
 # The main chat: a triple click picks the last message; Ctrl+C (the input
-# has the keys) copies it, time stamp first.
+# has the keys) copies it, without its time and name.
 for _ in 1 2 3 4 5 6; do
   clear_clipboard
   multi_click $((mx + mw / 2)) $((my + mh - 60)) 3
   copy
-  case "$(xclip -o -selection clipboard 2>/dev/null)" in *:*) break ;; esac
+  case "$(xclip -o -selection clipboard 2>/dev/null)" in *" "*) break ;; esac
   sleep 10
 done
-expect_clip "chat: triple click selects, Ctrl+C copies" ":"
+expect_clip "chat: triple click selects, Ctrl+C copies" " "
 
 # Search for one sender, so the list is short and sits at the bottom.
 click $((mx + mw / 2)) $((my + mh - 18))
@@ -174,7 +174,7 @@ expect_clip "search: drag selects and Ctrl+C copies" "NewViewer: hello everyone"
 clear_clipboard
 multi_click $((sx + 230)) "$row_y" 3
 copy
-expect_clip "search: triple click selects the message" "NewViewer: hello everyone, first time here"
+expect_clip "search: triple click selects the message" "hello everyone, first time here"
 
 # Double click: one word ("hello" starts right after the name).
 clear_clipboard
@@ -209,7 +209,7 @@ if [ -n "${card:-}" ]; then
   clear_clipboard
   multi_click $((cx + 230)) $((cy + ch - 14)) 3
   copy
-  expect_clip "user card: triple click selects, Ctrl+C copies" "NewViewer: hello everyone"
+  expect_clip "user card: triple click selects, Ctrl+C copies" "hello everyone, first time here"
 fi
 
 # Dragging a split, in a fresh app with its own folder and window layout.
@@ -476,7 +476,7 @@ click "$in_left" "$middle"
 clear_clipboard
 multi_click "$in_right" $((my + mh - 60)) 3
 copy
-expect_clip "focus: Ctrl+C copies the chat, not the box's old selection" ":"
+expect_clip "focus: Ctrl+C copies the chat, not the box's old selection" "focus line"
 expect_sent "focus: typing after it keeps the draft" right "draft and more" "and more"
 # The divider lies over the edges of both splits: resizing moves no keys.
 xdotool mousemove $((mx + mw / 2 - 3)) "$middle" mousedown 1; sleep 0.2
