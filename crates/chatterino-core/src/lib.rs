@@ -376,6 +376,8 @@ pub struct Channel {
     log: MessageLog,
     /// What `log.greyed_out` counted last, newest last.
     greyed_out: VecDeque<moderation::GreyedOut>,
+    /// `log.greyed_out` when `/mentions` was last told about it.
+    greyed_out_in_mentions: u64,
     /// What `log.removed` counted last, newest last: the number of the
     /// message, and that of the one in its place.
     removed: VecDeque<(u64, Option<u64>)>,
@@ -502,6 +504,7 @@ impl Channel {
             limit: limit.max(1),
             log: MessageLog::new(),
             greyed_out: VecDeque::new(),
+            greyed_out_in_mentions: 0,
             removed: VecDeque::new(),
             logger: None,
         }
@@ -2039,6 +2042,7 @@ impl ChatState {
                 if let Some(alert) = alert {
                     self.push_activity(alerts, &alert);
                 }
+                self.grey_out_mentions();
             }
         }
     }
@@ -2601,6 +2605,30 @@ mod tests {
         assert_eq!(chat.len(), 2, "similar messages are still stored");
         assert!(!chat[0].similar);
         assert!(chat[1].similar && chat[1].disabled);
+    }
+
+    #[test]
+    fn mentions_show_what_was_deleted_on_twitch() {
+        let mut state = ChatState::default();
+        state.set_login(Some("me"));
+        state.open("a");
+        state.open("b");
+        let mut apply = |line: &str| state.apply(&ClientEvent::Event(event(line)));
+        apply("@id=1 :bob!bob@bob PRIVMSG #a :hello me");
+        apply("@id=2 :bob!bob@bob PRIVMSG #a :me again");
+        apply("@id=3 :bob!bob@bob PRIVMSG #b :me too");
+        apply("@login=bob;target-msg-id=1 :tmi.twitch.tv CLEARMSG #a :hello me");
+        let shown = |state: &ChatState| -> Vec<(bool, bool)> {
+            let mentions = state.mentions.messages.iter();
+            mentions.map(|m| (m.disabled, m.deleted)).collect()
+        };
+        assert_eq!(
+            shown(&state),
+            [(true, true), (false, false), (false, false)]
+        );
+        let ban = "@ban-duration=600 :tmi.twitch.tv CLEARCHAT #a :bob";
+        state.apply(&ClientEvent::Event(event(ban)));
+        assert_eq!(shown(&state), [(true, true), (true, false), (false, false)]);
     }
 
     #[test]

@@ -774,7 +774,10 @@ impl crate::ChatState {
                 }
             }
             _ => match self.channel_mut(&login) {
-                Some(channel) => channel.apply_eventsub(kind, event, time, &options),
+                Some(channel) => {
+                    channel.apply_eventsub(kind, event, time, &options);
+                    self.grey_out_mentions();
+                }
                 None => {
                     tracing::debug!("{kind} event for broadcaster we're not interested in: {login}")
                 }
