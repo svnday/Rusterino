@@ -425,26 +425,29 @@ impl ChatWindow {
         }
     }
 
-    /// Before a window is drawn: its splits' rows are laid out anew (the
-    /// other windows' stay), and the rows of splits that are gone go too.
+    /// Before `split`'s rows are drawn: they are laid out anew, and those
+    /// that scrolled away don't report again.
+    ///
+    /// Not whenever the window is drawn: a chat that didn't change is then
+    /// drawn from GPUI's cache, and its rows report nothing.
+    pub(super) fn forget_rows(&self, split: SplitId) {
+        self.layouts.borrow_mut().retain(|(id, _), _| *id != split);
+    }
+
+    /// The rows of splits that are gone go too.
     pub(super) fn forget_layouts(&self) {
-        let ids = |tabs: &[chatterino_core::layout::Tab]| -> Vec<SplitId> {
-            tabs.iter()
-                .flat_map(|tab| tab.splits.splits())
-                .map(|split| split.id)
-                .collect()
-        };
-        let drawn = ids(&self.window().tabs);
         let all: std::collections::HashSet<SplitId> = self
             .session
             .layout
             .windows
             .iter()
-            .flat_map(|window| ids(&window.tabs))
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .map(|split| split.id)
             .collect();
         self.layouts
             .borrow_mut()
-            .retain(|(id, _), _| all.contains(id) && !drawn.contains(id));
+            .retain(|(id, _), _| all.contains(id));
     }
 
     /// Whether chat text is selected: a click that ends a drag over a
