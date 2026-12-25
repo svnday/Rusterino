@@ -1421,7 +1421,10 @@ impl ChatView {
                 });
                 // Lay out what's in view, keeping it still while real
                 // heights replace guesses.
-                let follow = viewport.max.y >= view.memory.total - 1.0;
+                // The bottom is where it was last frame: a view that got
+                // smaller since then still starts there.
+                let follow = viewport.max.y >= view.memory.total - 1.0
+                    || viewport.min.y >= view.last_max - 1.0;
                 let expanded = &view.expanded;
                 let settled = message_view::settle(
                     &mut view.index,
@@ -4981,6 +4984,64 @@ mod tests {
         assert!(!frames(&mut view, &old, 0.0));
         view.start_over(1);
         assert!(frames(&mut view, &youtube_chat(60), 0.0));
+    }
+
+    #[test]
+    fn a_chat_at_the_bottom_stays_there_when_its_size_or_the_zoom_changes() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut channel = Channel::with_limit("forsen", 100);
+        for i in 0..40 {
+            let words = "some words that wrap differently ".repeat(1 + i % 5);
+            channel.push(Message::system(&words));
+        }
+        // Whether the chat still shows its newest message once it is drawn
+        // smaller, after it was scrolled up by `wheel`.
+        let stays = |size: Vec2, zoom: f32, wheel: f32| {
+            let ctx = egui::Context::default();
+            let mut images = cost::test_images(&ctx, &rt, "cv-resize-test");
+            let badges = Badges::default();
+            let mut view = ChatView::default();
+            let mut time = 0.0;
+            let mut frames = |size: Vec2, wheel: f32| {
+                for _ in 0..10 {
+                    time += 0.1;
+                    let mut events = vec![egui::Event::PointerMoved(pos2(50.0, 50.0))];
+                    if wheel != 0.0 {
+                        events.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, wheel),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                            source: egui::MouseWheelSource::Unknown,
+                        });
+                    }
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+                    });
+                    out.textures_delta.clear();
+                }
+                view.views[&1].at_bottom.is_some()
+            };
+            let big = vec2(400.0, 300.0);
+            frames(big, 0.0);
+            assert_eq!(frames(big, wheel), wheel == 0.0);
+            ctx.set_zoom_factor(zoom);
+            frames(size, 0.0)
+        };
+        assert!(stays(vec2(300.0, 200.0), 1.0, 0.0));
+        assert!(stays(vec2(400.0, 200.0), 1.0, 0.0));
+        assert!(stays(vec2(500.0, 200.0), 1.0, 0.0));
+        assert!(stays(vec2(400.0, 300.0), 1.3, 0.0));
+        assert!(stays(vec2(400.0, 300.0), 0.8, 0.0));
+        // One that was scrolled up doesn't jump down.
+        assert!(!stays(vec2(300.0, 200.0), 1.0, 30.0));
+        assert!(!stays(vec2(400.0, 300.0), 1.3, 30.0));
     }
 
     #[test]
