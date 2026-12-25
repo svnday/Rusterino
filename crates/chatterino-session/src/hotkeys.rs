@@ -130,31 +130,57 @@ pub fn command_line(arguments: &[String], env: &CommandEnv, input: &str) -> Opti
     Some(exec_custom_command(&words, &command, env, &typed))
 }
 
-/// Whether a key press is `combo`: `key` is Qt's name for the key
-/// (`A`, `F5`, `Return`, `PgUp`), compared ignoring case.
-pub fn combo_matches(combo: &KeyCombo, key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
-    combo.key.eq_ignore_ascii_case(key)
-        && combo.ctrl == ctrl
-        && combo.alt == alt
-        && combo.shift == shift
+/// A key press, with the key's name as Qt writes it (`A`, `F5`,
+/// `Return`, `PgUp`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Press<'a> {
+    pub key: &'a str,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// `key` is the sign that Shift made of the key: `|`, not `\\`.
+    pub shifted_sign: bool,
+}
+
+impl Press<'_> {
+    /// The press as a hotkey records it.
+    pub fn combo(&self) -> KeyCombo {
+        KeyCombo {
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+            meta: false,
+            key: self.key.to_owned(),
+        }
+    }
+}
+
+/// Whether `key` is a sign (`|`, `+`), not a letter, digit or named key.
+pub fn is_sign(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none()
+}
+
+/// Whether a key press is `combo`. A sign typed with Shift is meant with
+/// and without the Shift written down, as Qt has it: Chatterino saves
+/// `Shift+|` or `|`, and zooming in is `Ctrl++`.
+pub fn combo_matches(combo: &KeyCombo, press: Press) -> bool {
+    combo.key.eq_ignore_ascii_case(press.key)
+        && combo.ctrl == press.ctrl
+        && combo.alt == press.alt
+        && (combo.shift == press.shift || press.shifted_sign && !combo.shift)
         && !combo.meta
 }
 
 /// The actions of the hotkeys a key press is.
-pub fn pressed(
-    hotkeys: &[Hotkey],
-    key: &str,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-) -> Vec<WindowAction> {
+pub fn pressed(hotkeys: &[Hotkey], press: Press) -> Vec<WindowAction> {
     hotkeys
         .iter()
         .filter(|h| {
             h.key_sequence
                 .0
                 .first()
-                .is_some_and(|combo| combo_matches(combo, key, ctrl, alt, shift))
+                .is_some_and(|combo| combo_matches(combo, press))
         })
         .filter_map(action_of)
         .collect()
@@ -162,17 +188,11 @@ pub fn pressed(
 
 /// The popup window hotkeys (`HotkeyCategory::PopupWindow`) bound to one
 /// key press that a key press is: each one's action and arguments.
-pub fn popup_pressed<'a>(
-    hotkeys: &'a [Hotkey],
-    key: &str,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-) -> Vec<(&'a str, &'a [String])> {
+pub fn popup_pressed<'a>(hotkeys: &'a [Hotkey], press: Press) -> Vec<(&'a str, &'a [String])> {
     hotkeys
         .iter()
         .filter(|h| h.category == Category::PopupWindow && h.key_sequence.0.len() == 1)
-        .filter(|h| combo_matches(&h.key_sequence.0[0], key, ctrl, alt, shift))
+        .filter(|h| combo_matches(&h.key_sequence.0[0], press))
         .map(|h| (h.action.as_str(), h.arguments.as_slice()))
         .collect()
 }
@@ -180,14 +200,50 @@ pub fn popup_pressed<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chatterino_settings::hotkeys::KeySequence;
+
+    fn press(key: &str, ctrl: bool, shift: bool) -> Press<'_> {
+        Press {
+            key,
+            ctrl,
+            shift,
+            ..Press::default()
+        }
+    }
+
+    /// Issue 229: `Shift+|` was recorded or imported, and never ran.
+    #[test]
+    fn a_sign_typed_with_shift_matches_with_and_without_it() {
+        let is = |saved: &str, press| combo_matches(&KeySequence::parse(saved).0[0], press);
+        let pipe = Press {
+            shifted_sign: true,
+            ..press("|", false, true)
+        };
+        assert!(is("Shift+|", pipe));
+        assert!(is("|", pipe));
+        assert!(!is("Ctrl+|", pipe));
+        // US and German keyboards type `+` with and without Shift.
+        let plus = Press {
+            shifted_sign: true,
+            ..press("+", true, true)
+        };
+        assert!(is("Ctrl++", plus));
+        assert!(is("Ctrl+Shift++", plus));
+        assert!(is("Ctrl++", press("+", true, false)));
+        assert!(!is("Ctrl+Shift++", press("+", true, false)));
+        // Shift with a key that types no sign is a press of its own.
+        assert!(!is("Ctrl+-", press("-", true, true)));
+        assert!(!is("Ctrl+T", press("T", true, true)));
+    }
 
     #[test]
     fn popup_hotkeys_match_their_key() {
         let mut settings = chatterino_settings::Settings::in_memory();
         let hotkeys = Hotkeys::load(&mut settings).all().to_vec();
-        let pressed = popup_pressed(&hotkeys, "Esc", false, false, false);
+        let escape = press("Esc", false, false);
+        let pressed = popup_pressed(&hotkeys, escape);
         assert!(pressed.iter().any(|(action, _)| *action == "delete"));
-        assert!(popup_pressed(&hotkeys, "Esc", true, false, false).is_empty());
+        assert!(popup_pressed(&hotkeys, press("Esc", true, false)).is_empty());
     }
 
     #[test]
@@ -213,24 +269,24 @@ mod tests {
         let mut settings = chatterino_settings::Settings::in_memory();
         let hotkeys = single_key(&Hotkeys::load(&mut settings));
         assert_eq!(
-            pressed(&hotkeys, "t", true, false, true),
+            pressed(&hotkeys, press("t", true, true)),
             [WindowAction::NewTab]
         );
         assert_eq!(
-            pressed(&hotkeys, "1", true, false, false),
+            pressed(&hotkeys, press("1", true, false)),
             [WindowAction::OpenTab("0".to_owned())]
         );
         assert_eq!(
-            pressed(&hotkeys, "PgUp", false, false, false),
+            pressed(&hotkeys, press("PgUp", false, false)),
             [WindowAction::Split(
                 "scrollPage".to_owned(),
                 vec!["up".to_owned()]
             )]
         );
         assert_eq!(
-            pressed(&hotkeys, "F5", false, false, false),
+            pressed(&hotkeys, press("F5", false, false)),
             [WindowAction::ReloadEmotes(None)]
         );
-        assert!(pressed(&hotkeys, "t", false, false, false).is_empty());
+        assert!(pressed(&hotkeys, press("t", false, false)).is_empty());
     }
 }

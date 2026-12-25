@@ -47,7 +47,8 @@ impl ChatWindow {
                 .text_color(rgba(0xffff_ffff))
                 .text_size(px(12.0))
                 .cursor_pointer()
-                .occlude()
+                // The wheel still scrolls the chat under it.
+                .block_mouse_except_scroll()
                 .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
                     this.split_pressed(split, window, cx);
                 }))

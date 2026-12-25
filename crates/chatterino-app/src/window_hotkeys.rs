@@ -10,7 +10,7 @@ use eframe::egui;
 
 pub use chatterino_session::hotkeys::{SPLIT_ACTIONS, WindowAction};
 
-use crate::settings_dialog::hotkeys::qt_key_name;
+use crate::settings_dialog::hotkeys::press_of;
 
 /// The window hotkeys that are bound to one key press.
 pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
@@ -52,26 +52,12 @@ pub fn pressed(ctx: &egui::Context, hotkeys: &[Hotkey]) -> Vec<WindowAction> {
     ctx.input(|i| {
         let mut out = Vec::new();
         for event in &i.events {
-            let egui::Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-                modifiers,
-                ..
-            } = event
-            else {
+            if matches!(event, egui::Event::Key { repeat: true, .. }) {
                 continue;
-            };
-            let Some(name) = qt_key_name(*key) else {
-                continue;
-            };
-            out.extend(chatterino_session::hotkeys::pressed(
-                hotkeys,
-                name,
-                modifiers.ctrl,
-                modifiers.alt,
-                modifiers.shift,
-            ));
+            }
+            if let Some(press) = press_of(event) {
+                out.extend(chatterino_session::hotkeys::pressed(hotkeys, press));
+            }
         }
         out
     })

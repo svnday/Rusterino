@@ -8,8 +8,8 @@ use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_session::commands;
 use gpui::{
-    Context, Div, Entity, Focusable, ListOffset, SharedString, Subscription, Window, div, img,
-    prelude::*, px,
+    Context, Div, Entity, Focusable, ListOffset, ScrollEvent, SharedString, Subscription, Window,
+    div, img, prelude::*, px,
 };
 
 use super::{ChatWindow, merged, split_channel_name};
@@ -39,6 +39,9 @@ struct Popup {
     kind: CompletionKind,
     items: Vec<PopupItem>,
     selected: usize,
+    /// How far the list is scrolled, in rows. A touchpad stops anywhere;
+    /// what shows starts at the nearest row.
+    scroll: f32,
     /// The rows on screen and their emote images, found before drawing.
     shown: Vec<(usize, Option<Loaded>)>,
 }
@@ -47,11 +50,35 @@ struct Popup {
 const POPUP_ROWS: usize = 8;
 const POPUP_ROW_HEIGHT: f32 = 28.0;
 
-/// The first of the `POPUP_ROWS` rows shown, so that the selected one
-/// is among them.
-fn popup_first_row(selected: usize, len: usize) -> usize {
-    let last_start = len.saturating_sub(POPUP_ROWS);
-    selected.saturating_sub(POPUP_ROWS - 1).min(last_start)
+impl Popup {
+    /// The first of the `POPUP_ROWS` rows shown.
+    fn first_row(&self) -> usize {
+        self.scroll.round() as usize
+    }
+
+    /// Picks the row above or below, going round at the ends, and
+    /// scrolls no further than it takes to show it.
+    fn pick_next(&mut self, up: bool) {
+        let n = self.items.len();
+        self.selected = if up {
+            (self.selected + n - 1) % n
+        } else {
+            (self.selected + 1) % n
+        };
+        let first = self.first_row();
+        if self.selected < first {
+            self.scroll = self.selected as f32;
+        } else if self.selected >= first + POPUP_ROWS {
+            self.scroll = (self.selected + 1 - POPUP_ROWS) as f32;
+        }
+    }
+
+    /// The wheel moves the list and leaves the picked row alone
+    /// (issue 227).
+    fn scroll_by(&mut self, rows: f32) {
+        let last = self.items.len().saturating_sub(POPUP_ROWS);
+        self.scroll = (self.scroll + rows).clamp(0.0, last as f32);
+    }
 }
 
 /// The target of an inline reply.
@@ -165,12 +192,7 @@ impl ChatWindow {
             // row, Tab and Enter take it.
             InputEvent::History(up) if self.popup_open(split) => {
                 if let Some(popup) = self.inputs.get_mut(&split).and_then(|e| e.popup.as_mut()) {
-                    let n = popup.items.len();
-                    popup.selected = if up {
-                        (popup.selected + n - 1) % n
-                    } else {
-                        (popup.selected + 1) % n
-                    };
+                    popup.pick_next(up);
                     cx.notify();
                 }
             }
@@ -295,6 +317,7 @@ impl ChatWindow {
                 kind,
                 items: completion::popup_completions(kind, &query, channel, &settings),
                 selected: 0,
+                scroll: 0.0,
                 shown: Vec::new(),
             })
         })();
@@ -367,7 +390,7 @@ impl ChatWindow {
             let Some(popup) = &mut entry.popup else {
                 continue;
             };
-            let first = popup_first_row(popup.selected, popup.items.len());
+            let first = popup.first_row();
             popup.shown = popup
                 .items
                 .iter()
@@ -416,7 +439,16 @@ impl ChatWindow {
             .bg(theme_color(splits.header.background))
             .text_size(px(12.0))
             .text_color(theme_color(splits.header.text))
-            .occlude();
+            .occlude()
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                let row = px(POPUP_ROW_HEIGHT);
+                let rows = -(event.delta.pixel_delta(row).y / row);
+                if let Some(popup) = this.inputs.get_mut(&split).and_then(|e| e.popup.as_mut()) {
+                    popup.scroll_by(rows);
+                    cx.notify();
+                }
+            }));
         for (i, loaded) in &popup.shown {
             let Some(item) = popup.items.get(*i) else {
                 continue;
@@ -751,13 +783,65 @@ mod tests {
         assert_eq!(reply.message("@Bob"), "");
     }
 
+    fn list(rows: usize) -> Popup {
+        let item = PopupItem {
+            text: String::new(),
+            insertion: String::new(),
+            emote: None,
+        };
+        Popup {
+            kind: CompletionKind::Emote,
+            items: vec![item; rows],
+            selected: 0,
+            scroll: 0.0,
+            shown: Vec::new(),
+        }
+    }
+
     #[test]
     fn the_list_scrolls_with_its_selection() {
-        assert_eq!(popup_first_row(0, 20), 0);
-        assert_eq!(popup_first_row(7, 20), 0);
-        assert_eq!(popup_first_row(8, 20), 1);
-        assert_eq!(popup_first_row(19, 20), 12);
-        // Fewer rows than fit: all of them.
-        assert_eq!(popup_first_row(2, 3), 0);
+        let mut popup = list(20);
+        for _ in 0..7 {
+            popup.pick_next(false);
+        }
+        assert_eq!((popup.selected, popup.first_row()), (7, 0));
+        popup.pick_next(false);
+        assert_eq!((popup.selected, popup.first_row()), (8, 1));
+        // Going back up, it stays until the picked row would leave it.
+        for _ in 0..7 {
+            popup.pick_next(true);
+        }
+        assert_eq!((popup.selected, popup.first_row()), (1, 1));
+        popup.pick_next(true);
+        assert_eq!((popup.selected, popup.first_row()), (0, 0));
+        // Round to the last row and back to the first.
+        popup.pick_next(true);
+        assert_eq!((popup.selected, popup.first_row()), (19, 12));
+        popup.pick_next(false);
+        assert_eq!((popup.selected, popup.first_row()), (0, 0));
+    }
+
+    /// Issue 227: the list went back to the picked row.
+    #[test]
+    fn the_wheel_scrolls_the_list_without_picking() {
+        let mut popup = list(20);
+        popup.scroll_by(3.0);
+        assert_eq!((popup.selected, popup.first_row()), (0, 3));
+        popup.scroll_by(0.4);
+        assert_eq!(popup.first_row(), 3);
+        popup.scroll_by(0.4);
+        assert_eq!(popup.first_row(), 4);
+        popup.scroll_by(100.0);
+        assert_eq!(popup.first_row(), 12);
+        popup.scroll_by(-100.0);
+        assert_eq!(popup.first_row(), 0);
+        // The keys go on from the picked row and show it again.
+        popup.scroll_by(100.0);
+        popup.pick_next(false);
+        assert_eq!((popup.selected, popup.first_row()), (1, 1));
+        // Fewer rows than fit: nothing to scroll.
+        let mut short = list(3);
+        short.scroll_by(5.0);
+        assert_eq!(short.first_row(), 0);
     }
 }

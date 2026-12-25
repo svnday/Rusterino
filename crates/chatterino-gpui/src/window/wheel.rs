@@ -16,8 +16,8 @@ use std::time::Instant;
 use chatterino_core::layout::SplitId;
 use chatterino_settings::keys;
 use gpui::{
-    App, DispatchPhase, EntityId, ListState, Pixels, ScrollDelta, Window, canvas, point,
-    prelude::*, px,
+    App, DispatchPhase, EntityId, HitboxBehavior, ListState, Pixels, ScrollDelta, Window, canvas,
+    point, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -193,7 +193,6 @@ impl ChatWindow {
             return None;
         }
         let view = self.splits.get(&split)?;
-        let picker = self.picker_size(split);
         let id = self.chats.get(&split)?.entity_id();
         Some(wheel(
             view.list.clone(),
@@ -201,7 +200,6 @@ impl ChatWindow {
             id,
             multiplier,
             smooth,
-            picker,
         ))
     }
 }
@@ -243,11 +241,15 @@ fn wheel(
     view: EntityId,
     multiplier: f32,
     smooth: bool,
-    picker: Option<[f32; 2]>,
 ) -> gpui::AnyElement {
     canvas(
-        |_, _, _| (),
-        move |_, _, window, _| {
+        // Takes its place under whatever is drawn over the chat after it
+        // (menus, lists, the emote picker), which scrolls itself.
+        {
+            let list = list.clone();
+            move |_, window, _| window.insert_hitbox(list.viewport_bounds(), HitboxBehavior::Normal)
+        },
+        move |_, hitbox, window, _| {
             // A glide a hotkey asked for (`glide_split`) starts here,
             // where a window is at hand.
             let start = {
@@ -264,23 +266,9 @@ fn wheel(
             window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture
                     || event.modifiers.control
-                    || !list.viewport_bounds().contains(&event.position)
+                    || !hitbox.should_handle_scroll(window)
                 {
                     return;
-                }
-                // The emote picker lies over the chat's bottom right
-                // corner and scrolls itself.
-                if let Some([w, h]) = picker {
-                    let view = list.viewport_bounds();
-                    let (w, h) = (
-                        w.min(f32::from(view.size.width) - 8.0),
-                        h.min(f32::from(view.size.height) - 8.0),
-                    );
-                    let right = view.origin.x + view.size.width - px(4.0);
-                    let bottom = view.origin.y + view.size.height - px(4.0);
-                    if event.position.x >= right - px(w) && event.position.y >= bottom - px(h) {
-                        return;
-                    }
                 }
                 let touchpad = matches!(event.delta, ScrollDelta::Pixels(_));
                 let delta: Pixels = event.delta.pixel_delta(px(LINE)).y;

@@ -141,25 +141,12 @@ fn take_search_hotkey(ui: &egui::Ui, keys: &[SearchHotkey]) -> Option<(bool, boo
     ui.input_mut(|i| {
         let mut found = None;
         i.events.retain(|event| {
-            let egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = event
-            else {
+            let Some(press) = crate::settings_dialog::hotkeys::press_of(event) else {
                 return true;
             };
-            let Some(name) = crate::settings_dialog::hotkeys::qt_key_name(*key) else {
-                return true;
-            };
-            let hit = keys.iter().find(|k| {
-                k.combo.key.eq_ignore_ascii_case(name)
-                    && k.combo.ctrl == modifiers.ctrl
-                    && k.combo.alt == modifiers.alt
-                    && k.combo.shift == modifiers.shift
-                    && !k.combo.meta
-            });
+            let hit = keys
+                .iter()
+                .find(|k| chatterino_session::hotkeys::combo_matches(&k.combo, press));
             match hit {
                 Some(k) if found.is_none() => {
                     found = Some((k.backwards, k.loop_around));
@@ -289,6 +276,8 @@ struct Popup {
     kind: CompletionKind,
     items: Vec<PopupItem>,
     selected: usize,
+    /// The picked row the list last scrolled to.
+    revealed: Option<usize>,
 }
 
 /// The tallest the input's text gets before it scrolls
@@ -965,6 +954,7 @@ impl SplitInput {
             kind,
             items,
             selected: 0,
+            revealed: None,
         });
     }
 
@@ -1038,7 +1028,9 @@ impl SplitInput {
                                         ui.selectable_label(selected, &item.text)
                                     })
                                     .inner;
-                                if selected {
+                                // Only a new pick: the wheel moves the
+                                // list away from it (issue 227).
+                                if selected && popup.revealed != Some(i) {
                                     response.scroll_to_me(None);
                                 }
                                 if response.clicked() {
@@ -1048,6 +1040,7 @@ impl SplitInput {
                         });
                 });
             });
+        popup.revealed = Some(popup.selected);
         if let Some(i) = clicked {
             popup.selected = i;
             self.accept_popup(&ctx, id, c.settings);

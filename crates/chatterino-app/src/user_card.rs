@@ -334,28 +334,15 @@ impl UserCards {
 /// Nth timeout button) and `pin`. Escape (`delete`) closes the card in
 /// [`UserCards::show`].
 fn popup_hotkeys(ui: &egui::Ui, card: &mut Card, env: &CardEnv, actions: &mut Vec<CardAction>) {
-    let keys: Vec<_> = ui.input(|i| {
+    let presses: Vec<_> = ui.input(|i| {
         i.events
             .iter()
-            .filter_map(|e| match e {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                    ..
-                } => Some((*key, *modifiers)),
-                _ => None,
-            })
+            .filter(|e| !matches!(e, egui::Event::Key { repeat: true, .. }))
+            .filter_map(crate::settings_dialog::hotkeys::press_of)
             .collect()
     });
-    for (key, m) in keys {
-        let Some(name) = crate::settings_dialog::hotkeys::qt_key_name(key) else {
-            continue;
-        };
-        for (action, arguments) in
-            chatterino_session::hotkeys::popup_pressed(env.hotkeys, name, m.ctrl, m.alt, m.shift)
-        {
+    for press in presses {
+        for (action, arguments) in chatterino_session::hotkeys::popup_pressed(env.hotkeys, press) {
             match action {
                 "execModeratorAction" => match env.session.card_hotkey(&card.info, arguments) {
                     Ok(action) => card.moderate(action, actions),

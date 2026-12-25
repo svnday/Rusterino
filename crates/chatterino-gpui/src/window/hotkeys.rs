@@ -4,12 +4,12 @@
 
 use chatterino_core::layout::{Rect, SplitId};
 use chatterino_core::notebook as nb;
-use chatterino_session::hotkeys::{self, SPLIT_ACTIONS, WindowAction};
+use chatterino_session::hotkeys::{self, Press, SPLIT_ACTIONS, WindowAction};
 use chatterino_session::split_menu::{change_multichannel_context, split_channel_name};
 use chatterino_session::streamer_mode;
 use chatterino_settings::hotkeys::{Hotkey, Hotkeys};
 use chatterino_settings::keys;
-use gpui::{Context, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, px};
+use gpui::{Context, Focusable, FollowMode, KeyDownEvent, Keystroke, ListOffset, Window, px};
 
 use super::ChatWindow;
 use super::manage::PromptKind;
@@ -45,6 +45,52 @@ fn qt_key_name(key: &str) -> Option<String> {
         k if k.chars().count() == 1 => k.to_ascii_uppercase(),
         _ => return None,
     })
+}
+
+/// A key press a hotkey can be on.
+pub(super) struct PressedKey {
+    name: String,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    shifted_sign: bool,
+}
+
+impl PressedKey {
+    /// `None` for keys without a Qt name, and with the Windows key held.
+    /// GPUI gives a sign typed with Shift without the Shift (`|`), so
+    /// `shift_held` says whether it really was held.
+    pub(super) fn of(keystroke: &Keystroke, shift_held: bool) -> Option<Self> {
+        let m = keystroke.modifiers;
+        if m.platform || m.function {
+            return None;
+        }
+        // Where it gives the key itself (`\\`), what was typed tells.
+        let typed = keystroke
+            .key_char
+            .as_deref()
+            .filter(|typed| m.shift && hotkeys::is_sign(typed) && *typed != " ")
+            .filter(|_| keystroke.key.chars().count() == 1);
+        let name = qt_key_name(typed.unwrap_or(&keystroke.key))?;
+        let shifted_sign = typed.is_some() || shift_held && !m.shift && hotkeys::is_sign(&name);
+        Some(Self {
+            name,
+            ctrl: m.control,
+            alt: m.alt,
+            shift: m.shift || shifted_sign,
+            shifted_sign,
+        })
+    }
+
+    pub(super) fn press(&self) -> Press<'_> {
+        Press {
+            key: &self.name,
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+            shifted_sign: self.shifted_sign,
+        }
+    }
 }
 
 impl ChatWindow {
@@ -130,31 +176,16 @@ impl ChatWindow {
         {
             return;
         }
-        let Some(key) = qt_key_name(&keystroke.key) else {
+        let Some(key) = PressedKey::of(keystroke, window.modifiers().shift) else {
             return;
         };
-        let m = keystroke.modifiers;
-        if m.platform || m.function {
-            return;
-        }
         // Escape lets go of the Ctrl+click picks.
         if keystroke.key == "escape" && self.multi_picked() {
             cx.stop_propagation();
             self.clear_multi(cx);
             return;
         }
-        let mut actions = hotkeys::pressed(&self.hotkeys.hotkeys, &key, m.control, m.alt, m.shift);
-        // `Ctrl++` is `Ctrl` and the `+` key, typed with Shift on most
-        // layouts.
-        if actions.is_empty()
-            && m.shift
-            && let Some(typed) = keystroke
-                .key_char
-                .as_deref()
-                .filter(|c| c.chars().count() == 1 && !c.chars().all(char::is_alphanumeric))
-        {
-            actions = hotkeys::pressed(&self.hotkeys.hotkeys, typed, m.control, m.alt, false);
-        }
+        let actions = hotkeys::pressed(&self.hotkeys.hotkeys, key.press());
         if actions.is_empty() {
             return;
         }
@@ -459,6 +490,7 @@ impl ChatWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Modifiers;
 
     #[test]
     fn gpui_keys_get_qt_names() {
@@ -469,5 +501,64 @@ mod tests {
         assert_eq!(qt_key_name("left").as_deref(), Some("Left"));
         assert_eq!(qt_key_name("+").as_deref(), Some("+"));
         assert_eq!(qt_key_name("shift"), None);
+    }
+
+    /// What a key press records, with Shift really held or not.
+    fn recorded(key: &str, modifiers: Modifiers, shift_held: bool) -> Option<String> {
+        let keystroke = Keystroke {
+            modifiers,
+            key: key.to_owned(),
+            key_char: None,
+        };
+        Some(
+            PressedKey::of(&keystroke, shift_held)?
+                .press()
+                .combo()
+                .to_string(),
+        )
+    }
+
+    #[test]
+    fn key_presses_are_written_like_qt() {
+        let ctrl = Modifiers::control();
+        let recorded = |key: &str, modifiers, shift| recorded(key, modifiers, shift).unwrap();
+        assert_eq!(recorded("a", ctrl, false), "Ctrl+A");
+        assert_eq!(recorded("enter", Modifiers::none(), false), "Return");
+        assert_eq!(recorded("escape", Modifiers::none(), false), "Esc");
+        assert_eq!(recorded("f5", Modifiers::none(), false), "F5");
+        assert_eq!(
+            recorded("pageup", Modifiers::control_shift(), true),
+            "Ctrl+Shift+PgUp"
+        );
+    }
+
+    #[test]
+    fn a_sign_typed_with_shift_keeps_the_shift() {
+        // GPUI drops the Shift that made the sign.
+        assert_eq!(
+            recorded("|", Modifiers::none(), true).as_deref(),
+            Some("Shift+|")
+        );
+        assert_eq!(
+            recorded("+", Modifiers::control(), true).as_deref(),
+            Some("Ctrl+Shift++")
+        );
+        assert_eq!(
+            recorded("+", Modifiers::control(), false).as_deref(),
+            Some("Ctrl++")
+        );
+        let unconverted = Keystroke {
+            modifiers: Modifiers::shift(),
+            key: "\\".to_owned(),
+            key_char: Some("|".to_owned()),
+        };
+        let key = PressedKey::of(&unconverted, true).unwrap();
+        assert_eq!(key.press().combo().to_string(), "Shift+|");
+    }
+
+    #[test]
+    fn keys_that_cannot_be_hotkeys() {
+        assert_eq!(recorded("a", Modifiers::command(), false), None);
+        assert_eq!(recorded("shift", Modifiers::shift(), true), None);
     }
 }

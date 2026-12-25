@@ -134,6 +134,33 @@ impl std::fmt::Display for KeyCombo {
     }
 }
 
+/// Whether a hotkey can be on the key with this name. Shift, Ctrl and
+/// the like only come with another key.
+pub fn is_key(name: &str) -> bool {
+    canonical_key(name).is_some()
+}
+
+/// The names egui has for Shift, Ctrl and the like. Up to 0.4.1 a hotkey
+/// recorded in the egui renderer was saved with them in front
+/// (`ShiftRight, Shift+|`).
+const MODIFIER_KEYS: [&str; 8] = [
+    "ShiftLeft",
+    "ShiftRight",
+    "ControlLeft",
+    "ControlRight",
+    "AltLeft",
+    "AltRight",
+    "SuperLeft",
+    "SuperRight",
+];
+
+/// Whether `part` of a saved hotkey is only a Shift, Ctrl or the like,
+/// held or not (`Shift+ControlLeft`).
+fn only_modifiers(part: &str) -> bool {
+    let key = part.rsplit('+').next().unwrap_or(part).trim();
+    MODIFIER_KEYS.contains(&key)
+}
+
 /// Qt's key names (`QKeySequence` `keyname` table), case-insensitive, with
 /// the aliases `QKeySequence::fromString` accepts.
 fn canonical_key(key: &str) -> Option<String> {
@@ -193,6 +220,9 @@ impl KeySequence {
         }
         let mut combos = Vec::new();
         for part in split_chords(text) {
+            if only_modifiers(part) {
+                continue;
+            }
             match KeyCombo::parse(part) {
                 Some(c) => combos.push(c),
                 None => return Self::default(),
@@ -1254,6 +1284,20 @@ mod tests {
         );
         assert_eq!(KeySequence::parse("Ctrl+,").to_string(), "Ctrl+,");
         assert!(KeySequence::parse("Ctrl+Nonsense").is_empty());
+        assert_eq!(KeySequence::parse("Shift+|").to_string(), "Shift+|");
+        assert_eq!(
+            KeySequence::parse("Ctrl+Shift++").to_string(),
+            "Ctrl+Shift++"
+        );
+        // Saved by the egui renderer up to 0.4.1 (issue 229).
+        assert_eq!(
+            KeySequence::parse("ShiftRight, Shift+|").to_string(),
+            "Shift+|"
+        );
+        assert_eq!(
+            KeySequence::parse("Ctrl+ControlLeft, Ctrl+Shift+ShiftLeft, Ctrl+Shift+T").to_string(),
+            "Ctrl+Shift+T"
+        );
         assert_eq!(
             KeySequence::parse("Ctrl+Enter").normalized(),
             KeySequence::parse("Ctrl+Return")
