@@ -18,7 +18,7 @@ use chatterino_core::tab_groups;
 use chatterino_core::user_data::UserDataStore;
 use chatterino_core::{Channel, ChatState, Message, WHISPERS_CHANNEL};
 use chatterino_providers::twitch::HelixAuth;
-use chatterino_settings::files::{self, Loaded};
+use chatterino_settings::files::{self, Loaded, Old};
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{
     ClientConfig, ClientEvent, Credentials, ReadMode, TokenStatus, TwitchClient, TwitchEvent,
@@ -143,9 +143,7 @@ pub struct Session {
     pub ids: Ids,
     /// Notes (and colors) by user ID, saved in `user-data.json`.
     pub user_data: UserDataStore,
-    /// Where `layout` is saved, and what was last written there.
-    layout_path: Option<PathBuf>,
-    saved_layout: String,
+    layout_file: LayoutFile,
     /// Reads the open YouTube chats.
     pub youtube: crate::youtube::YouTubeChats,
     /// Reads the open Kick chats.
@@ -308,8 +306,10 @@ impl Session {
             user_data: settings_dir()
                 .map(|d| UserDataStore::load(d.join(crate::import::USER_DATA)))
                 .unwrap_or_default(),
-            layout_path,
-            saved_layout: String::new(),
+            layout_file: LayoutFile {
+                path: layout_path,
+                ..LayoutFile::default()
+            },
             youtube,
             kick,
             browser,
@@ -718,6 +718,9 @@ impl Session {
         if let Some(wait) = self.state.flush_membership(Instant::now()) {
             self.repaint.request_repaint_after(wait);
         }
+        if let Some(wait) = self.layout_file.poll(&self.layout, Instant::now()) {
+            self.repaint.request_repaint_after(wait);
+        }
         pumped
     }
 
@@ -792,20 +795,58 @@ impl Session {
         true
     }
 
-    /// `WindowManager::save`, whenever the layout changed.
+    /// `WindowManager::save`, whenever the layout changed, and when the app
+    /// closes.
     pub fn save_layout(&mut self) {
-        let Some(path) = &self.layout_path else {
+        self.layout_file.save(&self.layout);
+    }
+
+    /// `WindowManager::queueSave`, when only another tab was selected: saves
+    /// a little later, once for many switches. [`Self::pump`] does it.
+    pub fn save_layout_soon(&mut self) {
+        self.layout_file.save_at = Some(Instant::now() + SAVE_SOON);
+        self.repaint.request_repaint_after(SAVE_SOON);
+    }
+}
+
+/// How long after the last tab switch the layout is saved.
+const SAVE_SOON: Duration = Duration::from_secs(5);
+
+/// The file the layout is saved in.
+#[derive(Default)]
+struct LayoutFile {
+    path: Option<PathBuf>,
+    /// What was last written there.
+    saved: String,
+    /// When to save next, if nothing else saves it before.
+    save_at: Option<Instant>,
+}
+
+impl LayoutFile {
+    fn save(&mut self, layout: &WindowLayout) {
+        self.save_at = None;
+        let Some(path) = &self.path else {
             return;
         };
-        let json = self.layout.to_json();
-        if json == self.saved_layout {
+        let json = layout.to_json();
+        if json == self.saved {
             return;
         }
         if let Err(err) = write_layout(path, &json) {
             tracing::warn!(path = %path.display(), %err, "could not save the window layout");
             return;
         }
-        self.saved_layout = json;
+        self.saved = json;
+    }
+
+    /// Saves if it is time to. Returns how long that still takes.
+    fn poll(&mut self, layout: &WindowLayout, now: Instant) -> Option<Duration> {
+        let wait = self.save_at?.saturating_duration_since(now);
+        if wait.is_zero() {
+            self.save(layout);
+            return None;
+        }
+        Some(wait)
     }
 }
 
@@ -904,10 +945,31 @@ fn tabs_from_before_splits(legacy: &Legacy, ids: &mut Ids) -> WindowLayout {
 }
 
 /// Writes the layout; the old one becomes a backup, of which there are nine
-/// (`WindowManager::save`).
+/// (`WindowManager::save`), unless only the selected tabs differ.
 fn write_layout(path: &Path, json: &str) -> std::io::Result<()> {
-    let is_good = |old: &str| WindowLayout::parse(old, &mut Ids::default()).is_ok();
-    files::save(path, json, is_good)
+    files::save_over(path, json, |old| {
+        if WindowLayout::parse(old, &mut Ids::default()).is_err() {
+            Old::KeepAside
+        } else if without_selection(old) == without_selection(json) {
+            Old::Drop
+        } else {
+            Old::BackUp
+        }
+    })
+}
+
+/// What a layout file says apart from which tabs are selected.
+fn without_selection(json: &str) -> Option<serde_json::Value> {
+    let mut layout: serde_json::Value = serde_json::from_str(json).ok()?;
+    for window in layout.get_mut("windows")?.as_array_mut()? {
+        let tabs = window.get_mut("tabs").and_then(|tabs| tabs.as_array_mut());
+        for tab in tabs.into_iter().flatten() {
+            if let Some(tab) = tab.as_object_mut() {
+                tab.remove("selected");
+            }
+        }
+    }
+    Some(layout)
 }
 
 /// Helix calls need the client ID the token was made for.
@@ -1100,6 +1162,59 @@ mod tests {
             assert!(tabs[1].selected);
             assert_eq!(tabs[1].title(), "b");
         }
+    }
+
+    #[test]
+    fn tab_switches_are_saved_later_and_fill_no_backups() {
+        let dir = std::env::temp_dir().join(format!("layout-soon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(WINDOW_LAYOUT_FILENAME);
+        let mut file = LayoutFile {
+            path: Some(path.clone()),
+            ..LayoutFile::default()
+        };
+        let layout = |channels: &[&str], selected| {
+            let legacy = Legacy {
+                channels: channels.iter().map(|&c| c.to_owned()).collect(),
+                selected,
+                ..Legacy::default()
+            };
+            tabs_from_before_splits(&legacy, &mut Ids::default())
+        };
+        let selected = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let layout = WindowLayout::parse(&text, &mut Ids::default()).unwrap();
+            layout.windows[0].tabs.iter().position(|t| t.selected)
+        };
+        let backups = || std::fs::read_dir(&dir).unwrap().count() - 1;
+        file.save(&layout(&["one"], 0));
+        file.save(&layout(&["one", "two"], 0));
+        assert_eq!((selected(), backups()), (Some(0), 1));
+
+        let now = Instant::now();
+        let switched = layout(&["one", "two"], 1);
+        assert_eq!(file.poll(&switched, now), None, "nothing to do");
+        file.save_at = Some(now + SAVE_SOON);
+        let early = now + SAVE_SOON / 2;
+        assert_eq!(file.poll(&switched, early), Some(SAVE_SOON / 2));
+        assert_eq!(selected(), Some(0));
+        assert_eq!(file.poll(&switched, now + SAVE_SOON), None);
+        assert_eq!((selected(), backups()), (Some(1), 1));
+
+        // Any other save takes it along, and it isn't due any more.
+        file.save_at = Some(now + SAVE_SOON);
+        file.save(&layout(&["one", "two"], 0));
+        assert_eq!((selected(), backups(), file.save_at), (Some(0), 1, None));
+
+        // One that changes more has its backup, whatever was selected.
+        file.save(&layout(&["one", "three"], 1));
+        assert_eq!((selected(), backups()), (Some(1), 2));
+        // So has a file with something in it that this app doesn't know.
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replacen('{', "{\"more\": 1,", 1)).unwrap();
+        file.save(&layout(&["one", "three"], 0));
+        assert_eq!((selected(), backups()), (Some(0), 3));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

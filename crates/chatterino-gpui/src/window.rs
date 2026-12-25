@@ -489,6 +489,9 @@ impl ChatWindow {
             chatterino_session::accounts::current_username(&window.session.settings);
         window.session.sync_channels(std::iter::empty());
         window.tick(cx);
+        if let Some((title, text)) = chatterino_session::unreadable_files::take_notice() {
+            window.confirm(title, text, vec![confirm::cancel("OK")], cx);
+        }
         window
     }
 
@@ -721,7 +724,7 @@ impl ChatWindow {
         for (i, tab) in self.window_mut().tabs.iter_mut().enumerate() {
             tab.selected = i == index;
         }
-        self.session.save_layout();
+        self.session.save_layout_soon();
         self.focus_input = true;
         self.sync_views(cx);
     }

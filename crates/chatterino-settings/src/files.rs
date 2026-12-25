@@ -7,13 +7,14 @@
 //! slots C++ gives each of these files. [`load`] does what
 //! `backup::loadWithBackups` is for, without its dialog: when the file
 //! can't be read, the newest backup that can be takes its place. The file
-//! that couldn't be read is kept as `<name>.unreadable.json`.
+//! that couldn't be read is kept as `<name>.unreadable.json`, and
+//! [`take_unreadable`] tells the user.
 
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::LoadError;
 
@@ -31,6 +32,54 @@ pub enum Loaded<T> {
     Damaged(LoadError),
 }
 
+/// A file that [`load`] couldn't read, for the user to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    pub path: PathBuf,
+    pub instead: Instead,
+    /// Where it is now. `None` when it is still in its place: the next
+    /// [`save`] keeps it aside.
+    pub kept: Option<PathBuf>,
+}
+
+/// What [`load`] found instead of an unreadable file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Instead {
+    /// A copy, and when that was saved.
+    Copy(Option<SystemTime>),
+    Nothing,
+}
+
+/// What the user wasn't told yet. Kept here, as the settings are read
+/// several times before there is a window, and only the first time finds
+/// the damage.
+static UNREADABLE: Mutex<Vec<Unreadable>> = Mutex::new(Vec::new());
+
+/// The files that couldn't be read since the last call.
+pub fn take_unreadable() -> Vec<Unreadable> {
+    std::mem::take(&mut *unreadable())
+}
+
+fn unreadable() -> std::sync::MutexGuard<'static, Vec<Unreadable>> {
+    UNREADABLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Forgets that `path` couldn't be read, unless it was replaced since: then
+/// what can be read now is the copy.
+fn forget_unreadable(path: &Path) {
+    unreadable().retain(|file| file.path != path || file.kept.is_some());
+}
+
+fn report_unreadable(path: &Path, instead: Instead, kept: Option<PathBuf>) {
+    forget_unreadable(path);
+    let path = path.to_owned();
+    unreadable().push(Unreadable {
+        path,
+        instead,
+        kept,
+    });
+}
+
 /// The files that couldn't even be opened, so nobody knows what is in them:
 /// [`save`] keeps them aside, also when they can be read again by then.
 static UNOPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -40,10 +89,16 @@ static UNOPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// When that fails, the text of a save that was cut off (`.tmp`) or else
 /// the newest backup is used, and put in the file's place. The backups don't
 /// stand in for a file that isn't there: deleting it starts over.
+///
+/// Of a link, here and in [`save`], this all goes for the file it leads to:
+/// that one may be shared with another app or computer.
 pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) -> Loaded<T> {
+    let asked = path;
+    let path = &behind_link(path);
     let error = match read_patiently(path).and_then(|text| parse_text(&text, &mut parse)) {
         Ok(value) => {
             mark_unopened(path, false);
+            forget_unreadable(asked);
             return Loaded::Found(value);
         }
         Err(err) => err,
@@ -60,8 +115,20 @@ pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) ->
             continue;
         };
         tracing::warn!("{}: {error}; using {}", path.display(), copy.display());
-        if let Err(err) = save(path, &text, |_| false) {
-            tracing::warn!("could not replace {}: {err}", path.display());
+        let saved = fs::metadata(&copy).and_then(|copy| copy.modified()).ok();
+        let put_in_place = if copy == temporary(path) {
+            finish_save(path, missing)
+        } else {
+            replace_judged(path, &text, |_| Old::KeepAside)
+        };
+        match put_in_place {
+            // There was no file, or by now it is the same as the copy.
+            Ok(None) => {}
+            Ok(kept) => report_unreadable(asked, Instead::Copy(saved), kept),
+            Err(err) => {
+                tracing::warn!("could not replace {}: {err}", path.display());
+                report_unreadable(asked, Instead::Copy(saved), None);
+            }
         }
         return Loaded::Found(value);
     }
@@ -69,6 +136,15 @@ pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) ->
         return Loaded::Missing;
     }
     tracing::warn!("{}: {error}; there is no backup of it", path.display());
+    let kept = match error {
+        LoadError::Json(_) => copy_aside(path).ok(),
+        LoadError::Io(_) => None,
+    };
+    match kept {
+        // An earlier start found it, and told the user.
+        Some((_, false)) => {}
+        kept => report_unreadable(asked, Instead::Nothing, kept.map(|(kept, _)| kept)),
+    }
     Loaded::Damaged(error)
 }
 
@@ -79,26 +155,109 @@ pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) ->
 /// The new text is on the disk before the old file is touched, and takes
 /// its place in one step. So whenever this stops, there is a file to load.
 pub fn save(path: &Path, text: &str, is_good: impl Fn(&str) -> bool) -> io::Result<()> {
+    save_over(path, text, |old| {
+        if is_good(old) {
+            Old::BackUp
+        } else {
+            Old::KeepAside
+        }
+    })
+}
+
+/// What becomes of the file that a save replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Old {
+    /// The newest backup.
+    BackUp,
+    /// Nothing: a backup of it isn't worth a slot.
+    Drop,
+    /// It isn't a good one, and is kept aside.
+    KeepAside,
+}
+
+/// [`save`], where `judge` looks at the old file's text.
+pub fn save_over(path: &Path, text: &str, judge: impl Fn(&str) -> Old) -> io::Result<()> {
+    replace_judged(&behind_link(path), text, judge).map(|_| ())
+}
+
+/// Returns where the old file was kept aside, if it was.
+fn replace_judged(
+    path: &Path,
+    text: &str,
+    judge: impl Fn(&str) -> Old,
+) -> io::Result<Option<PathBuf>> {
     let old = read_text(path);
     if old.as_ref().is_ok_and(|old| old == text) {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let tmp = temporary(path);
     write_synced(&tmp, text.as_bytes())?;
-    match old {
-        Err(err) if is_missing(&err) => {}
-        Ok(old) if is_good(&old) && !was_unopened(path) => back_up(path),
-        _ => {
-            let kept = keep_aside(path)?;
-            tracing::warn!("{} is kept as {}", path.display(), kept.display());
-        }
+    let judged = match old {
+        Err(err) if is_missing(&err) => Old::Drop,
+        Ok(old) if !was_unopened(path) => judge(&old),
+        _ => Old::KeepAside,
+    };
+    let mut kept = None;
+    match judged {
+        Old::BackUp => back_up(path),
+        Old::Drop => {}
+        Old::KeepAside => kept = Some(keep_aside(path)?),
     }
     rename(&tmp, path)?;
     mark_unopened(path, false);
-    Ok(())
+    Ok(kept)
+}
+
+/// Writes `text` to `path` without a backup, for a file whose old contents
+/// must not stay behind: who was signed in. A power cut leaves the old file
+/// or the new one.
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
+    // Not the one that another copy of the app is writing.
+    let tmp = with_suffix(path, &format!(".{}.tmp", std::process::id()));
+    write_synced(&tmp, text.as_bytes())
+        .and_then(|()| rename(&tmp, path))
+        .inspect_err(|_| drop(fs::remove_file(&tmp)))
+}
+
+/// Puts the text of a save that was cut off (`.tmp`) in the file's place.
+/// Writing it again would empty the only good copy first. Returns where the
+/// damaged file was kept aside, if there was one.
+fn finish_save(path: &Path, missing: bool) -> io::Result<Option<PathBuf>> {
+    let tmp = temporary(path);
+    // An older version wrote it without waiting for the disk.
+    fs::File::options().write(true).open(&tmp)?.sync_all()?;
+    let kept = if missing {
+        None
+    } else {
+        Some(keep_aside(path)?)
+    };
+    rename(&tmp, path)?;
+    mark_unopened(path, false);
+    Ok(kept)
+}
+
+/// The file that `path` leads to when it is a link, else `path` itself.
+fn behind_link(path: &Path) -> PathBuf {
+    if !fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink()) {
+        return path.to_owned();
+    }
+    fs::canonicalize(path).map_or_else(|_| path.to_owned(), without_prefix)
+}
+
+/// `fs::canonicalize` answers `\\?\C:\file` on Windows, which not every
+/// program and no user understands.
+fn without_prefix(path: PathBuf) -> PathBuf {
+    let plain = path.to_str().and_then(|path| {
+        let rest = path.strip_prefix(r"\\?\")?;
+        match rest.strip_prefix(r"UNC\") {
+            Some(share) => Some(format!(r"\\{share}")),
+            None => (rest.get(1..2) == Some(":")).then(|| rest.to_owned()),
+        }
+    });
+    plain.map_or(path, PathBuf::from)
 }
 
 /// Reads any file with `parse`, just once.
@@ -191,6 +350,12 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// if every slot is taken. The file itself stays in place. A save doesn't
 /// fail because of its backup.
 fn back_up(path: &Path) {
+    // A save that couldn't replace the file has done this already. Trying
+    // again and again would fill every slot with the same.
+    let same = |newest: Vec<u8>| fs::read(path).is_ok_and(|now| now == newest);
+    if fs::read(backup(path, 1)).is_ok_and(same) {
+        return;
+    }
     // First in a slot of its own, so that no backup is dropped when there
     // is no room for the new one.
     let new = backup(path, 0);
@@ -211,34 +376,45 @@ fn back_up(path: &Path) {
     }
 }
 
-/// Keeps a file that can't be read as `<name>.unreadable.json`, or with a
-/// number when there is one already. Returns where.
-fn keep_aside(path: &Path) -> io::Result<PathBuf> {
-    let names = || {
-        std::iter::once("unreadable.json".to_owned())
-            .chain((2..).map(|n: u32| format!("unreadable-{n}.json")))
-            .map(|name| path.with_extension(name))
-    };
-    let copy = || {
-        let contents = fs::read(path)?;
-        for name in names() {
-            match fs::read(&name) {
-                Ok(kept) if kept == contents => return Ok(name),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    return write_synced(&name, &contents)
-                        .inspect_err(|_| drop(fs::remove_file(&name)))
-                        .map(|()| name);
-                }
-                _ => {}
+/// `<name>.unreadable.json`, then `<name>.unreadable-2.json` and so on.
+fn names_aside(path: &Path) -> impl Iterator<Item = PathBuf> {
+    std::iter::once("unreadable.json".to_owned())
+        .chain((2..).map(|n: u32| format!("unreadable-{n}.json")))
+        .map(|name| path.with_extension(name))
+}
+
+/// Copies a file that can't be parsed to the next free one of
+/// [`names_aside`], unless there is such a copy already. Returns which, and
+/// whether it is new.
+fn copy_aside(path: &Path) -> io::Result<(PathBuf, bool)> {
+    let contents = fs::read(path)?;
+    for name in names_aside(path) {
+        match fs::read(&name) {
+            Ok(kept) if kept == contents => return Ok((name, false)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return write_synced(&name, &contents)
+                    .inspect_err(|_| drop(fs::remove_file(&name)))
+                    .map(|()| (name, true));
             }
+            _ => {}
         }
-        unreachable!("there is always another number")
-    };
-    copy().or_else(|_: io::Error| {
+    }
+    unreachable!("there is always another number")
+}
+
+/// Keeps a file that can't be read as one of [`names_aside`], before it is
+/// replaced. Returns which.
+fn keep_aside(path: &Path) -> io::Result<PathBuf> {
+    let copy = copy_aside(path).map(|(name, _)| name);
+    let kept = copy.or_else(|_: io::Error| {
         // It can't be read at all, or there is no room for a copy.
-        let name = names().find(|name| !name.exists()).unwrap_or_default();
+        let name = names_aside(path)
+            .find(|name| !name.exists())
+            .unwrap_or_default();
         rename(path, &name).map(|()| name)
-    })
+    })?;
+    tracing::warn!("{} is kept as {}", path.display(), kept.display());
+    Ok(kept)
 }
 
 fn unopened() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
@@ -333,11 +509,15 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_without_backups_is_kept_by_the_next_save() {
+    fn a_damaged_file_without_backups_is_kept() {
         let dir = Folder::new("no-backup");
         dir.write("file.json", "{ half");
-        assert!(matches!(dir.load(), Loaded::Damaged(LoadError::Json(_))));
-        assert_eq!(dir.names(), ["file.json"], "nothing changes by looking");
+        for _ in 0..2 {
+            assert!(matches!(dir.load(), Loaded::Damaged(LoadError::Json(_))));
+            // It isn't a first start next time either.
+            assert_eq!(dir.read("file.json"), "{ half");
+            assert_eq!(dir.names(), ["file.json", "file.unreadable.json"]);
+        }
         dir.save(1);
         assert_eq!(dir.read("file.json"), "1");
         assert_eq!(dir.names(), ["file.json", "file.unreadable.json"]);
@@ -351,6 +531,67 @@ mod tests {
         assert_eq!(dir.read("file.unreadable.json"), "{ half");
         assert_eq!(dir.read("file.unreadable-2.json"), "{ other");
         assert_eq!(dir.read("file.unreadable-3.json"), "-");
+    }
+
+    #[test]
+    fn the_user_hears_once_of_a_file_that_cannot_be_read() {
+        let dir = Folder::new("told");
+        let told = || {
+            let mut files = unreadable();
+            let at = files.iter().position(|file| file.path == dir.path())?;
+            let file = files.remove(at);
+            let kept = file
+                .kept
+                .map(|kept| kept.strip_prefix(&dir.0).unwrap().to_owned());
+            Some((file.instead, kept))
+        };
+        let aside = |name: &str| Some(PathBuf::from(name));
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let was_saved_then = |name: &str| {
+            let file = fs::File::options().write(true).open(dir.0.join(name));
+            file.unwrap().set_modified(long_ago).unwrap();
+        };
+        // A first start, then as it should be.
+        dir.load();
+        dir.save(1);
+        dir.load();
+        // Only the text of a save that was cut off, which is the newest.
+        fs::remove_file(dir.path()).unwrap();
+        dir.write("file.json.tmp", "1");
+        dir.load();
+        assert_eq!(told(), None);
+
+        // The settings are read again before anyone asks.
+        dir.write("file.json", "half");
+        dir.write("file.json.bkp-1", "1");
+        was_saved_then("file.json.bkp-1");
+        dir.load();
+        dir.load();
+        let copy = Instead::Copy(Some(long_ago));
+        assert_eq!(told(), Some((copy.clone(), aside("file.unreadable.json"))));
+        dir.load();
+        assert_eq!(told(), None);
+
+        // Without a copy it stays damaged until something is saved.
+        fs::remove_file(dir.0.join("file.json.bkp-1")).unwrap();
+        dir.write("file.json", "other");
+        dir.load();
+        let nothing = Some((Instead::Nothing, aside("file.unreadable-2.json")));
+        assert_eq!(told(), nothing);
+        dir.load();
+        assert_eq!(told(), None);
+
+        // Something holds it.
+        fs::remove_file(dir.path()).unwrap();
+        fs::create_dir(dir.path()).unwrap();
+        dir.load();
+        assert_eq!(told(), Some((Instead::Nothing, None)));
+        dir.load();
+        // And lets it go before the settings are read again.
+        fs::remove_dir(dir.path()).unwrap();
+        dir.write("file.json", "7");
+        dir.load();
+        assert_eq!(told(), None);
     }
 
     #[test]
@@ -444,5 +685,104 @@ mod tests {
         save(&dir.path(), "3", |_| true).unwrap_err();
         assert_eq!(dir.read("file.json"), "2");
         assert_eq!(dir.read("file.json.bkp-1"), "1");
+    }
+
+    #[test]
+    fn saves_that_fail_at_the_end_push_no_backup_out() {
+        let dir = Folder::new("held");
+        for value in 0..12 {
+            dir.save(value);
+        }
+        // Each try backs the file up, and then can't replace it.
+        for _ in 0..12 {
+            back_up(&dir.path());
+        }
+        assert_eq!(dir.read("file.json.bkp-1"), "11");
+        for slot in 2..=9 {
+            let name = format!("file.json.bkp-{slot}");
+            assert_eq!(dir.read(&name), (12 - slot).to_string());
+        }
+        dir.save(12);
+        assert_eq!(dir.read("file.json.bkp-1"), "11");
+        assert_eq!(dir.read("file.json.bkp-2"), "10");
+    }
+
+    #[test]
+    fn a_cut_off_save_takes_the_place_as_it_is() {
+        let dir = Folder::new("cut-off-kept");
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for damaged in [false, true] {
+            let _ = fs::remove_file(dir.path());
+            if damaged {
+                dir.write("file.json", "half");
+            }
+            dir.write("file.json.tmp", "2");
+            let tmp = fs::File::options().write(true).open(temporary(&dir.path()));
+            tmp.unwrap().set_modified(long_ago).unwrap();
+            assert!(matches!(dir.load(), Loaded::Found(2)));
+            // Writing it again would empty the only good copy first.
+            let modified = fs::metadata(dir.path()).unwrap().modified().unwrap();
+            assert_eq!(modified, long_ago);
+            assert_eq!(dir.read("file.json.tmp"), "-");
+        }
+        assert_eq!(dir.read("file.unreadable.json"), "half");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_and_its_file_is_changed() {
+        let dir = Folder::new("link");
+        let shared = dir.0.join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("mine.json"), "1").unwrap();
+        std::os::unix::fs::symlink("shared/mine.json", dir.path()).unwrap();
+        let is_link = || fs::symlink_metadata(dir.path()).unwrap().is_symlink();
+        let read = |name: &str| fs::read_to_string(shared.join(name)).unwrap();
+        assert!(matches!(dir.load(), Loaded::Found(1)));
+        dir.save(2);
+        assert!(is_link());
+        assert_eq!(read("mine.json"), "2");
+        assert_eq!(read("mine.json.bkp-1"), "1");
+
+        // A backup takes the place of the shared file, too.
+        fs::write(shared.join("mine.json"), "").unwrap();
+        assert!(matches!(dir.load(), Loaded::Found(1)));
+        assert!(is_link());
+        assert_eq!(read("mine.json"), "1");
+        assert_eq!(dir.names(), ["file.json", "shared"]);
+
+        // One that leads nowhere is no file.
+        fs::remove_dir_all(&shared).unwrap();
+        assert!(matches!(dir.load(), Loaded::Missing));
+    }
+
+    #[test]
+    fn windows_paths_look_like_windows_paths() {
+        let plain = |path: &str| without_prefix(path.into()).to_str().unwrap().to_owned();
+        assert_eq!(plain(r"\\?\C:\a b\c.json"), r"C:\a b\c.json");
+        assert_eq!(plain(r"\\?\UNC\pc\share\c.json"), r"\\pc\share\c.json");
+        for path in [
+            r"\\?\Volume{1-2}\c.json",
+            r"\\?\",
+            r"C:\c.json",
+            "/home/c.json",
+        ] {
+            assert_eq!(plain(path), path);
+        }
+    }
+
+    #[test]
+    fn a_file_without_backups_leaves_no_copy() {
+        let dir = Folder::new("replace");
+        for text in ["signed in", "signed out"] {
+            replace(&dir.path(), text).unwrap();
+            assert_eq!(dir.read("file.json"), text);
+            assert_eq!(dir.names(), ["file.json"]);
+        }
+        // Nor when it can't take the file's place.
+        fs::remove_file(dir.path()).unwrap();
+        fs::create_dir(dir.path()).unwrap();
+        replace(&dir.path(), "signed in").unwrap_err();
+        assert_eq!(dir.names(), ["file.json"]);
     }
 }

@@ -12,7 +12,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
+use chatterino_settings::files;
 use chatterino_signin::{Secret, SecretStore, StoreError};
 use chatterino_youtube_api::{
     Call, Channel, Endpoints, Error, ErrorKind, OAuthClient, Quota, SharedQuota, SignIn,
@@ -30,6 +32,8 @@ const FILE_NAME: &str = "youtube.json";
 /// For [`fake_google`].
 const FAKE_FILE_NAME: &str = "youtube.fake.json";
 const SERVICE: &str = "rusterino-youtube";
+/// How often to look for what another copy of the app saved.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// What the page and the splits' input boxes go by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +156,10 @@ pub struct YouTubeAccount {
     waiting: Option<Waiting>,
     notice: Option<Notice>,
     quota: SharedQuota,
+    /// When to look next whether another copy of the app saved something,
+    /// and the time the file had last.
+    next_look: Instant,
+    seen: Option<SystemTime>,
     updates: (Sender<Stamped>, Receiver<Stamped>),
     /// Goes up with every sign-in and cancel, so that the answer to an
     /// earlier one changes nothing.
@@ -213,6 +221,8 @@ impl YouTubeAccount {
             unconfirmed: None,
             waiting: None,
             notice: None,
+            next_look: Instant::now() + LOOK_AGAIN,
+            seen: None,
             updates: channel(),
             round: 0,
             revoking: watch::Sender::new(0),
@@ -613,11 +623,50 @@ impl YouTubeAccount {
                 }
             }
         }
-        let quota = self.lock_quota().clone();
+        let quota = {
+            let mut running = self.lock_quota();
+            running.drop_future(Utc::now());
+            running.clone()
+        };
         if quota != self.file.quota {
             self.file.quota = quota;
             self.save_file();
         }
+        if Instant::now() >= self.next_look {
+            self.next_look = Instant::now() + LOOK_AGAIN;
+            self.look_at_file();
+        }
+    }
+
+    /// Takes over what another running copy of the app has used of the
+    /// quota since.
+    fn look_at_file(&mut self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let changed = std::fs::metadata(path).and_then(|file| file.modified());
+        let changed = changed.ok();
+        if changed == std::mem::replace(&mut self.seen, changed) {
+            return;
+        }
+        let Some(theirs) = read_file(path) else {
+            return;
+        };
+        let now = Utc::now();
+        // What isn't saved yet comes together when it is. A lower count is
+        // of someone who started over: this one goes on.
+        if theirs.project != self.file.project
+            || self.file.quota != self.saved.quota
+            || theirs.quota.used(now) < self.file.quota.used(now)
+        {
+            return;
+        }
+        let mut running = self.lock_quota();
+        // Calls may have ended since it was saved.
+        *running = running.merged(&self.file.quota, &theirs.quota, now);
+        drop(running);
+        self.file.quota = theirs.quota.clone();
+        self.saved.quota = theirs.quota;
     }
 
     /// YouTube said who the user is with `youtube`, or didn't.
@@ -739,7 +788,7 @@ impl YouTubeAccount {
         let Some(path) = &self.path else {
             return;
         };
-        let (mine, before) = (&self.file, &self.saved);
+        let (mine, before, now) = (&self.file, &self.saved, Utc::now());
         let counted = if before.project == mine.project {
             before.quota.clone()
         } else {
@@ -759,7 +808,7 @@ impl YouTubeAccount {
                     leftovers: newer(theirs.leftovers, &mine.leftovers, &before.leftovers),
                     // Both windows use up the same project's quota.
                     quota: if theirs.project == mine.project {
-                        mine.quota.merged(&counted, &theirs.quota)
+                        mine.quota.merged(&counted, &theirs.quota, now)
                     } else if mine.project == before.project {
                         theirs.quota
                     } else {
@@ -772,17 +821,13 @@ impl YouTubeAccount {
         };
         let written = serde_json::to_string_pretty(&file)
             .map_err(std::io::Error::other)
-            .and_then(|json| {
-                let tmp = path.with_extension("json.tmp");
-                std::fs::write(&tmp, json)?;
-                std::fs::rename(&tmp, path)
-            });
+            .and_then(|json| files::replace(path, &json));
         match written {
             Ok(()) => {
                 if file.project == self.file.project {
                     let mut running = self.lock_quota();
                     // Calls may have ended since `mine` was taken from it.
-                    *running = running.merged(&self.file.quota, &file.quota);
+                    *running = running.merged(&self.file.quota, &file.quota, now);
                     drop(running);
                     self.file.quota = file.quota;
                 }
@@ -831,7 +876,6 @@ fn fake_google() -> Option<Endpoints> {
 mod tests {
     use std::io::{Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
-    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::settings_pages::youtube::{Action, PageState, Part, parts};
@@ -1486,6 +1530,69 @@ mod tests {
         assert_eq!(used(&a), 20);
         assert_eq!(used(&b), 1002);
         assert_eq!(used(&app.start("a.json")), 20);
+    }
+
+    #[test]
+    fn a_copy_without_calls_shows_what_the_others_used() {
+        let app = App::new("quiet", Some(ONE));
+        let mut a = app.start("a.json");
+        a.set_client(client("1-a", "s")).unwrap();
+        let mut b = app.start("a.json");
+        let used = |account: &YouTubeAccount| account.lock_quota().used(Utc::now());
+        let look = |account: &mut YouTubeAccount| {
+            // Files saved right after each other can have the same time.
+            std::thread::sleep(Duration::from_millis(30));
+            account.next_look = Instant::now();
+            account.poll();
+        };
+        look(&mut b);
+        a.lock_quota().spend(Utc::now(), Call::Ban);
+        a.poll();
+        b.poll();
+        assert_eq!(used(&b), 0, "not at every frame");
+        look(&mut b);
+        assert_eq!(used(&b), 200);
+
+        // Its own calls count on from there, and none twice.
+        b.lock_quota().spend(Utc::now(), Call::Send);
+        for _ in 0..2 {
+            look(&mut b);
+            look(&mut a);
+        }
+        assert_eq!((used(&a), used(&b)), (220, 220));
+
+        // A file that says less takes nothing away.
+        let file = std::fs::read_to_string(app.dir.join("a.json")).unwrap();
+        for text in [file.replace("220", "20"), String::new()] {
+            std::fs::write(app.dir.join("a.json"), text).unwrap();
+            look(&mut a);
+            assert_eq!(used(&a), 220);
+        }
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_does_not_stop_the_count() {
+        let app = App::new("ahead", Some(ONE));
+        // It is set right by now.
+        let start = || {
+            let file = r#"{"quota":{"day":"2999-01-01","used":200}}"#;
+            std::fs::write(app.dir.join("a.json"), file).unwrap();
+            app.start("a.json")
+        };
+        let used = |account: &YouTubeAccount| account.quota(Utc::now(), 10_000).used;
+        let mut account = start();
+        account.lock_quota().spend(Utc::now(), Call::Send);
+        account.poll();
+        assert_eq!(used(&account), 20);
+        assert_eq!(used(&app.start("a.json")), 20);
+
+        // Google's refusals count too, also before anything else does.
+        let mut account = start();
+        account.poll();
+        // Late enough on any day for a refusal to be about it.
+        let late = resets_at(Utc::now()) - chrono::TimeDelta::minutes(1);
+        account.lock_quota().refused(late, Call::Send);
+        assert!(account.lock_quota().is_refused(late));
     }
 
     #[test]

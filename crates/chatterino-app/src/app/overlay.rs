@@ -46,12 +46,20 @@ pub(super) struct Overlay {
     sequence: Sequence,
 }
 
+/// A message box with an explanation, in a window of its own.
+struct Message {
+    title: String,
+    text: String,
+    height: f32,
+    window: DialogWindow,
+}
+
 /// What the overlays keep in the app.
 #[derive(Default)]
 pub(super) struct Overlays {
     open: Vec<Overlay>,
-    /// The first-activation message box.
-    welcome: Option<(String, DialogWindow)>,
+    /// The open message box, which goes over them.
+    message: Option<Message>,
 }
 
 impl Overlays {
@@ -112,10 +120,21 @@ impl ChatterinoApp {
                 .display_sequence(Category::Split, "toggleOverlayInertia", args)
                 .to_string()
         });
-        self.overlays.welcome = Some((
+        self.show_message(
+            "Rusterino - Overlay".to_owned(),
             rules::welcome_text(&shortcut),
-            DialogWindow::at_cursor(&self.ctx, egui::vec2(200.0, 100.0)).on_top(),
-        ));
+            220.0,
+        );
+    }
+
+    /// Opens a message box with an explanation.
+    pub(super) fn show_message(&mut self, title: String, text: String, height: f32) {
+        self.overlays.message = Some(Message {
+            title,
+            text,
+            height,
+            window: DialogWindow::at_cursor(&self.ctx, egui::vec2(200.0, 100.0)).on_top(),
+        });
     }
 
     /// The `toggleOverlayInertia` split hotkey (`Split::addShortcuts`).
@@ -146,7 +165,7 @@ impl ChatterinoApp {
     pub(super) fn overlays_ui(&mut self, ctx: &egui::Context) {
         if self.overlays.open.is_empty() {
             // The message box goes over the overlay.
-            self.welcome_ui(ctx);
+            self.message_ui(ctx);
             return;
         }
         let mut overlays = std::mem::take(&mut self.overlays.open);
@@ -162,24 +181,24 @@ impl ChatterinoApp {
         if toggle_all {
             self.toggle_all_overlay_inertia();
         }
-        self.welcome_ui(ctx);
+        self.message_ui(ctx);
     }
 
-    /// The message box `triggerFirstActivation` opens.
-    fn welcome_ui(&mut self, ctx: &egui::Context) {
-        let Some((text, window)) = &mut self.overlays.welcome else {
+    /// The message box of [`Self::show_message`].
+    fn message_ui(&mut self, ctx: &egui::Context) {
+        let Some(message) = &mut self.overlays.message else {
             return;
         };
         let mut ok = false;
         let shown = crate::popup_viewport::show(
             ctx,
-            "overlay-welcome",
-            "Rusterino - Overlay",
-            egui::vec2(420.0, 220.0),
+            "message",
+            &message.title,
+            egui::vec2(420.0, message.height),
             egui::vec2(300.0, 150.0),
-            window,
+            &mut message.window,
             |ui| {
-                for (i, paragraph) in text.split("\n\n").enumerate() {
+                for (i, paragraph) in message.text.split("\n\n").enumerate() {
                     if i > 0 {
                         ui.add_space(8.0);
                     }
@@ -192,7 +211,7 @@ impl ChatterinoApp {
             },
         );
         if ok || shown.close() {
-            self.overlays.welcome = None;
+            self.overlays.message = None;
         }
     }
 

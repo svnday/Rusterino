@@ -49,6 +49,7 @@ pub mod tab_group_colors;
 pub mod theme_colors;
 pub mod toasts;
 pub mod twitch_services;
+pub mod unreadable_files;
 pub mod updates;
 pub mod uploads;
 pub mod user_card;

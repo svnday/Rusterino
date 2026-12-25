@@ -135,8 +135,6 @@ pub struct SettingsDialog {
     login_requested: bool,
     /// "Renderer" was set to GPUI: ask, since that restarts the app.
     confirm_renderer: bool,
-    /// The renderer setting as last seen, to notice it being changed.
-    renderer_seen: Option<Renderer>,
     /// The answer was yes.
     restart_requested: bool,
 }
@@ -180,7 +178,6 @@ impl Default for SettingsDialog {
             accounts_table: table::EditableTable::default(),
             login_requested: false,
             confirm_renderer: false,
-            renderer_seen: None,
             restart_requested: false,
         }
     }
@@ -348,7 +345,6 @@ impl SettingsDialog {
     fn close(&mut self, settings: &mut Settings, how: &Closed) {
         // Closing with the question open is a no.
         self.confirm_renderer = false;
-        self.renderer_seen = None;
         match how {
             Closed::Ok => {
                 settings.save();
@@ -373,6 +369,7 @@ impl SettingsDialog {
         page_ctx: &PageContext,
     ) -> Option<Closed> {
         let mut closed = None;
+        let renderer = settings.get(&keys::RENDERER);
 
         // Ctrl+F: the PopupWindow "search" hotkey.
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
@@ -565,6 +562,7 @@ impl SettingsDialog {
             self.run(action, settings, page_ctx);
         }
         self.general = Some(general);
+        self.watch_renderer(renderer, settings);
         self.modals(ui.ctx(), settings, page_ctx);
         closed
     }
@@ -637,23 +635,19 @@ impl SettingsDialog {
         }
     }
 
-    /// Asks when the setting changes to GPUI. It can already say GPUI while
-    /// egui runs (after a crash, or when GPUI could not start): that isn't a
-    /// change.
-    fn watch_renderer(&mut self, settings: &mut Settings) {
-        let renderer = settings.get(&keys::RENDERER);
-        if renderer == Renderer::Gpui && self.renderer_seen.is_some_and(|seen| seen != renderer) {
+    /// Asks when a page changed the setting to GPUI. `before` is what it said
+    /// before the pages were drawn: the title bar's switch changes it too,
+    /// and that needs no question.
+    fn watch_renderer(&mut self, before: Renderer, settings: &mut Settings) {
+        if before == Renderer::Egui && settings.get(&keys::RENDERER) == Renderer::Gpui {
             self.confirm_renderer = true;
             // Back until the answer is yes: the settings are saved every few
             // seconds, and when the app closes.
             settings.set(&keys::RENDERER, Renderer::Egui);
-            return;
         }
-        self.renderer_seen = Some(renderer);
     }
 
     fn modals(&mut self, ctx: &egui::Context, settings: &mut Settings, page_ctx: &PageContext) {
-        self.watch_renderer(settings);
         if self.confirm_renderer {
             let mut answer = None;
             let modal = egui::Modal::new(egui::Id::unique("confirm-renderer")).show(ctx, |ui| {
@@ -687,7 +681,6 @@ impl SettingsDialog {
                                 .to_owned(),
                         ));
                     } else {
-                        self.renderer_seen = Some(Renderer::Gpui);
                         self.restart_requested = true;
                     }
                 }
@@ -997,19 +990,33 @@ mod tests {
         settings.set(&keys::RENDERER, Renderer::Egui);
         let mut dialog = SettingsDialog::default();
         dialog.show_dialog(&mut settings, Preference::None);
-        dialog.watch_renderer(&mut settings);
+        // A frame, in which a page may change the setting.
+        let frame = |dialog: &mut SettingsDialog, settings: &mut Settings, to| {
+            let before = settings.get(&keys::RENDERER);
+            settings.set(&keys::RENDERER, to);
+            dialog.watch_renderer(before, settings);
+        };
+        frame(&mut dialog, &mut settings, Renderer::Egui);
+        assert!(!dialog.confirm_renderer);
 
-        settings.set(&keys::RENDERER, Renderer::Gpui);
-        dialog.watch_renderer(&mut settings);
+        frame(&mut dialog, &mut settings, Renderer::Gpui);
         assert!(dialog.confirm_renderer);
         // What a save would write now, with the question still open.
         assert_eq!(settings.get(&keys::RENDERER), Renderer::Egui);
 
-        dialog.watch_renderer(&mut settings);
+        frame(&mut dialog, &mut settings, Renderer::Egui);
         assert!(dialog.confirm_renderer);
         dialog.close(&mut settings, &Closed::Ok);
         assert!(!dialog.confirm_renderer);
         assert_eq!(settings.get(&keys::RENDERER), Renderer::Egui);
+
+        // The title bar's switch changes it between two frames. The app
+        // draws once more before it closes, and saves then.
+        dialog.show_dialog(&mut settings, Preference::None);
+        settings.set(&keys::RENDERER, Renderer::Gpui);
+        frame(&mut dialog, &mut settings, Renderer::Gpui);
+        assert!(!dialog.confirm_renderer);
+        assert_eq!(settings.get(&keys::RENDERER), Renderer::Gpui);
     }
 
     #[test]

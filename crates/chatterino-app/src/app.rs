@@ -558,6 +558,11 @@ impl ChatterinoApp {
         app.load_theme();
         app.load_appearance();
         app.sync_channels();
+        if let Some((title, text)) = chatterino_session::unreadable_files::take_notice() {
+            // Up to four files, each with a paragraph.
+            let files = text.split("\n\n").count() as f32;
+            app.show_message(title, text, 80.0 * files + 60.0);
+        }
         app
     }
 
