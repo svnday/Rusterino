@@ -1190,32 +1190,36 @@ impl ChatterinoApp {
             self.multi
                 .split_with_message(from, splits, state, message_id)
         };
-        let found = self
-            .session
-            .layout
-            .windows
-            .iter()
-            .enumerate()
+        if let Some(split) = target
+            && self.raise_split(split)
+        {
+            self.chat_view.scroll_to_message(split, message_id);
+        }
+    }
+
+    /// Gives the keys to `split`'s box: its tab is selected, or the split
+    /// shown there would get what is typed next and send it to another
+    /// chat, and its window comes to the front, as a popup (a user card, a
+    /// search, a thread) may have had the keys. False when the split is
+    /// gone.
+    fn raise_split(&mut self, split: SplitId) -> bool {
+        let windows = self.session.layout.windows.iter().enumerate();
+        let found = windows
             .flat_map(|(w, window)| window.tabs.iter().map(move |t| (w, window.uid.0, t)))
-            .find_map(|(w, window, tab)| {
-                tab.splits
-                    .splits()
-                    .into_iter()
-                    .find(|s| Some(s.id) == target)
-                    .map(|s| (w, window, tab.uid.0, s.id))
-            });
-        let Some((w, window, tab, split)) = found else {
-            return;
+            .find(|(_, _, tab)| tab.splits.contains(split))
+            .map(|(w, window, tab)| (w, window, tab.uid.0));
+        let Some((w, window, tab)) = found else {
+            return false;
         };
         let before = self.active_window;
         self.active_window = w;
         self.select_tab_uid(tab, Some(split));
         self.active_window = before;
-        self.chat_view.scroll_to_message(split, message_id);
         self.selected_window = window;
         let viewport = self.viewport_of(window);
         self.ctx
             .send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+        true
     }
 
     /// `NewTabItem::action`: a new tab with one split showing a channel.
@@ -1781,24 +1785,14 @@ impl ChatterinoApp {
                 self.run_command(split, &channel, &text);
             }
             CardAction::Whisper { split, user } => {
+                if !self.raise_split(split) {
+                    return;
+                }
                 let input = self.inputs.entry(split).or_default();
                 let text = chatterino_session::user_card::set_whisper_target(&input.text, &user);
                 input.text.clear();
                 // With the cursor after it.
                 input.append(&self.ctx, &text);
-                self.focused = Some(split);
-                self.focus_input.insert(split);
-                // The card's window has the keys.
-                let holds = |w: &&chatterino_core::layout::Window| {
-                    w.tabs.iter().any(|t| t.splits.contains(split))
-                };
-                if let Some(window) = self.session.layout.windows.iter().find(holds) {
-                    self.selected_window = window.uid.0;
-                    self.ctx.send_viewport_cmd_to(
-                        self.viewport_of(self.selected_window),
-                        egui::ViewportCommand::Focus,
-                    );
-                }
             }
             CardAction::OpenChannelInPopup(name) => self.open_in_popup(&name),
             CardAction::OpenChannelInTab(name) => {
@@ -1912,7 +1906,7 @@ impl ChatterinoApp {
         };
         let input = self.inputs.entry(split).or_default();
         input.set_reply(&self.ctx, Some(target));
-        input.focus(&self.ctx);
+        self.raise_split(split);
     }
 
     /// `selectReplyTarget`: Ctrl+Up / Ctrl+Down walk the replyable
@@ -2096,6 +2090,9 @@ impl ChatterinoApp {
                 self.run_command(split, &channel, &value);
             }
             ChatAction::Mention(user) => {
+                if !self.raise_split(split) {
+                    return;
+                }
                 // formatUserMention with mentionUsersWithComma (on by
                 // default): a comma when the mention is the first word.
                 let input = self.inputs.entry(split).or_default();
@@ -2111,6 +2108,9 @@ impl ChatterinoApp {
                 input.append(&self.ctx, &mention);
             }
             ChatAction::Whisper(user) => {
+                if !self.raise_split(split) {
+                    return;
+                }
                 let input = self.inputs.entry(split).or_default();
                 input.append(&self.ctx, &format!("/w {user} "));
             }
