@@ -246,9 +246,19 @@ enum RightClick {
     },
 }
 
-/// Where a row reports the bounds of its items, in the order they were
-/// added, once it is laid out: message `seq`, then one box per item.
-pub type OnLayout = Rc<dyn Fn(u64, Vec<Bounds<Pixels>>)>;
+/// Where a row was drawn.
+#[derive(Clone, Debug, Default)]
+pub struct RowLayout {
+    /// One box per item, in the order they were added.
+    pub items: Vec<Bounds<Pixels>>,
+    /// How many of them come before the message itself: the timestamp,
+    /// the badges, the name (`getFirstMessageCharacterIndex`).
+    pub lead: usize,
+}
+
+/// Where a row reports its layout once it has one: message `seq`, then
+/// where its items are.
+pub type OnLayout = Rc<dyn Fn(u64, RowLayout)>;
 
 /// Where a row's clicks go.
 pub type OnAction = Rc<dyn Fn(ChatAction, &mut Window, &mut App)>;
@@ -881,6 +891,8 @@ struct Row<'a, 'b> {
     image_hit: Rc<std::cell::RefCell<Vec<ImageMenu>>>,
     /// How many items the row has so far.
     count: usize,
+    /// See [`RowLayout::lead`], once the message itself starts.
+    lead: Option<usize>,
     /// The next item shapes the row (a line break, the reply line): it
     /// is never drawn as selected.
     structural: bool,
@@ -1023,8 +1035,15 @@ impl Row<'_, '_> {
             && !msg.channel.is_empty()
             && !msg.channel.starts_with('/')
         {
+            self.message_starts();
             self.text(&platform::tag(&msg.channel), self.style.system);
         }
+    }
+
+    /// A triple click selects from the next item on, unless it already
+    /// does from an earlier one.
+    fn message_starts(&mut self) {
+        self.lead.get_or_insert(self.count);
     }
 
     /// `getTwitchBadge`: a site's logo, for multi-channel splits.
@@ -1804,7 +1823,10 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
         ));
     }
     if let Some(on_layout) = out.assets.on_layout.cloned() {
-        row = row.on_children_prepainted(move |bounds, _, _| on_layout(seq, bounds));
+        let lead = out.lead.unwrap_or(0);
+        row = row.on_children_prepainted(move |items, _, _| {
+            on_layout(seq, RowLayout { items, lead });
+        });
     }
     let on = out.assets.on_action.clone();
     let hit = out.link_hit.clone();
@@ -1966,6 +1988,7 @@ fn build<'a, 'b>(
         link_hit: Rc::default(),
         image_hit: Rc::default(),
         count: 0,
+        lead: None,
         structural: false,
         next_text: None,
         texts: texts.then(Vec::new),
@@ -2023,6 +2046,7 @@ fn build<'a, 'b>(
         out.text(&style.timestamp(msg.time), style.system);
     }
     if msg.kind == MessageKind::System {
+        out.message_starts();
         // System lines are one color, links included, and have no emotes.
         for word in &msg.words {
             if !matches!(word, Word::Emote { .. }) {
@@ -2055,6 +2079,7 @@ fn build<'a, 'b>(
             let name = format!("{shown}:");
             out.name(&name, name_color, user, mention, true);
         }
+        out.message_starts();
         if msg.deleted {
             out.text("<message deleted>", style.text);
         } else {

@@ -171,7 +171,7 @@ impl ChatWindow {
                 let end = layouts
                     .borrow()
                     .get(&(split, seq))
-                    .and_then(|items| lines_end(items, lines, line_height));
+                    .and_then(|row| lines_end(&row.items, lines, line_height));
                 let cut = end.map(|(end, items)| Cut {
                     height: end - bounds.top() + padding,
                     items,
