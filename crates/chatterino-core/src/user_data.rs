@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use chatterino_settings::files::{self, Loaded};
 use serde::{Deserialize, Serialize};
 
 /// What is stored for one user (`UserData`).
@@ -41,18 +42,13 @@ pub struct UserDataStore {
 }
 
 impl UserDataStore {
-    /// Loads `path`; a missing or unreadable file means no data.
+    /// Loads `path`, or its newest good backup when it is damaged; without
+    /// either there is no data.
     pub fn load(path: PathBuf) -> Self {
-        let users = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| match serde_json::from_str::<File>(&text) {
-                Ok(file) => Some(file.users),
-                Err(err) => {
-                    tracing::warn!("could not read {}: {err}", path.display());
-                    None
-                }
-            })
-            .unwrap_or_default();
+        let users = match files::load(&path, parse) {
+            Loaded::Found(file) => file.users,
+            Loaded::Missing | Loaded::Damaged(_) => BTreeMap::new(),
+        };
         Self {
             path: Some(path),
             users,
@@ -128,13 +124,12 @@ impl UserDataStore {
             users: self.users.clone(),
         };
         let text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
+        files::save(path, &text, |old| parse(old).is_ok())
     }
+}
+
+fn parse(text: &str) -> Result<File, String> {
+    serde_json::from_str(text).map_err(|err| err.to_string())
 }
 
 /// `UserInfoPopup::updateNotes`: what the card shows under its buttons,
@@ -179,6 +174,25 @@ mod tests {
             UserDataStore::load(path).get("11").unwrap().notes,
             "**friend**"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_and_its_backup_used() {
+        let dir = std::env::temp_dir().join(format!("user-data-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user-data.json");
+        std::fs::write(&path, "{\"users\": {").unwrap();
+        let mut store = UserDataStore::load(path.clone());
+        store.set_notes("1", "one");
+        store.set_notes("2", "two");
+        let aside = dir.join("user-data.unreadable.json");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "{\"users\": {");
+        std::fs::write(&path, "").unwrap();
+        let store = UserDataStore::load(path);
+        assert_eq!(store.get("1").unwrap().notes, "one");
+        assert_eq!(store.get("2"), None, "that was after the backup");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

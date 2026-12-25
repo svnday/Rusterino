@@ -9,7 +9,7 @@ use chatterino_core::commands::{strip_channel_name, strip_user_name};
 use chatterino_core::platform::{Platform, is_twitch_name};
 use chatterino_helix::ChannelUser;
 use chatterino_providers::ivr::{self, IvrUser};
-use chatterino_settings::keys;
+use chatterino_settings::{Settings, keys};
 
 use super::CommandContext;
 use super::CommandHost;
@@ -224,25 +224,34 @@ fn set_hidden(app: &mut dyn CommandHost, ctx: &CommandContext, hide: bool) -> St
         return String::new();
     }
     let login = hidden_name(&ctx.channel, &ctx.words[1..]);
-    let settings = &mut app.session_mut().settings;
+    let text = set_user_hidden(&mut app.session_mut().settings, &login, hide);
+    app.add_system_message(&ctx.channel, &text);
+    String::new()
+}
+
+/// Returns what to say about it. Cancel in the settings doesn't undo it, or
+/// the chat would have said something wrong.
+fn set_user_hidden(settings: &mut Settings, login: &str, hide: bool) -> String {
+    settings.change_for_good(|s| change_hidden(s, login, hide))
+}
+
+fn change_hidden(settings: &mut Settings, login: &str, hide: bool) -> String {
     let mut users: Vec<String> = settings.get_serde(keys::HIDDEN_USERS);
-    let present = users.iter().any(|u| u.eq_ignore_ascii_case(&login));
-    let text = match (hide, present) {
+    let present = users.iter().any(|u| u.eq_ignore_ascii_case(login));
+    match (hide, present) {
         (true, true) => format!("{login} is already hidden."),
         (true, false) => {
-            users.push(login.clone());
+            users.push(login.to_owned());
             settings.set_serde(keys::HIDDEN_USERS, &users);
             format!("Hid {login}. Their messages, and messages tagging them, are hidden.")
         }
         (false, false) => format!("{login} is not hidden."),
         (false, true) => {
-            users.retain(|u| !u.eq_ignore_ascii_case(&login));
+            users.retain(|u| !u.eq_ignore_ascii_case(login));
             settings.set_serde(keys::HIDDEN_USERS, &users);
             format!("{login} is no longer hidden.")
         }
-    };
-    app.add_system_message(&ctx.channel, &text);
-    String::new()
+    }
 }
 
 /// Moltorino's Chatty import as a command: `/importchatty <file>` reads a
@@ -352,5 +361,21 @@ mod tests {
         assert!(hidden.hides_user("Bob Smith", "hi"));
         assert!(!hidden.hides_user("bob", "hi"));
         assert!(!hidden.hides_user("al", "hi @bob"));
+    }
+
+    #[test]
+    fn cancel_in_the_settings_leaves_hidden_users() {
+        let mut settings = Settings::in_memory();
+        set_user_hidden(&mut settings, "old", true);
+        settings.save_snapshot();
+        settings.set(&keys::SHOW_JOINS, true);
+        set_user_hidden(&mut settings, "old", false);
+        let text = set_user_hidden(&mut settings, "someone", true);
+        assert!(text.starts_with("Hid someone."));
+        settings.restore_snapshot();
+
+        assert!(!settings.get(&keys::SHOW_JOINS));
+        let users: Vec<String> = settings.get_serde(keys::HIDDEN_USERS);
+        assert_eq!(users, ["someone"]);
     }
 }

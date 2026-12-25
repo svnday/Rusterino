@@ -295,25 +295,72 @@ fn recovers_from_tmp_file() {
 }
 
 #[test]
-fn broken_file_reports_error_and_restores_from_backup() {
+fn a_damaged_file_loads_from_the_newest_good_backup() {
     let dir = temp_dir("broken");
     fs::write(dir.join(FILE_NAME), "{ broken").unwrap();
+    fs::write(dir.join("settings.json.bkp-1"), "nope").unwrap();
+    fs::write(
+        dir.join("settings.json.bkp-2"),
+        r#"{"behaviour": {"showJoins": true}}"#,
+    )
+    .unwrap();
+    let backups = find_backups(&dir);
+    assert_eq!(backups.len(), 2);
+    assert!(backups.iter().any(|b| b.state == BackupState::Ok));
+    assert!(backups.iter().any(|b| b.state == BackupState::BadContents));
+
+    // `renderer()` in `main.rs` and the session both load it.
+    for _ in 0..2 {
+        let (s, err) = Settings::load(&dir);
+        assert!(err.is_none());
+        assert!(s.get(&keys::SHOW_JOINS));
+    }
+    let (mut s, _) = Settings::load(&dir);
+    s.set(&keys::SHOW_PARTS, true);
+    assert_eq!(s.save(), SaveResult::Success);
+    let (s, _) = Settings::load(&dir);
+    assert!(s.get(&keys::SHOW_JOINS) && s.get(&keys::SHOW_PARTS));
+    assert_eq!(
+        fs::read_to_string(dir.join("settings.unreadable.json")).unwrap(),
+        "{ broken"
+    );
+}
+
+#[test]
+fn a_damaged_file_without_backups_is_kept() {
+    let dir = temp_dir("broken-alone");
+    fs::write(dir.join(FILE_NAME), "{ broken").unwrap();
+    let (mut s, err) = Settings::load(&dir);
+    assert!(matches!(err, Some(LoadError::Json(_))));
+    assert_eq!(err.unwrap().to_string(), "File contained malformed JSON");
+    // More saves than there are backups.
+    for size in 0..12 {
+        s.set(&keys::CHAT_FONT_SIZE, size);
+        assert_eq!(s.save(), SaveResult::Success);
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("settings.unreadable.json")).unwrap(),
+        "{ broken"
+    );
+    assert!(
+        find_backups(&dir)
+            .iter()
+            .all(|b| b.state == BackupState::Ok)
+    );
+}
+
+#[test]
+fn a_chosen_backup_can_be_restored() {
+    let dir = temp_dir("restore");
+    fs::write(dir.join(FILE_NAME), "{}").unwrap();
     fs::write(
         dir.join("settings.json.bkp-1"),
         r#"{"behaviour": {"showJoins": true}}"#,
     )
     .unwrap();
-    fs::write(dir.join("settings.json.bkp-2"), "nope").unwrap();
-    let (mut s, err) = Settings::load(&dir);
-    assert!(matches!(err, Some(LoadError::Json(_))));
-    assert_eq!(err.unwrap().to_string(), "File contained malformed JSON");
+    let (mut s, _) = Settings::load(&dir);
     assert!(!s.get(&keys::SHOW_JOINS));
-
-    let backups = find_backups(&dir);
-    assert_eq!(backups.len(), 2);
-    let good = backups.iter().find(|b| b.state == BackupState::Ok).unwrap();
-    assert!(backups.iter().any(|b| b.state == BackupState::BadContents));
-    restore_backup(&good.path, &dir).unwrap();
+    restore_backup(&find_backups(&dir)[0].path, &dir).unwrap();
     s.reload().unwrap();
     assert!(s.get(&keys::SHOW_JOINS));
 }

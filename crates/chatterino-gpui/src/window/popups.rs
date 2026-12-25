@@ -284,10 +284,14 @@ impl ChatWindow {
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| match opened.await {
                 Ok(handle) => {
-                    this.update(cx, |this, _| {
+                    this.update(cx, |this, cx| {
                         // Unless it closed while it opened.
                         if let Some(open) = this.windows.open.get_mut(&uid.0) {
                             *open = Some(handle.into());
+                        }
+                        // The main window did: nothing else would close it.
+                        if this.closing_all() {
+                            close_windows(vec![handle.into()], cx);
                         }
                     })
                     .ok();
@@ -387,10 +391,17 @@ impl ChatWindow {
     }
 
     /// The main window closes or the app quits: the popups' OS windows to
-    /// close, which stay in the layout.
+    /// close, which stay in the layout, and the overlays'. Any of them left
+    /// open would keep the app running.
     fn close_all(&mut self) -> Vec<AnyWindowHandle> {
         self.app_quits();
-        self.windows.open.values().flatten().copied().collect()
+        let popups = self.windows.open.values().flatten().copied();
+        popups.chain(self.overlays.handles()).collect()
+    }
+
+    /// Whether every window is closing.
+    pub(super) fn closing_all(&self) -> bool {
+        self.windows.closing_all
     }
 
     /// The app is about to quit: popups closing from now on stay in the
@@ -585,7 +596,7 @@ fn docked_options(title: &str, cx: &App) -> WindowOptions {
 }
 
 /// Closes OS windows without asking.
-fn close_windows(windows: Vec<AnyWindowHandle>, cx: &mut App) {
+pub(super) fn close_windows(windows: Vec<AnyWindowHandle>, cx: &mut App) {
     for window in windows {
         window
             .update(cx, |_, window, _| window.remove_window())

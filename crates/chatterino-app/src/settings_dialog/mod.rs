@@ -346,9 +346,7 @@ impl SettingsDialog {
     /// `onOkClicked` / `onCancelClicked`.
     fn close(&mut self, settings: &mut Settings, how: &Closed) {
         // Closing with the question open is a no.
-        if std::mem::take(&mut self.confirm_renderer) {
-            settings.set(&keys::RENDERER, Renderer::Egui);
-        }
+        self.confirm_renderer = false;
         self.renderer_seen = None;
         match how {
             Closed::Ok => {
@@ -638,15 +636,23 @@ impl SettingsDialog {
         }
     }
 
-    fn modals(&mut self, ctx: &egui::Context, settings: &mut Settings, page_ctx: &PageContext) {
-        // Ask when the setting changes to GPUI. It can already say GPUI
-        // while egui runs (after a crash, or when GPUI could not start):
-        // that isn't a change.
+    /// Asks when the setting changes to GPUI. It can already say GPUI while
+    /// egui runs (after a crash, or when GPUI could not start): that isn't a
+    /// change.
+    fn watch_renderer(&mut self, settings: &mut Settings) {
         let renderer = settings.get(&keys::RENDERER);
         if renderer == Renderer::Gpui && self.renderer_seen.is_some_and(|seen| seen != renderer) {
             self.confirm_renderer = true;
+            // Back until the answer is yes: the settings are saved every few
+            // seconds, and when the app closes.
+            settings.set(&keys::RENDERER, Renderer::Egui);
+            return;
         }
         self.renderer_seen = Some(renderer);
+    }
+
+    fn modals(&mut self, ctx: &egui::Context, settings: &mut Settings, page_ctx: &PageContext) {
+        self.watch_renderer(settings);
         if self.confirm_renderer {
             let mut answer = None;
             let modal = egui::Modal::new(egui::Id::unique("confirm-renderer")).show(ctx, |ui| {
@@ -669,6 +675,7 @@ impl SettingsDialog {
             match answer {
                 Some(true) => {
                     self.confirm_renderer = false;
+                    settings.set(&keys::RENDERER, Renderer::Gpui);
                     // The other changes made in the dialog are kept too,
                     // as with OK.
                     if settings.save() != chatterino_settings::SaveResult::Success {
@@ -678,16 +685,12 @@ impl SettingsDialog {
                             "Could not save the settings, so the renderer was not changed."
                                 .to_owned(),
                         ));
-                        self.renderer_seen = Some(Renderer::Egui);
                     } else {
+                        self.renderer_seen = Some(Renderer::Gpui);
                         self.restart_requested = true;
                     }
                 }
-                Some(false) => {
-                    self.confirm_renderer = false;
-                    settings.set(&keys::RENDERER, Renderer::Egui);
-                    self.renderer_seen = Some(Renderer::Egui);
-                }
+                Some(false) => self.confirm_renderer = false,
                 None => {}
             }
         }
@@ -985,6 +988,27 @@ mod tests {
         settings.set(&keys::SHOW_JOINS, true);
         dialog.close(&mut settings, &Closed::Ok);
         assert!(settings.get(&keys::SHOW_JOINS));
+    }
+
+    #[test]
+    fn the_renderer_changes_only_when_the_answer_is_yes() {
+        let mut settings = Settings::in_memory();
+        settings.set(&keys::RENDERER, Renderer::Egui);
+        let mut dialog = SettingsDialog::default();
+        dialog.show_dialog(&mut settings, Preference::None);
+        dialog.watch_renderer(&mut settings);
+
+        settings.set(&keys::RENDERER, Renderer::Gpui);
+        dialog.watch_renderer(&mut settings);
+        assert!(dialog.confirm_renderer);
+        // What a save would write now, with the question still open.
+        assert_eq!(settings.get(&keys::RENDERER), Renderer::Egui);
+
+        dialog.watch_renderer(&mut settings);
+        assert!(dialog.confirm_renderer);
+        dialog.close(&mut settings, &Closed::Ok);
+        assert!(!dialog.confirm_renderer);
+        assert_eq!(settings.get(&keys::RENDERER), Renderer::Egui);
     }
 
     #[test]

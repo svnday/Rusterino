@@ -21,12 +21,13 @@ mod technorino;
 mod twitch;
 mod youtube;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chatterino_core::Channel;
 use chatterino_core::commands::{Command, CommandController, CommandEnv, CommandsFile, Execution};
 use chatterino_core::layout::SplitId;
 use chatterino_core::platform::Platform;
+use chatterino_settings::files::{self, Loaded};
 use chatterino_settings::keys;
 
 use crate::Session;
@@ -205,15 +206,22 @@ pub fn register_builtins(commands: &mut Commands) {
 pub fn load() -> Commands {
     let mut commands = Commands::default();
     register_builtins(&mut commands);
-    if let Some(path) = commands_path()
-        && let Ok(text) = std::fs::read_to_string(&path)
-    {
-        match serde_json::from_str::<CommandsFile>(&text) {
-            Ok(file) => commands.set_custom_commands(file.commands),
-            Err(err) => tracing::warn!("could not read {}: {err}", path.display()),
-        }
+    if let Some(custom) = crate::settings_dir().and_then(|dir| read(&dir)) {
+        commands.set_custom_commands(custom);
     }
     commands
+}
+
+/// The commands in `commands.json` in the settings folder `dir`.
+fn read(dir: &Path) -> Option<Vec<Command>> {
+    match files::load(&dir.join(FILE_NAME), parse) {
+        Loaded::Found(file) => Some(file.commands),
+        Loaded::Missing | Loaded::Damaged(_) => None,
+    }
+}
+
+fn parse(text: &str) -> Result<CommandsFile, String> {
+    serde_json::from_str(text).map_err(|err| err.to_string())
 }
 
 /// `CommandController::save`: writes the custom commands to
@@ -224,7 +232,8 @@ pub fn save(commands: &Commands) {
     }
 }
 
-/// Writes `commands.json` in the settings folder `dir`, if it changes.
+/// Writes `commands.json` in the settings folder `dir`, if it changes
+/// (`SaveMethod::OnlySaveIfChanged`). The old one becomes a backup.
 pub(crate) fn write(dir: &Path, commands: &[Command]) {
     let path = dir.join(FILE_NAME);
     let file = CommandsFile {
@@ -237,12 +246,7 @@ pub(crate) fn write(dir: &Path, commands: &[Command]) {
             return;
         }
     };
-    let _ = std::fs::create_dir_all(dir);
-    if std::fs::read_to_string(&path).is_ok_and(|old| old == json) {
-        // `SaveMethod::OnlySaveIfChanged`
-        return;
-    }
-    if let Err(err) = std::fs::write(&path, json) {
+    if let Err(err) = files::save(&path, &json, |old| parse(old).is_ok()) {
         tracing::warn!("could not write {}: {err}", path.display());
     }
 }
@@ -251,10 +255,6 @@ pub(crate) fn write(dir: &Path, commands: &[Command]) {
 /// has the C++ format, so a `commands.json` copied from Chatterino works as
 /// is.
 pub(crate) const FILE_NAME: &str = "commands.json";
-
-fn commands_path() -> Option<PathBuf> {
-    crate::settings_dir().map(|dir| dir.join(FILE_NAME))
-}
 
 /// The commands tab completion offers: custom, then built-in, then
 /// Twitch's (`CommandSource::initializeItems`).
@@ -401,6 +401,38 @@ mod tests {
         channel.live.status.game = String::new();
         assert_eq!(expand(&channel, "{stream.game;something}"), "something");
         assert_eq!(stream_of(None), (None, None));
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_and_its_backup_used() {
+        let dir = std::env::temp_dir().join(format!("commands-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        let command = |name: &str| Command {
+            name: name.to_owned(),
+            func: "text".to_owned(),
+            ..Command::default()
+        };
+        let names = || -> Vec<String> {
+            let commands = read(&dir).unwrap_or_default();
+            commands.into_iter().map(|c| c.name).collect()
+        };
+        // Edited by hand: a comma too many. Ok in the settings saves the
+        // empty list.
+        let broken = r#"{"commands":[{"name":"/x","func":"y"},]}"#;
+        std::fs::write(&path, broken).unwrap();
+        assert!(names().is_empty());
+        write(&dir, &[]);
+        let aside = dir.join("commands.unreadable.json");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
+
+        write(&dir, &[command("/a")]);
+        write(&dir, &[command("/a"), command("/b")]);
+        assert_eq!(names(), ["/a", "/b"]);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(names(), ["/a"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

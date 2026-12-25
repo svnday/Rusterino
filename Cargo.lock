@@ -1116,6 +1116,7 @@ version = "0.4.1"
 dependencies = [
  "chatterino-helix",
  "chatterino-providers",
+ "chatterino-settings",
  "chatterino-twitch",
  "chrono",
  "fancy-regex",

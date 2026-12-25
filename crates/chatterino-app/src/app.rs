@@ -660,16 +660,29 @@ impl ChatterinoApp {
             let _ = clipboard.set_text(String::new());
         }
         match accounts::log_in_with_pasted(&mut self.session.settings, &text) {
-            Ok(()) => self.login = LoginDialog::default(),
+            Ok(()) => self.logged_in(),
             Err(err) => self.login.error = Some(err),
         }
+    }
+
+    /// Closes the login window and uses the new token, also when it is for
+    /// the account that was current already.
+    fn logged_in(&mut self) {
+        self.login = LoginDialog::default();
+        self.follow_account(true);
     }
 
     /// Follows `/accounts/current`: switching in the account popup, adding
     /// an account or removing the current one changes it.
     fn follow_current_account(&mut self) {
+        self.follow_account(false);
+    }
+
+    /// `force`: switch even when the name is the same, as after logging in
+    /// again as the current account with a new token.
+    fn follow_account(&mut self, force: bool) {
         let current = accounts::current_username(&self.session.settings);
-        if current == self.current_username {
+        if current == self.current_username && !force {
             return;
         }
         self.current_username = current;
@@ -786,7 +799,7 @@ impl ChatterinoApp {
                 &client_id,
                 &token,
             ) {
-                Ok(()) => self.login = LoginDialog::default(),
+                Ok(()) => self.logged_in(),
                 Err(err) => self.login.error = Some(err),
             }
         }

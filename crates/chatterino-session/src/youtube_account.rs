@@ -393,6 +393,7 @@ impl YouTubeAccount {
         let project = client.project().to_owned();
         if self.file.project != project {
             self.file.project = project;
+            self.file.quota = Quota::default();
             *self.lock_quota() = Quota::default();
         }
         self.file.client_id = Some(client.client_id.clone());
@@ -739,6 +740,11 @@ impl YouTubeAccount {
             return;
         };
         let (mine, before) = (&self.file, &self.saved);
+        let counted = if before.project == mine.project {
+            before.quota.clone()
+        } else {
+            Quota::default()
+        };
         let file = match read_file(path) {
             // Another window may have saved something since. Only what
             // changed in this one goes over it.
@@ -751,8 +757,15 @@ impl YouTubeAccount {
                     account: newer(theirs.account, &mine.account, &before.account),
                     works: newer(theirs.works, &mine.works, &before.works),
                     leftovers: newer(theirs.leftovers, &mine.leftovers, &before.leftovers),
+                    // Both windows use up the same project's quota.
+                    quota: if theirs.project == mine.project {
+                        mine.quota.merged(&counted, &theirs.quota)
+                    } else if mine.project == before.project {
+                        theirs.quota
+                    } else {
+                        mine.quota.clone()
+                    },
                     project: newer(theirs.project, &mine.project, &before.project),
-                    quota: newer(theirs.quota, &mine.quota, &before.quota),
                 }
             }
             None => mine.clone(),
@@ -765,7 +778,16 @@ impl YouTubeAccount {
                 std::fs::rename(&tmp, path)
             });
         match written {
-            Ok(()) => self.saved = self.file.clone(),
+            Ok(()) => {
+                if file.project == self.file.project {
+                    let mut running = self.lock_quota();
+                    // Calls may have ended since `mine` was taken from it.
+                    *running = running.merged(&self.file.quota, &file.quota);
+                    drop(running);
+                    self.file.quota = file.quota;
+                }
+                self.saved = self.file.clone();
+            }
             Err(err) => tracing::warn!("could not save {}: {err}", path.display()),
         }
     }
@@ -813,6 +835,7 @@ mod tests {
 
     use super::*;
     use crate::settings_pages::youtube::{Action, PageState, Part, parts};
+    use crate::youtube_actions::{Chat, YouTubeActions};
 
     const ONE: &str = "UCaaaaaaaaaaaaaaaaaaaaaa";
     const TWO: &str = "UCbbbbbbbbbbbbbbbbbbbbbb";
@@ -1427,6 +1450,69 @@ mod tests {
         b.poll();
         let next = app.start("a.json");
         assert_eq!(next.channel().unwrap().id, TWO);
-        assert_eq!(next.quota(Utc::now(), 10_000).used, 202);
+        // B's 2 and its ban, and the one unit of A's new sign-in.
+        assert_eq!(next.quota(Utc::now(), 10_000).used, 203);
+    }
+
+    #[test]
+    fn windows_add_up_what_they_use() {
+        let app = App::new("quotas", Some(ONE));
+        let mut a = app.start("a.json");
+        a.set_client(client("1-a", "s")).unwrap();
+        sign_in(&mut a);
+        let mut b = app.start("a.json");
+        wait(&mut b, |b| b.quota(Utc::now(), 10_000).used == 2);
+        let used = |account: &YouTubeAccount| account.quota(Utc::now(), 10_000).used;
+        for _ in 0..2 {
+            a.lock_quota().spend(Utc::now(), Call::Ban);
+            a.poll();
+            b.lock_quota().spend(Utc::now(), Call::Ban);
+            b.poll();
+        }
+        assert_eq!(used(&b), 802);
+        a.lock_quota().spend(Utc::now(), Call::Send);
+        a.poll();
+        assert_eq!(used(&a), 822);
+        assert_eq!(used(&app.start("a.json")), 822);
+
+        // Another project has its own quota.
+        a.set_client(client("2-b", "s")).unwrap();
+        assert_eq!(used(&a), 0);
+        assert_eq!(used(&app.start("a.json")), 0);
+        a.lock_quota().spend(Utc::now(), Call::Send);
+        a.poll();
+        b.lock_quota().spend(Utc::now(), Call::Ban);
+        b.poll();
+        assert_eq!(used(&a), 20);
+        assert_eq!(used(&b), 1002);
+        assert_eq!(used(&app.start("a.json")), 20);
+    }
+
+    #[test]
+    fn what_ends_while_the_app_closes_counts() {
+        let app = App::new("closing", Some(ONE));
+        let mut account = app.start("a.json");
+        account.set_client(client("1-a", "s")).unwrap();
+        sign_in(&mut account);
+        assert_eq!(account.quota(Utc::now(), 10_000).used, 1);
+        let handle = app.runtime.handle().clone();
+        let mut actions = YouTubeActions::load(handle, Repaint::none(), None);
+        let chat = Chat {
+            key: "yt".to_owned(),
+            video_id: "abcdefghijk".to_owned(),
+            owner_id: ONE.to_owned(),
+            by: ONE.to_owned(),
+        };
+        app.google().slow = true;
+        let youtube = account.youtube().unwrap().clone();
+        actions.send(&youtube, &chat, "bye");
+        let google = app.google.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            google.lock().unwrap().slow = false;
+        });
+        crate::session::shut_down_youtube(&mut actions, &mut account);
+        let next = app.start("a.json");
+        assert_eq!(next.quota(Utc::now(), 10_000).used, 2);
     }
 }

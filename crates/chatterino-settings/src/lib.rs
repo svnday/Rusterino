@@ -14,6 +14,7 @@
 //! ```
 
 pub mod enums;
+pub mod files;
 pub mod hotkeys;
 pub mod image_uploader;
 pub mod keys;
@@ -21,9 +22,10 @@ pub mod nicknames;
 mod store;
 mod value;
 
+pub use files::BACKUP_SLOTS;
 pub use store::{
-    BACKUP_SLOTS, BackupFile, BackupState, FILE_NAME, LoadError, SaveResult, Settings,
-    find_backups, restore_backup,
+    BackupFile, BackupState, FILE_NAME, LoadError, SaveResult, Settings, find_backups,
+    restore_backup,
 };
 pub use value::{SettingValue, Size, TimeoutButton};
 

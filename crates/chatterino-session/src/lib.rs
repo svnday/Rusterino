@@ -44,6 +44,7 @@ pub mod split_filters;
 pub mod split_menu;
 pub mod streamer_mode;
 pub mod streamlink;
+pub mod tab_group_colors;
 pub mod theme_colors;
 pub mod toasts;
 pub mod twitch_services;
