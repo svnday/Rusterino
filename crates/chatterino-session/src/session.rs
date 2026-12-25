@@ -669,7 +669,7 @@ impl Session {
     /// Call when the app closes: the logs get their closing lines, and what
     /// is under way with a login is finished.
     pub fn shutdown(&mut self) {
-        self.youtube_actions.shutdown();
+        shut_down_youtube(&mut self.youtube_actions, &mut self.youtube_account);
         self.logger.shutdown();
         // Needs the login, which may be left after that.
         self.kick_actions.shutdown();
@@ -1043,6 +1043,13 @@ fn similarity_options(settings: &Settings) -> chatterino_core::similarity::Simil
         max_delay: settings.get(&keys::HIDE_SIMILAR_MAX_DELAY),
         max_messages: settings.get(&keys::HIDE_SIMILAR_MAX_MESSAGES_TO_CHECK),
     }
+}
+
+/// Finishes what is under way on YouTube, and saves what it cost.
+pub(crate) fn shut_down_youtube(actions: &mut YouTubeActions, account: &mut YouTubeAccount) {
+    actions.shutdown();
+    // The answers that came in the meantime are in the count now.
+    account.poll();
 }
 
 #[cfg(test)]
