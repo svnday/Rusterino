@@ -1005,29 +1005,17 @@ impl ChatterinoApp {
 
     /// The `openTab` hotkey action.
     fn open_tab_by(&mut self, target: &str) {
-        // Notebook::selectLastTab / selectVisibleIndex: counting only the
-        // tabs the visibility filter lets through.
-        let passes = self.filter_passes();
         let index = match target {
-            "last" if passes.len() > 1 => passes.iter().rposition(|p| *p),
-            "last" => None,
-            "next" | "previous" => {
-                self.select_neighbor_tab(target == "next");
-                return;
-            }
             "nextInGroup" | "previousInGroup" => chatterino_core::tab_groups::neighbor_in_group(
                 &self.window().tabs,
                 self.selected_tab_index(),
                 target == "nextInGroup",
             ),
-            n => n.parse::<usize>().ok().and_then(|n| {
-                passes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| **p)
-                    .nth(n)
-                    .map(|(i, _)| i)
-            }),
+            _ => chatterino_core::notebook::hotkey_tab(
+                &self.filter_passes(),
+                self.selected_tab_index(),
+                target,
+            ),
         };
         if let Some(index) = index {
             self.select_tab(index);
