@@ -75,7 +75,7 @@ pub mod user_data;
 pub mod usernotice;
 pub mod words;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 pub use chatterino_providers::badges::{ExternalBadge, FfzChannelBadges, SharedBadges};
@@ -598,15 +598,36 @@ impl Channel {
     /// Replaces every message with ones other channels hold, keeping the
     /// newest `limit`.
     ///
-    /// Messages this channel already moved to disk stay as they are:
-    /// only what is newer than them is replaced, since the channels the
-    /// messages come from may no longer have the older ones at hand.
+    /// Messages this channel already moved to disk stay as they are, since
+    /// the channels the messages come from may no longer have them at hand.
+    /// What isn't there goes on after them: what this channel had in memory,
+    /// what arrived since, and anything else that is newer. Messages go to
+    /// disk in the order they arrived, which is not always that of their
+    /// times: YouTube's come late.
     pub fn set_shared(&mut self, mut messages: Vec<Arc<Message>>) {
         if let Some(last) = self.cold.newest() {
-            // Messages sent at the same moment as the newest cold one may
-            // be cold already, in any block: those are looked up.
+            let here: HashSet<u64> = self.messages.iter().map(|m| m.seq).collect();
+            let highest = here.iter().copied().max().max(self.cold.max_seq());
+            let replaced = self.removed.iter();
+            let replaced: HashMap<u64, u64> =
+                replaced.filter_map(|&(old, by)| Some((by?, old))).collect();
             messages.retain(|m| {
-                m.time > last.time || (m.time == last.time && self.cold.find_seq(m.seq).is_none())
+                // One in place of another belongs where that one was.
+                let mut seq = m.seq;
+                while !here.contains(&seq)
+                    && let Some(&old) = replaced.get(&seq)
+                {
+                    seq = old;
+                }
+                if here.contains(&seq) {
+                    return true;
+                }
+                let arrived = Some(seq) > highest && !m.history;
+                if !arrived && m.time <= last.time {
+                    return false;
+                }
+                let on_disk = self.cold.find_seq(seq);
+                on_disk.is_none_or(|old| seq != m.seq && m.time > old.time)
             });
         }
         let skip = messages.len().saturating_sub(self.limit);
