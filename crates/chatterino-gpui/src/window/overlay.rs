@@ -24,6 +24,7 @@ use gpui::{
 };
 
 use super::confirm::cancel;
+use super::popups::close_windows;
 use super::{ChatWindow, HiddenEverywhere, SplitView, merged, shown_channel_name};
 use crate::message::{Assets, OnAction, message_row, theme_color};
 
@@ -40,6 +41,13 @@ pub(super) struct Overlays {
     /// The mouse on screen as of the last frame drawn, where a new
     /// overlay opens (menu entries and hotkeys have no `Window` at hand).
     pointer: Option<Point<Pixels>>,
+}
+
+impl Overlays {
+    /// The OS windows that are open.
+    pub(super) fn handles(&self) -> impl Iterator<Item = AnyWindowHandle> {
+        self.open.iter().filter_map(|overlay| overlay.handle)
+    }
 }
 
 struct Overlay {
@@ -121,14 +129,18 @@ impl ChatWindow {
         cx.spawn(async move |this, cx| {
             let opened = opened.await;
             this.update(cx, |this, cx| {
+                let closing = this.closing_all();
                 let found = this.overlays.open.iter_mut().find(|o| o.split == split);
                 match (opened, found) {
-                    (Ok(handle), Some(overlay)) => overlay.handle = Some(handle.into()),
+                    (Ok(handle), Some(overlay)) if !closing => {
+                        overlay.handle = Some(handle.into());
+                    }
+                    // It closed, or the main window did, while it opened.
+                    (Ok(handle), _) => close_windows(vec![handle.into()], cx),
                     (Err(err), _) => {
                         tracing::error!("could not open the overlay: {err:#}");
                         this.overlay_closed(split, cx);
                     }
-                    _ => {}
                 }
             })
             .ok();
