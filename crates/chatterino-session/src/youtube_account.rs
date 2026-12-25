@@ -1038,8 +1038,28 @@ mod tests {
         }
 
         fn start_with(&self, copy: &str, open: Arc<dyn Fn(&str) + Send + Sync>) -> YouTubeAccount {
+            self.start_on(self.runtime.handle(), copy, open)
+        }
+
+        /// What was used today as `a.json` has it, before a start asks
+        /// Google for the channel, which counts too.
+        fn used_at_start(&self) -> u32 {
+            let nothing_runs = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let account = self.start_on(nothing_runs.handle(), "a.json", Arc::new(browser));
+            account.quota(Utc::now(), 10_000).used
+        }
+
+        fn start_on(
+            &self,
+            runtime: &Handle,
+            copy: &str,
+            open: Arc<dyn Fn(&str) + Send + Sync>,
+        ) -> YouTubeAccount {
             YouTubeAccount::with(
-                self.runtime.handle().clone(),
+                runtime.clone(),
                 Repaint::none(),
                 Some(self.dir.join(copy)),
                 self.endpoints.clone(),
@@ -1492,10 +1512,9 @@ mod tests {
         sign_in(&mut a);
         b.lock_quota().spend(Utc::now(), Call::Ban);
         b.poll();
-        let next = app.start("a.json");
-        assert_eq!(next.channel().unwrap().id, TWO);
         // B's 2 and its ban, and the one unit of A's new sign-in.
-        assert_eq!(next.quota(Utc::now(), 10_000).used, 203);
+        assert_eq!(app.used_at_start(), 203);
+        assert_eq!(app.start("a.json").channel().unwrap().id, TWO);
     }
 
     #[test]
@@ -1517,19 +1536,19 @@ mod tests {
         a.lock_quota().spend(Utc::now(), Call::Send);
         a.poll();
         assert_eq!(used(&a), 822);
-        assert_eq!(used(&app.start("a.json")), 822);
+        assert_eq!(app.used_at_start(), 822);
 
         // Another project has its own quota.
         a.set_client(client("2-b", "s")).unwrap();
         assert_eq!(used(&a), 0);
-        assert_eq!(used(&app.start("a.json")), 0);
+        assert_eq!(app.used_at_start(), 0);
         a.lock_quota().spend(Utc::now(), Call::Send);
         a.poll();
         b.lock_quota().spend(Utc::now(), Call::Ban);
         b.poll();
         assert_eq!(used(&a), 20);
         assert_eq!(used(&b), 1002);
-        assert_eq!(used(&app.start("a.json")), 20);
+        assert_eq!(app.used_at_start(), 20);
     }
 
     #[test]
@@ -1584,7 +1603,7 @@ mod tests {
         account.lock_quota().spend(Utc::now(), Call::Send);
         account.poll();
         assert_eq!(used(&account), 20);
-        assert_eq!(used(&app.start("a.json")), 20);
+        assert_eq!(app.used_at_start(), 20);
 
         // Google's refusals count too, also before anything else does.
         let mut account = start();
