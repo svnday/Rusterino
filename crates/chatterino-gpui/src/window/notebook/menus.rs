@@ -458,6 +458,7 @@ impl ChatWindow {
         };
         let original = self.window().tabs[index].clone();
         let copy = nb::duplicate(&original, &mut self.session.ids);
+        self.tab_highlights.copy_tab(uid, copy.uid.0);
         self.window_mut().tabs.insert(index + 1, copy);
         self.layout_changed(cx);
     }
