@@ -22,6 +22,7 @@ use chatterino_core::layout::{
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::paths::Paths;
+use chatterino_core::platform::is_twitch_name;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::hotkeys::{Category, Hotkey};
@@ -956,6 +957,9 @@ impl ChatterinoApp {
         for (i, tab) in self.window_mut().tabs.iter_mut().enumerate() {
             tab.selected = i == index;
         }
+        if new != old {
+            self.focus_selected_tab();
+        }
     }
 
     fn tab_index_of(&self, uid: u64) -> Option<usize> {
@@ -1037,27 +1041,9 @@ impl ChatterinoApp {
     /// filter dialogs and the quick switcher, and its hotkeys. Drawn in
     /// that window's pass, so they open in it.
     fn window_dialogs_ui(&mut self, ctx: &egui::Context) {
-        if let Some(zoom) = fonts::zoom_hotkeys(ctx, ctx.zoom_factor()) {
-            ctx.set_zoom_factor(zoom);
-        }
         self.channel_dialog_window();
         self.room_mode_prompt_window(ctx);
         self.select_filters_window(ctx);
-        // Ctrl+F / Ctrl+Shift+F: the default "showSearch" and
-        // "showGlobalSearch" split hotkeys.
-        if let Some(shift) = ctx.input(|i| {
-            (i.modifiers.command && i.key_pressed(egui::Key::F)).then_some(i.modifiers.shift)
-        }) {
-            if shift {
-                self.show_search(None);
-            } else if let Some(id) = self.focused {
-                self.show_search(Some(id));
-            }
-        }
-        // Ctrl+P: the default "openSettings" window hotkey.
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
-            self.open_settings(Preference::None);
-        }
         self.tab_switching_ui(ctx);
     }
 
@@ -1118,10 +1104,14 @@ impl ChatterinoApp {
                             self.reload_emotes(id, arg.as_deref());
                         }
                     }
-                    // Not loaded here: egui has these built in.
-                    WindowAction::OpenSettings
-                    | WindowAction::Zoom(_)
-                    | WindowAction::ReopenSplit => {}
+                    WindowAction::OpenSettings => self.open_settings(Preference::None),
+                    WindowAction::Zoom(arg) => {
+                        if let Some(zoom) = fonts::zoomed(ctx.zoom_factor(), arg.as_deref()) {
+                            ctx.set_zoom_factor(zoom);
+                        }
+                    }
+                    // Not loaded: egui can't reopen splits yet.
+                    WindowAction::ReopenSplit => {}
                 }
             }
         }
@@ -1315,6 +1305,13 @@ impl ChatterinoApp {
     }
 
     fn open_channel_dialog(&mut self, split: SplitId, title: &'static str, new_split: bool) {
+        // It isn't modal: the split another one was still open for goes, as
+        // if it was cancelled.
+        let unfinished = self.channel_dialog.take().filter(|d| d.new_split);
+        let new_split = new_split || unfinished.as_ref().is_some_and(|d| d.split == split);
+        if let Some(old) = unfinished.filter(|d| d.split != split) {
+            self.close_split(old.split);
+        }
         // It opens in the window it was asked from.
         self.dialogs_window = self.window().uid.0;
         let current = self.find_split(split).filter(|_| !new_split);
@@ -1332,7 +1329,8 @@ impl ChatterinoApp {
         if self.focused == Some(id) {
             // SplitContainer::releaseSplit focuses the first split left.
             let i = self.selected_tab_index();
-            self.focused = self.window().tabs[i].splits.splits().first().map(|s| s.id);
+            let first = self.window().tabs[i].splits.splits().first().map(|s| s.id);
+            self.focus_split(first);
         }
         self.sync_channels();
     }
@@ -1782,15 +1780,13 @@ impl ChatterinoApp {
             }
             CardAction::OpenChannelInPopup(name) => self.open_in_popup(&name),
             CardAction::OpenChannelInTab(name) => {
-                if let Some(split) = self.focused {
-                    self.chat_action(
-                        split,
-                        ChatAction::OpenChannel {
-                            name,
-                            new_tab: true,
-                        },
-                    );
-                }
+                self.chat_action(
+                    self.focused.unwrap_or_default(),
+                    ChatAction::OpenChannel {
+                        name,
+                        new_tab: true,
+                    },
+                );
             }
             // The rest needs no UI.
             other => {
@@ -2482,13 +2478,10 @@ impl ChatterinoApp {
         // the add-split button on the right.
         let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_HEIGHT));
         // `pinButton_` and `PinnedMessageWidget`: whether the banner shows.
-        let pin_banner = (split.kind == "twitch")
-            .then(|| {
-                channel_name
-                    .as_deref()
-                    .map(|name| self.update_pinned_banner(id, name))
-            })
-            .flatten();
+        let pin_banner = channel_name
+            .as_deref()
+            .filter(|name| is_twitch_name(name))
+            .map(|name| self.update_pinned_banner(id, name));
         let channel = channel_name
             .as_deref()
             .and_then(|c| self.session.state.channel(c));
@@ -2696,7 +2689,7 @@ impl ChatterinoApp {
         // `modeButton_`: for mods, the room modes open a menu that
         // changes them (`createChatModeMenu`).
         let mut room_mode = None;
-        let mode_menu = split.kind == "twitch" && channel.is_some_and(|c| self.has_mod_rights(c));
+        let mode_menu = channel.is_some_and(|c| c.is_twitch() && self.has_mod_rights(c));
         if mode_menu && let Some(c) = channel {
             header_ui
                 .menu_button(egui::RichText::new(&modes).small(), |ui| {
@@ -2945,7 +2938,7 @@ impl ChatterinoApp {
         }
 
         // `PinnedMessageWidget`, between the header and the messages.
-        let body_top = if split.kind == "twitch" {
+        let body_top = if is_twitch_name(&name) {
             let area = egui::Rect::from_min_max(
                 egui::pos2(rect.min.x, body_top),
                 egui::pos2(rect.max.x, rect.max.y - input_height),

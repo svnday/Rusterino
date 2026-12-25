@@ -423,19 +423,20 @@ impl ChatterinoApp {
                 new_scale = Some(scale + 0.1 * zoom);
             }
             if focused {
-                if let Some(zoom) = crate::fonts::zoom_hotkeys(&ctx, scale) {
-                    new_scale = Some(zoom);
-                }
-                // Its own toggleOverlayInertia shortcut.
                 for action in window_hotkeys::pressed(&ctx, window_hotkeys) {
-                    if let WindowAction::Split(name, args) = action
-                        && name == "toggleOverlayInertia"
-                    {
-                        match InertiaTarget::from_arg(args.first().map(String::as_str)) {
-                            Some(InertiaTarget::All) => toggle_all = true,
-                            Some(_) => overlay.set_inert(!overlay.inert),
-                            None => {}
+                    match action {
+                        WindowAction::Zoom(arg) => {
+                            new_scale = crate::fonts::zoomed(scale, arg.as_deref()).or(new_scale);
                         }
+                        // Its own toggleOverlayInertia shortcut.
+                        WindowAction::Split(name, args) if name == "toggleOverlayInertia" => {
+                            match InertiaTarget::from_arg(args.first().map(String::as_str)) {
+                                Some(InertiaTarget::All) => toggle_all = true,
+                                Some(_) => overlay.set_inert(!overlay.inert),
+                                None => {}
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }

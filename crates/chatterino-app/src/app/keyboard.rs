@@ -25,8 +25,8 @@ pub(super) struct Keys {
     give_back: bool,
     /// The user typed text last, rather than clicked or pressed a shortcut.
     typing: bool,
-    /// The split of this window that was focused last.
-    split: Option<SplitId>,
+    /// The splits of this window that were focused, the last one first.
+    recent: Vec<SplitId>,
 }
 
 impl Keys {
@@ -84,13 +84,20 @@ impl Keys {
         takes.is_some()
     }
 
-    /// The split to focus when the window is used again without a click in
-    /// one of `splits`, the shown ones: the last focused, else the first.
-    pub(super) fn split_among(&self, mut splits: impl Iterator<Item = SplitId>) -> Option<SplitId> {
-        let first = splits.next();
-        self.split
-            .filter(|last| first == Some(*last) || splits.any(|s| s == *last))
-            .or(first)
+    fn note_split(&mut self, split: SplitId) {
+        if self.recent.first() != Some(&split) {
+            self.recent.retain(|s| *s != split);
+            self.recent.insert(0, split);
+        }
+    }
+
+    /// The split to focus when the window is used again or its tab changes
+    /// without a click in one of `splits`, the shown ones: the last focused,
+    /// else the first.
+    pub(super) fn split_among(&self, splits: impl Iterator<Item = SplitId>) -> Option<SplitId> {
+        let splits: Vec<SplitId> = splits.collect();
+        let last = self.recent.iter().find(|s| splits.contains(s));
+        last.or(splits.first()).copied()
     }
 }
 
@@ -130,6 +137,23 @@ impl ChatterinoApp {
         }
     }
 
+    /// The selected tab's split that had the keys last gets them, or its
+    /// first one (`Notebook::select`, `SplitContainer::focusInEvent`).
+    pub(super) fn focus_selected_tab(&mut self) {
+        let tab = self.window().tabs.get(self.selected_tab_index());
+        let splits = tab.map(|t| t.splits.splits()).unwrap_or_default();
+        self.focus_split(self.keys.split_among(splits.iter().map(|s| s.id)));
+    }
+
+    /// Focuses a split of the window being drawn. Its box gets the keys as
+    /// soon as it is drawn; while an egui window has them, once that closes.
+    pub(super) fn focus_split(&mut self, split: Option<SplitId>) {
+        self.focused = split;
+        if self.keys.with_splits() {
+            self.focus_input = split.into_iter().collect();
+        }
+    }
+
     /// A mouse button that goes down anywhere in a split gives it the keys
     /// (`ChannelView`'s `ClickFocus`, `SplitHeader::mousePressEvent`).
     /// Called once the splits in `area` are drawn, when egui has handled
@@ -145,8 +169,8 @@ impl ChatterinoApp {
         let focused = self
             .focused
             .filter(|f| placement.splits.iter().any(|(id, _)| id == f));
-        if focused.is_some() {
-            self.keys.split = focused;
+        if let Some(id) = focused {
+            self.keys.note_split(id);
         }
         // Other widgets don't type.
         let text_box = ctx
@@ -168,9 +192,7 @@ impl ChatterinoApp {
             (at, i.pointer.any_pressed(), i.pointer.any_click())
         });
         // Menus and popups over the splits keep their clicks.
-        let Some(pos) =
-            pos.filter(|p| area.contains(*p) && ctx.layer_id_at(*p) == Some(ui.layer_id()))
-        else {
+        let Some(pos) = pos.filter(|p| ctx.layer_id_at(*p) == Some(ui.layer_id())) else {
             return;
         };
         let hit = |r: Rect| {
@@ -178,11 +200,12 @@ impl ChatterinoApp {
         };
         // The dividers' edges lie over the splits: resizing moves no keys.
         if pressed
+            && area.contains(pos)
             && !placement.handles.iter().any(|h| hit(h.rect))
             && let Some((id, _)) = placement.splits.iter().find(|(_, r)| hit(*r))
         {
             self.focused = Some(*id);
-            self.keys.split = Some(*id);
+            self.keys.note_split(*id);
             self.keys.window = None;
             let clicked_box = text_box
                 .and_then(|id| ctx.read_response(id))
@@ -199,7 +222,8 @@ impl ChatterinoApp {
             }
         }
         // When a click ends, egui takes the keys from a box that isn't under
-        // the mouse. They go back in the next frame, or when the menu or the
+        // the mouse, also when a tab or a button above the splits was
+        // clicked. They go back in the next frame, or when the menu or the
         // dialog that the click opened has closed. Not in this one: the box
         // ends an input method's composition only when drawn without them.
         if clicked {
@@ -297,11 +321,26 @@ mod tests {
         let mut ids = chatterino_core::layout::Ids::default();
         let [a, b, c] = [ids.next_id(), ids.next_id(), ids.next_id()];
         assert_eq!(keys.split_among([a, b].into_iter()), Some(a));
-        keys.split = Some(b);
+        keys.note_split(b);
         assert_eq!(keys.split_among([a, b].into_iter()), Some(b));
         assert_eq!(keys.split_among([b, a].into_iter()), Some(b));
         // Another tab is open now, or the split is gone.
         assert_eq!(keys.split_among([c, a].into_iter()), Some(c));
         assert_eq!(keys.split_among([].into_iter()), None);
+    }
+
+    #[test]
+    fn every_tab_remembers_its_split() {
+        let mut keys = Keys::default();
+        let mut ids = chatterino_core::layout::Ids::default();
+        let [a, b, c, d] = [ids.next_id(), ids.next_id(), ids.next_id(), ids.next_id()];
+        let (first, second) = ([a, b], [c, d]);
+        for id in [d, c, b, b] {
+            keys.note_split(id);
+        }
+        // Back in the second tab, then in the first one.
+        assert_eq!(keys.split_among(second.into_iter()), Some(c));
+        keys.note_split(c);
+        assert_eq!(keys.split_among(first.into_iter()), Some(b));
     }
 }

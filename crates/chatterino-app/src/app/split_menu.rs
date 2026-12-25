@@ -217,6 +217,11 @@ impl ChatterinoApp {
 
     /// A split hotkey (`Split::addShortcuts`) for the focused split.
     pub(super) fn split_hotkey(&mut self, id: SplitId, name: &str, args: &[String]) {
+        match name {
+            "showSearch" => return self.show_search(Some(id)),
+            "showGlobalSearch" => return self.show_search(None),
+            _ => {}
+        }
         let Some(split) = self.find_split(id).cloned() else {
             return;
         };

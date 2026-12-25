@@ -252,24 +252,16 @@ fn load_face(db: &fontdb::Database, family: &str, weight: i32, italic: bool) -> 
 pub const MIN_ZOOM: f32 = 0.2;
 pub const MAX_ZOOM: f32 = 10.0;
 
-/// The `zoom` hotkey (`Ctrl++`, `Ctrl+-`, `Ctrl+0`): the new `uiScale`, or
-/// `None` if no zoom key was pressed. Steps are 0.1, clamped.
-pub fn zoom_hotkeys(ctx: &egui::Context, current: f32) -> Option<f32> {
-    use egui::{Key, KeyboardShortcut, Modifiers};
-    let pressed = |key| {
-        ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key)))
+/// The `uiScale` after a `zoom` hotkey with the argument `in`, `out` or
+/// `reset`. Steps are 0.1, clamped.
+pub fn zoomed(current: f32, arg: Option<&str>) -> Option<f32> {
+    let zoom = match arg? {
+        "in" => current + 0.1,
+        "out" => current - 0.1,
+        "reset" => 1.0,
+        _ => return None,
     };
-    if pressed(Key::Num0) {
-        return Some(1.0);
-    }
-    let change = if pressed(Key::Plus) || pressed(Key::Equals) {
-        0.1
-    } else if pressed(Key::Minus) {
-        -0.1
-    } else {
-        return None;
-    };
-    Some((current + change).clamp(MIN_ZOOM, MAX_ZOOM))
+    Some(zoom.clamp(MIN_ZOOM, MAX_ZOOM))
 }
 
 #[cfg(test)]
