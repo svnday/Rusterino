@@ -830,7 +830,7 @@ impl ChatterinoApp {
                         let over_tab = rects.iter().any(|r| r.contains(p));
                         let out_of_panel = self.notebook.from_panel
                             && !self.notebook.panel.is_some_and(|(_, r)| r.contains(p));
-                        let loose = !over_tab && (in_band || out_of_panel);
+                        let loose = !menu.locked && !over_tab && (in_band || out_of_panel);
                         let drop = self.notebook.drop.map(|(d, _)| d);
                         if let Some(hint) = tab_groups::drop_hint(
                             &self.window().tabs,
@@ -920,7 +920,7 @@ impl ChatterinoApp {
                 let removed = events
                     .iter()
                     .any(|e| matches!(e, Event::SetGroup(u, None) if u == uid));
-                if dropped.is_none() && !on_tab && !removed {
+                if dropped.is_none() && !on_tab && !removed && !menu.locked {
                     events.push(Event::SetGroup(*uid, None));
                 }
                 self.notebook.panel_open = None;
