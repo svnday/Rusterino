@@ -1212,25 +1212,21 @@ impl ChatterinoApp {
 
     /// `NewTabItem::action`: a new tab with one split showing a channel.
     fn new_tab_with_channel(&mut self, channel: &str) {
+        // One docked over a browser has no tabs: the main window gets it.
+        if self.window().docked.is_some() {
+            self.in_main_window(|app| app.new_tab_with_channel(channel));
+            return;
+        }
         let mut tree = SplitTree::default();
         tree.insert(
             Split::chat(self.session.ids.next_id(), channel),
             None,
             Direction::Right,
         );
-        let mut tab = Tab::new(tree);
-        if self.window().docked.is_some() {
-            // One docked over a browser has no tabs: the main window gets it.
-            let tabs = &mut self.session.layout.main_window_mut().tabs;
-            tabs.iter_mut().for_each(|t| t.selected = false);
-            tab.selected = true;
-            tabs.push(tab);
-        } else {
-            let window = self.window_mut();
-            window.tabs.push(tab);
-            let index = window.tabs.len() - 1;
-            self.select_tab(index);
-        }
+        let window = self.window_mut();
+        window.tabs.push(Tab::new(tree));
+        let index = window.tabs.len() - 1;
+        self.select_tab(index);
         self.sync_channels();
     }
 
@@ -2102,12 +2098,13 @@ impl ChatterinoApp {
                 let input = self.inputs.entry(split).or_default();
                 input.append(&self.ctx, &format!("/w {user} "));
             }
-            // One docked over a browser has no tabs, nor a second split.
-            ChatAction::OpenChannel { name, new_tab } if self.window().docked.is_some() => {
-                if new_tab {
-                    self.new_tab_with_channel(&name);
-                }
-            }
+            // Split::joinChannelInNewTab
+            ChatAction::OpenChannel {
+                name,
+                new_tab: true,
+            } => self.new_tab_with_channel(&name),
+            // One docked over a browser holds one split.
+            ChatAction::OpenChannel { .. } if self.window().docked.is_some() => {}
             // Split::openSplitRequested: SplitContainer::appendNewSplit.
             ChatAction::OpenChannel {
                 name,
@@ -2116,22 +2113,7 @@ impl ChatterinoApp {
                 let id = self.session.ids.next_id();
                 self.selected_tree()
                     .insert(Split::chat(id, &name), None, Direction::Right);
-                self.focused = Some(id);
-                self.sync_channels();
-            }
-            // Split::joinChannelInNewTab
-            ChatAction::OpenChannel {
-                name,
-                new_tab: true,
-            } => {
-                let window = self.window_mut();
-                window.tabs.push(Tab::new(SplitTree::default()));
-                let index = window.tabs.len() - 1;
-                self.select_tab(index);
-                let id = self.session.ids.next_id();
-                self.selected_tree()
-                    .insert(Split::chat(id, &name), None, Direction::Right);
-                self.focused = Some(id);
+                self.focus_split(Some(id));
                 self.sync_channels();
             }
             ChatAction::HideActivity(hide) => hide.apply(&mut self.session.settings),
