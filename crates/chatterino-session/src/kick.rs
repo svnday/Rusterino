@@ -84,8 +84,9 @@ struct Open {
     modes: Modes,
     /// When the chat last said that they changed.
     modes_changed: Option<Instant>,
-    /// When the chat last said that the stream started (`true`) or ended.
-    live_event: Option<(Instant, bool)>,
+    /// When the chat last said that a stream started, and which, or that it
+    /// ended.
+    live_event: Option<(Instant, Option<Livestream>)>,
     /// It was said that the channel can't be looked up.
     troubled: bool,
     /// The line last shown about it, so it isn't repeated.
@@ -637,19 +638,21 @@ impl KickChats {
                 }
             }
             Update::Event(Event::WentLive(stream)) => {
-                open.live_event = Some((Instant::now(), true));
+                open.live_event = Some((Instant::now(), Some(stream.clone())));
                 let (Some(about), Some(channel)) = (&open.channel, state.channel_mut(key)) else {
                     return;
                 };
-                if channel.live.status.live {
+                let started = live_stream(about, &stream);
+                let known = &channel.live.status;
+                // The end of the last one can be missed while the chat is lost.
+                if known.live && (stream.id.is_none() || known.stream_id == started.id) {
                     channel.update_stream_title(&stream.title);
                 } else {
-                    let stream = live_stream(about, &stream);
-                    channel.update_stream_status(Some(&stream), chrono::Utc::now());
+                    channel.update_stream_status(Some(&started), chrono::Utc::now());
                 }
             }
             Update::Event(Event::WentOffline) => {
-                open.live_event = Some((Instant::now(), false));
+                open.live_event = Some((Instant::now(), None));
                 if let Some(channel) = state.channel_mut(key) {
                     channel.update_stream_status(None, chrono::Utc::now());
                 }
@@ -786,9 +789,13 @@ impl Open {
         };
         channel.update_display_name(&found.name);
         // The chat hears of it before the website's answers do.
-        let outdated = self
-            .live_event
-            .is_some_and(|(at, live)| live != found.livestream.is_some() && asked < at + SETTLE);
+        let outdated = self.live_event.as_ref().is_some_and(|(at, live)| {
+            let other = match (live, &found.livestream) {
+                (Some(told), Some(found)) => told.id.zip(found.id).is_some_and(|(a, b)| a != b),
+                (told, found) => told.is_some() != found.is_some(),
+            };
+            other && asked < *at + SETTLE
+        });
         if !outdated {
             let stream = found.livestream.as_ref().map(|s| live_stream(found, s));
             channel.update_stream_status(stream.as_ref(), chrono::Utc::now());
@@ -1089,9 +1096,65 @@ mod tests {
         assert!(!s.is_live());
         // Long after, what the website says counts.
         let long_ago = Instant::now().checked_sub(SETTLE * 2).unwrap();
-        s.chats.open.get_mut(KEY).unwrap().live_event = Some((long_ago, false));
+        s.chats.open.get_mut(KEY).unwrap().live_event = Some((long_ago, None));
         s.looked_up(KEY, Ok(found(Some("again"))));
         assert!(s.is_live());
+    }
+
+    #[test]
+    fn a_new_stream_replaces_one_whose_end_was_missed() {
+        let mut s = Setup::new(&[KEY]);
+        let room = found(None).room();
+        let stream = |id, title: &str| Livestream {
+            id,
+            viewers: 0,
+            started_at_ms: Some(chrono::Utc::now().timestamp_millis()),
+            title: title.to_owned(),
+        };
+        let status = |s: &Setup| s.state.channel(KEY).unwrap().live.status.clone();
+        s.looked_up(KEY, Ok(found(Some("old"))));
+        let old = status(&s);
+        assert!(old.live && old.uptime_seconds > 0);
+
+        // The same one, or one Kick gives no ID for: only the title is new.
+        for (id, title) in [(Some(31), "same"), (None, "unknown")] {
+            s.feed(FeedUpdate::Event(room, Event::WentLive(stream(id, title))));
+            s.poll();
+            let now = status(&s);
+            assert_eq!((&*now.stream_id, &*now.title), ("31", title));
+            assert_eq!(
+                (now.uptime_seconds, now.viewer_count),
+                (old.uptime_seconds, 5)
+            );
+        }
+
+        let started = Event::WentLive(stream(Some(32), "new"));
+        s.feed(FeedUpdate::Event(room, started));
+        s.poll();
+        let new = status(&s);
+        assert_eq!((&*new.stream_id, &*new.title), ("32", "new"));
+        assert!(new.live && new.uptime_seconds < 60, "{new:?}");
+
+        // The website doesn't know yet.
+        s.looked_up(KEY, Ok(found(Some("old"))));
+        assert_eq!(status(&s), new);
+        let mut later = found(Some("newer"));
+        later.livestream.as_mut().unwrap().id = Some(32);
+        s.looked_up(KEY, Ok(later));
+        let now = status(&s);
+        assert_eq!((&*now.stream_id, &*now.title), ("32", "newer"));
+        // Long after, what the website says counts.
+        let long_ago = Instant::now().checked_sub(SETTLE * 2).unwrap();
+        s.chats
+            .open
+            .get_mut(KEY)
+            .unwrap()
+            .live_event
+            .as_mut()
+            .unwrap()
+            .0 = long_ago;
+        s.looked_up(KEY, Ok(found(Some("again"))));
+        assert_eq!(status(&s).stream_id, "31");
     }
 
     #[test]
