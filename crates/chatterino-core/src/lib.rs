@@ -624,22 +624,19 @@ impl Channel {
             let replaced: HashMap<u64, u64> =
                 replaced.filter_map(|&(old, by)| Some((by?, old))).collect();
             messages.retain(|m| {
-                // One in place of another belongs where that one was.
-                let mut seq = m.seq;
-                while !here.contains(&seq)
-                    && let Some(&old) = replaced.get(&seq)
-                {
-                    seq = old;
-                }
-                if here.contains(&seq) {
+                // One in place of another belongs where that one was: its
+                // own number, then those it had before.
+                let older = |seq: &u64| replaced.get(seq).copied();
+                let numbers = std::iter::successors(Some(m.seq), older);
+                if numbers.clone().any(|seq| here.contains(&seq)) {
                     return true;
                 }
-                let arrived = Some(seq) > highest && !m.history;
+                let arrived = numbers.clone().last() > highest && !m.history;
                 if !arrived && m.time <= last.time {
                     return false;
                 }
-                let on_disk = self.cold.find_seq(seq);
-                on_disk.is_none_or(|old| seq != m.seq && m.time > old.time)
+                let on_disk = numbers.clone().find_map(|seq| self.cold.find_seq(seq));
+                on_disk.is_none_or(|old| old.seq != m.seq && m.time > old.time)
             });
         }
         let skip = messages.len().saturating_sub(self.limit);
