@@ -10,6 +10,12 @@ in the next stable release.
 
 ## Unreleased
 
+- **Less CPU with many busy chats** (GPUI): messages in tabs you aren't looking
+  at redrew the whole window, more than 10 times a second with many busy chats.
+  Now they do so once a second at most, and a tab you open is up to date at
+  once. Their mentions, highlight sounds and tab colors can come up to a second
+  later than before.
+
 ## 0.4.1
 
 **Updating a portable copy to this version** still works the old way, for the
