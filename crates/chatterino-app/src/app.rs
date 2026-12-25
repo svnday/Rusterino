@@ -1297,6 +1297,13 @@ impl ChatterinoApp {
     }
 
     fn open_channel_dialog(&mut self, split: SplitId, title: &'static str, new_split: bool) {
+        // It isn't modal: the split another one was still open for goes, as
+        // if it was cancelled.
+        let unfinished = self.channel_dialog.take().filter(|d| d.new_split);
+        let new_split = new_split || unfinished.as_ref().is_some_and(|d| d.split == split);
+        if let Some(old) = unfinished.filter(|d| d.split != split) {
+            self.close_split(old.split);
+        }
         // It opens in the window it was asked from.
         self.dialogs_window = self.window().uid.0;
         let current = self.find_split(split).filter(|_| !new_split);
