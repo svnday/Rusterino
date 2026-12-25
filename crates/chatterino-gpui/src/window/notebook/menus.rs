@@ -235,7 +235,7 @@ impl ChatWindow {
         let settings = &self.session.settings;
         let locked = settings.get(&keys::LOCK_NOTEBOOK_LAYOUT);
         let top_most = settings.get(&keys::WINDOW_TOP_MOST);
-        let shown = if self.notebook.tabs_hidden {
+        let shown = if self.tabs_hidden() {
             VisibilityChoice::Hidden
         } else if settings.get(&keys::TAB_VISIBILITY) == NotebookTabVisibility::LiveOnly {
             VisibilityChoice::LiveOnly
@@ -575,8 +575,11 @@ impl ChatWindow {
         }
     }
 
-    /// The "Tab visibility" entries (and later the `setTabVisibility`
-    /// hotkey).
+    /// Whether "Hide all tabs" is on in the current window.
+    pub(super) fn tabs_hidden(&self) -> bool {
+        self.notebook.tabs_hidden.contains(&self.window().uid.0)
+    }
+
     /// The `setTabVisibility` hotkey: `on`, `off`, `toggle` (the
     /// default) or `liveOnly`.
     pub(in crate::window) fn tab_visibility_hotkey(
@@ -589,7 +592,7 @@ impl ChatWindow {
             "off" => VisibilityChoice::Hidden,
             "liveOnly" => VisibilityChoice::LiveOnly,
             // SplitNotebook::toggleTabVisibility.
-            "toggle" if self.notebook.tabs_hidden => VisibilityChoice::All,
+            "toggle" if self.tabs_hidden() => VisibilityChoice::All,
             "toggle" => VisibilityChoice::Hidden,
             "toggleLiveOnly" => {
                 tracing::warn!("toggleLiveOnly is no longer a valid argument for setTabVisibility");
@@ -605,6 +608,7 @@ impl ChatWindow {
         self.set_tab_visibility(choice, cx);
     }
 
+    /// The "Tab visibility" entries and the hotkey.
     fn set_tab_visibility(&mut self, choice: VisibilityChoice, cx: &mut Context<Self>) {
         let hide = choice == VisibilityChoice::Hidden;
         self.session.settings.set(
@@ -615,7 +619,12 @@ impl ChatWindow {
                 NotebookTabVisibility::AllTabs
             },
         );
-        self.notebook.tabs_hidden = hide;
+        let window = self.window().uid.0;
+        if hide {
+            self.notebook.tabs_hidden.insert(window);
+        } else {
+            self.notebook.tabs_hidden.remove(&window);
+        }
         // SplitNotebook::setShowTabs: a note when tabs get hidden.
         if hide
             && self

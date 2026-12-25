@@ -353,6 +353,7 @@ impl ChatWindow {
         }
         // Its menu and question go with it.
         self.forget_window_overlays(uid.0);
+        self.notebook.forget_window(uid.0);
         self.layout_changed(cx);
     }
 

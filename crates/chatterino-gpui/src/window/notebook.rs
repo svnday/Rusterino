@@ -52,8 +52,9 @@ const WHEEL_STEP: f32 = 20.0;
 /// The tab bars' state between frames.
 #[derive(Default)]
 pub(super) struct Notebook {
-    /// "Hide all tabs" (`showTabs_`), until the app restarts.
-    tabs_hidden: bool,
+    /// The windows (by uid) with "Hide all tabs" on (`showTabs_`), until
+    /// the app restarts.
+    tabs_hidden: HashSet<u64>,
     /// The tab groups shown open in each window's strip (by window uid),
     /// until the app restarts.
     expanded: HashMap<u64, HashSet<String>>,
@@ -201,6 +202,21 @@ pub(super) struct NotebookView {
     focused: bool,
     /// The open group panel, if it is in this window.
     panel: Option<panel::PanelView>,
+}
+
+impl Notebook {
+    /// Forgets the hidden pins of the window's groups that ended or were
+    /// renamed; `names` are the ones it has.
+    fn keep_collapsed(&mut self, window: u64, names: &[String]) {
+        self.collapsed
+            .retain(|(uid, name)| *uid != window || names.contains(name));
+    }
+
+    /// A window closed.
+    pub(super) fn forget_window(&mut self, uid: u64) {
+        self.tabs_hidden.remove(&uid);
+        self.keep_collapsed(uid, &[]);
+    }
 }
 
 impl NotebookView {
@@ -435,7 +451,7 @@ impl ChatWindow {
         let strip = tab_groups::expand_groups(tab_groups::strip_items(&groups, &shown), |n| {
             expanded.contains(n)
         });
-        self.notebook.collapsed.retain(|(_, n)| names.contains(n));
+        self.notebook.keep_collapsed(uid, &names);
         let collapsed = self.notebook.collapsed.clone();
         let strip = tab_groups::pin_items(strip, |i| {
             tabs[i].pinned
@@ -500,7 +516,7 @@ impl ChatWindow {
             scale: if docked { 1.0 } else { zoom },
             tab_widths: &widths,
             buttons: &button_widths,
-            show_tabs: !self.notebook.tabs_hidden && !docked,
+            show_tabs: !self.tabs_hidden() && !docked,
             grow_lines,
         });
         shift_down(&mut layout, top);
@@ -1789,5 +1805,20 @@ mod tests {
         assert!(dragged_by(&header, 7) == group);
         assert!(dragged_by(&closed, 7) == group);
         assert!(dragged_by(&StripItem::Tab(0), 7) == Dragged::Tab(7));
+    }
+
+    #[test]
+    fn hidden_pins_belong_to_a_windows_group() {
+        let mut notebook = Notebook::default();
+        let hidden = |window, name: &str| (window, name.to_owned());
+        notebook.collapsed = HashSet::from([hidden(1, "a"), hidden(1, "b"), hidden(2, "a")]);
+        // Another window without a group of that name is drawn.
+        notebook.keep_collapsed(3, &[]);
+        assert_eq!(notebook.collapsed.len(), 3);
+        // "b" ended.
+        notebook.keep_collapsed(1, &["a".to_owned()]);
+        assert!(notebook.collapsed == HashSet::from([hidden(1, "a"), hidden(2, "a")]));
+        notebook.forget_window(1);
+        assert!(notebook.collapsed == HashSet::from([hidden(2, "a")]));
     }
 }
