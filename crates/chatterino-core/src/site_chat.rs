@@ -1502,6 +1502,105 @@ mod tests {
     }
 
     #[test]
+    fn mentions_the_chat_no_longer_has_stay_as_they_are() {
+        let greyed_out = |limit: usize, on_disk: bool, change: fn(&mut ChatState)| {
+            let mut state = state();
+            let c = state.channel_mut(KEY).unwrap();
+            c.set_limit(limit);
+            if on_disk {
+                c.use_cold_storage(None, 2);
+            }
+            // Its time is from this computer, and later than the others'.
+            state.add_site_line(KEY, "Joined the chat.", &[]);
+            for i in 0..8 {
+                let name = if i % 2 == 0 { "Bob" } else { "Alice" };
+                let text = format!("{i} for me");
+                state.add_site_message(KEY, &at(i, message(&i.to_string(), name, &text)));
+            }
+            let mut filtered = FilteredChannel::default();
+            let rules = Rules {
+                includes: &|_| true,
+                generation: 0,
+                thread: &|_| None,
+            };
+            filtered.sync(&state.mentions, &rules);
+            change(&mut state);
+            filtered.sync(&state.mentions, &rules);
+            let shown = |c: &Channel| -> Vec<usize> {
+                let messages = c.messages.iter().enumerate();
+                let grey = messages.filter(|(_, m)| m.disabled);
+                grey.map(|(i, _)| i).collect()
+            };
+            let mentions = shown(&state.mentions);
+            assert_eq!(shown(&filtered.channel), mentions, "a split with filters");
+            mentions
+        };
+        let time_out: fn(&mut ChatState) =
+            |state| state.add_site_timeout(KEY, SiteUser::default(), user("Bob"), Some(1));
+        let remove: fn(&mut ChatState) = |state| {
+            state.delete_site_author(KEY, "3");
+        };
+        let clear: fn(&mut ChatState) = |state| state.clear_site_chat(KEY);
+        for (limit, on_disk) in [(5, false), (5, true)] {
+            // The line about it takes a place too.
+            assert_eq!(greyed_out(limit, on_disk, time_out), [4, 6]);
+            assert_eq!(greyed_out(limit, on_disk, remove), [4, 6]);
+            assert_eq!(greyed_out(limit, on_disk, clear), [4, 5, 6, 7]);
+        }
+        for on_disk in [false, true] {
+            assert_eq!(greyed_out(100, on_disk, time_out), [0, 2, 4, 6]);
+            assert_eq!(greyed_out(100, on_disk, remove), [0, 2, 4, 6]);
+            assert_eq!(greyed_out(100, on_disk, clear).len(), 8);
+        }
+        // A deleted message is deleted wherever it still shows.
+        let delete: fn(&mut ChatState) = |state| {
+            state.delete_site_message(KEY, "1");
+        };
+        assert_eq!(greyed_out(2, false, delete), [1]);
+        // A chat that was opened again has nothing yet.
+        let open_again: fn(&mut ChatState) = |state| {
+            state.channels.clear();
+            state.open(KEY);
+            state.clear_site_chat(KEY);
+        };
+        assert_eq!(greyed_out(100, false, open_again), [0; 0]);
+    }
+
+    #[test]
+    fn a_deleted_mention_on_disk_is_greyed_out_too() {
+        let mut state = state();
+        state.mentions.set_limit(100);
+        state.mentions.use_cold_storage(None, 2);
+        for i in 0..6 {
+            let text = if i == 3 { "hi" } else { "one for me" };
+            state.add_site_message(KEY, &message(&i.to_string(), "Bob", text));
+        }
+        let deleted = |state: &ChatState| {
+            let mut out = Vec::new();
+            state.mentions.for_each_message(&mut |m| {
+                assert_eq!(m.deleted, m.disabled);
+                if m.deleted {
+                    out.push(m.id.as_ref().unwrap().to_string());
+                }
+            });
+            out
+        };
+        // The chat still has all of them in memory.
+        assert!(state.delete_site_message(KEY, "1"));
+        assert_eq!(deleted(&state), ["1"]);
+        assert!(state.delete_site_message(KEY, "5"));
+        assert_eq!(deleted(&state), ["1", "5"]);
+        // Only so many are remembered, so none that never was there.
+        let changes = state.mentions.cold().changes();
+        assert!(state.delete_site_message(KEY, "3"));
+        assert_eq!(state.mentions.cold().changes(), changes);
+        // One the chat has lost can still be there.
+        state.channel_mut(KEY).unwrap().set_limit(1);
+        assert!(!state.delete_site_message(KEY, "2"));
+        assert_eq!(deleted(&state), ["1", "2", "5"]);
+    }
+
+    #[test]
     fn a_filtered_split_hears_of_a_removed_user_too() {
         let mut state = state();
         state.channel_mut(KEY).unwrap().set_limit(2);

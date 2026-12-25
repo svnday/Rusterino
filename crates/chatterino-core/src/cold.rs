@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Local};
+
 use crate::MessageId;
 use crate::message::{Message, MessageKind};
 
@@ -318,6 +320,16 @@ impl Overlay {
 // The log
 // ---------------------------------------------------------------------
 
+/// When the first chat message of `messages`, oldest first, was sent. Lines
+/// of the app's own have the time of this computer, which can be another.
+pub(crate) fn oldest_time<'a>(
+    messages: impl IntoIterator<Item = &'a Arc<Message>>,
+) -> Option<DateTime<Local>> {
+    let mut messages = messages.into_iter();
+    let first = messages.find(|m| m.kind == MessageKind::Chat);
+    first.map(|m| m.time)
+}
+
 /// Some cold messages in a row: on disk, or still in memory when they
 /// couldn't be written.
 #[derive(Debug)]
@@ -327,6 +339,8 @@ struct Block {
     count: u32,
     /// The lowest and highest message seq in it.
     seqs: (u64, u64),
+    /// When its oldest chat message was sent.
+    since: Option<DateTime<Local>>,
     store: Store,
 }
 
@@ -472,6 +486,7 @@ impl ColdLog {
                 .map(|slot| (pool.clone(), slot)),
             _ => None,
         };
+        let since = oldest_time(&self.tail);
         let first = self.tail_start();
         let count = self.tail.len() as u32;
         let store = match written {
@@ -493,6 +508,7 @@ impl ColdLog {
             first,
             count,
             seqs,
+            since,
             store,
         }));
     }
@@ -720,6 +736,13 @@ impl ColdLog {
             .max()
     }
 
+    /// When the oldest chat message here was sent, without reading the file:
+    /// of a block partly dropped, the oldest it ever had.
+    pub(crate) fn oldest_time(&self) -> Option<DateTime<Local>> {
+        let blocks = self.blocks.iter().find_map(|block| block.since);
+        blocks.or_else(|| oldest_time(&self.tail))
+    }
+
     /// The newest message here.
     pub fn newest(&self) -> Option<Arc<Message>> {
         self.get(self.end.checked_sub(1)?)
@@ -925,6 +948,32 @@ pub(crate) mod tests {
         }
         assert_eq!(log.get(4).unwrap().seq, 1004);
         assert_eq!(log.get(999).unwrap().seq, 1999);
+    }
+
+    #[test]
+    fn knows_when_its_oldest_message_was_sent() {
+        let pool = test_pool("oldest");
+        let mut log = log(&pool);
+        assert_eq!(log.oldest_time(), None);
+        log.push(Arc::new(Message::system("Joined the chat.")));
+        assert_eq!(log.oldest_time(), None);
+        let start = Local::now() - chrono::TimeDelta::days(1);
+        let time = |i: usize| start + chrono::TimeDelta::seconds(i as i64);
+        for i in 0..1000 {
+            let mut m = Arc::unwrap_or_clone(numbered(i));
+            m.time = time(i);
+            log.push(Arc::new(m));
+            assert_eq!(log.oldest_time(), Some(time(0)));
+        }
+        // The second block begins with this one, after the line above.
+        let second = log.blocks[1].first as usize;
+        log.drop_front(second - 1);
+        assert_eq!(log.oldest_time(), Some(time(0)));
+        log.drop_front(1);
+        assert_eq!(log.oldest_time(), Some(time(second - 1)));
+        assert!(!log.tail.is_empty());
+        log.drop_front(log.len() - 1);
+        assert_eq!(log.oldest_time(), Some(time(999)));
     }
 
     #[test]

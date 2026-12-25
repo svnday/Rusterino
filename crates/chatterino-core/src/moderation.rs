@@ -234,6 +234,8 @@ pub(crate) struct GreyedOut {
     /// In a merged channel, the chat it is about. Users with the same name
     /// in the others have nothing to do with it.
     chat: Option<Arc<str>>,
+    /// In `/mentions`: only what was sent from then on.
+    since: Option<DateTime<Local>>,
 }
 
 #[derive(Debug, Clone)]
@@ -252,7 +254,11 @@ enum Which {
 
 impl GreyedOut {
     fn new(what: Which) -> Self {
-        Self { what, chat: None }
+        Self {
+            what,
+            chat: None,
+            since: None,
+        }
     }
 
     pub(crate) fn message(id: &str) -> Self {
@@ -287,7 +293,8 @@ impl GreyedOut {
             let from = msg.channel.trim_start_matches('#');
             !from.eq_ignore_ascii_case(chat)
         };
-        if self.chat.as_ref().is_some_and(elsewhere) {
+        let too_old = self.since.is_some_and(|since| msg.time < since);
+        if too_old || self.chat.as_ref().is_some_and(elsewhere) {
             return false;
         }
         let whisper = msg.rare.whisper_to.is_some();
@@ -309,7 +316,8 @@ impl GreyedOut {
 
 impl crate::ChatState {
     /// Greys out in `/mentions` what the chats just greyed out. In C++ both
-    /// have the same message; here it has a copy.
+    /// have the same message; here it has a copy. One the chat no longer has
+    /// only changes when it is deleted itself.
     pub(crate) fn grey_out_mentions(&mut self) {
         for channel in &mut self.channels {
             let seen =
@@ -317,8 +325,23 @@ impl crate::ChatState {
             if seen == channel.log.greyed_out {
                 continue;
             }
+            let since = channel.oldest_time();
             for change in channel.greyed_out_since(seen) {
-                self.mentions.grey_out(change.clone().within(&channel.name));
+                let mut change = change.clone().within(&channel.name);
+                match &mut change.what {
+                    Which::Message { id, in_memory, .. } => {
+                        let has = |m: &&Arc<Message>| m.id.as_ref() == Some(id);
+                        let known = channel.messages.iter().rev().find(has);
+                        // What the chat has in memory can be on disk here,
+                        // or never have been here.
+                        *in_memory = known.is_some_and(|m| !m.show_in_mentions)
+                            || self.mentions.messages.iter().any(|m| has(&m));
+                    }
+                    // The chat has no messages.
+                    _ if since.is_none() => continue,
+                    _ => change.since = since,
+                }
+                self.mentions.grey_out(change);
             }
         }
     }
@@ -334,25 +357,30 @@ impl Channel {
                 msg.deleted |= change.deletes();
             }
         }
-        // What went to disk isn't told apart by chat.
-        if change.chat.is_none() {
-            match &change.what {
-                Which::All => self.cold.disable_all(),
-                // Deletion lines name a message (`msg:<id>`), not a user.
-                Which::User(user) if user.starts_with("msg:") => {}
-                Which::User(user) => self.cold.disable_user(user),
-                // Only so many of these are remembered.
-                Which::Message {
-                    id,
-                    deleted: true,
-                    in_memory: false,
-                } => {
-                    self.cold.delete(&id.to_string());
-                }
-                Which::Message { .. } => {}
+        match &change.what {
+            // Only so many of these are remembered.
+            Which::Message {
+                id,
+                deleted: true,
+                in_memory: false,
+            } => {
+                self.cold.delete(&id.to_string());
             }
+            Which::Message { .. } => {}
+            // What went to disk isn't told apart by chat.
+            _ if change.chat.is_some() => {}
+            Which::All => self.cold.disable_all(),
+            // Deletion lines name a message (`msg:<id>`), not a user.
+            Which::User(user) if user.starts_with("msg:") => {}
+            Which::User(user) => self.cold.disable_user(user),
         }
         self.messages_greyed_out(change);
+    }
+
+    /// When the oldest chat message the channel has was sent.
+    fn oldest_time(&self) -> Option<DateTime<Local>> {
+        let on_disk = self.cold.oldest_time();
+        on_disk.or_else(|| crate::cold::oldest_time(&self.messages))
     }
 
     /// Greys out what `user` ([`Message::timeout_key`]) wrote, also what is
