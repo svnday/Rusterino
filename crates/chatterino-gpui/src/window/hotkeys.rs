@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use chatterino_core::layout::{Rect, SplitId};
 use chatterino_core::notebook as nb;
-use chatterino_session::hotkeys::{self, Pressed, SPLIT_ACTIONS, Sequence, WindowAction};
+use chatterino_session::hotkeys::{self, PopupHotkeys, SPLIT_ACTIONS, Sequence, WindowAction};
 use chatterino_session::split_menu::{change_multichannel_context, split_channel_name};
 use chatterino_session::streamer_mode;
 use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys};
@@ -27,17 +27,8 @@ pub(super) struct LoadedHotkeys {
     sequence: Sequence,
     /// The message boxes'.
     pub(super) input: Rc<[Hotkey]>,
-    /// The user card's and reply thread's.
-    pub(super) popup: Vec<Hotkey>,
-}
-
-impl LoadedHotkeys {
-    /// Whether Escape is the key that ends a reply.
-    pub(super) fn escape_ends_reply(&self) -> bool {
-        self.input
-            .iter()
-            .any(|h| h.action == "cancelReply" && h.key_sequence.to_string() == "Esc")
-    }
+    /// The user cards' and reply windows'.
+    pub(super) popup: PopupHotkeys,
 }
 
 /// Which of a tab's splits gets the keys: the first of `wanted` that is
@@ -60,7 +51,7 @@ impl ChatWindow {
                 hotkeys: hotkeys::of_categories(&all, &[Category::Window, Category::Split]),
                 sequence: Sequence::default(),
                 input: hotkeys::of_categories(&all, &[Category::SplitInput]).into(),
-                popup: hotkeys::of_categories(&all, &[Category::PopupWindow]),
+                popup: PopupHotkeys::new(&all),
             };
             let threads = self.dialogs.thread_inputs();
             let splits = self.inputs.values().map(|entry| entry.input.clone());
@@ -71,6 +62,11 @@ impl ChatWindow {
         }
     }
 
+    /// Another window has the keys: forgets a hotkey that was begun.
+    pub(super) fn end_hotkey(&mut self) {
+        self.hotkeys.sequence.reset();
+    }
+
     /// The root's key handler, before the focused input sees the key.
     pub(super) fn hotkey_down(
         &mut self,
@@ -78,21 +74,37 @@ impl ChatWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What has the keys instead of the hotkeys also ends one that was
+        // begun.
+        let mut sequence = std::mem::take(&mut self.hotkeys.sequence);
+        if self.hotkey_with(&mut sequence, event, window, cx) {
+            self.hotkeys.sequence = sequence;
+        }
+    }
+
+    /// Whether the hotkeys had the key.
+    fn hotkey_with(
+        &mut self,
+        sequence: &mut Sequence,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let keystroke = &event.keystroke;
         // The upload question: Enter says yes, Escape cancels.
         if self.uploads.asking() {
             match keystroke.key.as_str() {
                 "enter" => self.upload_answer(Some(false), cx),
                 "escape" => self.upload_answer(None, cx),
-                _ => return,
+                _ => return false,
             }
             cx.stop_propagation();
-            return;
+            return false;
         }
         // The login dialog and the account list keep the keys for
         // themselves.
         if self.login.is_some() || self.account_popup {
-            return;
+            return false;
         }
         // The message menu is open: Escape closes it, other keys wait.
         if self.menu.is_some() {
@@ -101,7 +113,7 @@ impl ChatWindow {
                 cx.stop_propagation();
                 cx.notify();
             }
-            return;
+            return false;
         }
         // The emote picker's search has the keys (C++ opens the picker as
         // its own window, out of reach of the window's hotkeys).
@@ -113,7 +125,7 @@ impl ChatWindow {
                     .any(|split| split.input.focus_handle(cx) == focused)
             })
         {
-            return;
+            return false;
         }
         // A one-line question, the menu or a Streamlink popup is open:
         // like Qt's modal dialogs, they keep hotkeys from the window.
@@ -123,53 +135,54 @@ impl ChatWindow {
                 "escape" => {
                     self.streamlink_popups.remove(0);
                 }
-                _ => return,
+                _ => return false,
             }
             cx.stop_propagation();
             cx.notify();
-            return;
+            return false;
         }
         if self.split_menu.is_some() {
             match keystroke.key.as_str() {
                 "escape" => self.split_menu = None,
                 // Not for the message box below it.
                 "enter" => {}
-                _ => return,
+                _ => return false,
             }
             cx.stop_propagation();
             cx.notify();
-            return;
+            return false;
         }
         if self.prompt.is_some()
             || self.overlay_open()
             || self.confirm.is_some()
             || self.split_filters.picking()
-            || event.is_held
         {
-            return;
+            // Not for the message box below a question, whatever is held
+            // with it.
+            if keystroke.key == "enter" && self.asking_here() {
+                cx.stop_propagation();
+            }
+            return false;
         }
         let Some(key) = PressedKey::of(keystroke, window.modifiers().shift) else {
-            return;
+            return true;
         };
         // Escape lets go of the Ctrl+click picks.
         if keystroke.key == "escape" && self.multi_picked() {
             cx.stop_propagation();
             self.clear_multi(cx);
-            return;
+            return false;
         }
-        let LoadedHotkeys {
-            hotkeys, sequence, ..
-        } = &mut self.hotkeys;
-        let actions: Vec<_> = match sequence.press(hotkeys, key.press()) {
-            Pressed::Hotkeys(found) => found.iter().filter_map(hotkeys::action_of).collect(),
-            Pressed::Part => Vec::new(),
-            Pressed::Nothing => return,
+        let hotkeys = &self.hotkeys.hotkeys;
+        let Some(actions) = sequence.press_in_window(hotkeys, key.press(), event.is_held) else {
+            return true;
         };
         cx.stop_propagation();
         for action in actions {
             self.window_action(action, cx);
         }
         cx.notify();
+        true
     }
 
     /// OK on the first Streamlink popup: the one that asks for a quality
@@ -396,13 +409,10 @@ impl ChatWindow {
         let arg = args.first().map(String::as_str);
         match name {
             name if SPLIT_ACTIONS.contains(&name) => self.split_hotkey(id, name, args, cx),
-            // `ChannelView::scrollUpdateRequested`: a page minus a line.
             "scrollPage" => {
                 if let Some(view) = self.splits.get(&id) {
-                    let page = f32::from(view.list.viewport_bounds().size.height) - 20.0;
-                    let page = if arg == Some("up") { -page } else { page };
                     // Glides with smooth scrolling on (wheel.rs).
-                    self.glide_split(id, page);
+                    self.glide_split(id, super::wheel::page(&view.list, arg == Some("up")));
                     cx.notify();
                 }
             }

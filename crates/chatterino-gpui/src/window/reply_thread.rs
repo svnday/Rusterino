@@ -19,7 +19,7 @@ use gpui::{
 use super::ChatWindow;
 use super::dialogs::Dialog;
 use super::selection::LocalSelection;
-use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
+use crate::input::{ChatInput, InputEvent, Submit};
 use crate::message::theme_color;
 
 const THREAD_SIZE: (f32, f32) = (400.0, 400.0);
@@ -41,7 +41,7 @@ pub(super) struct ThreadDialog {
     pinned: bool,
     focus: bool,
     selection: LocalSelection,
-    _events: [Subscription; 3],
+    _events: [Subscription; 2],
 }
 
 impl ThreadDialog {
@@ -106,13 +106,10 @@ impl ChatWindow {
         };
         let id = self.dialogs.next_id();
         let hotkeys = self.hotkeys.input.clone();
-        let input = cx.new(|cx| ChatInput::message_box(self.input_colors(), hotkeys, cx));
+        let input = cx.new(|cx| ChatInput::thread_box(self.input_colors(), hotkeys, cx));
         let submitted = cx.subscribe(&input, move |this, _, Submit(text), cx| {
             let text = text.clone();
             this.send_thread_reply(id, &text, cx);
-        });
-        let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
-            this.close_dialog(id, cx);
         });
         let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
             this.thread_input_event(id, *event, cx);
@@ -132,7 +129,7 @@ impl ChatWindow {
             pinned: false,
             focus: true,
             selection: LocalSelection::default(),
-            _events: [submitted, cancelled, keys],
+            _events: [submitted, keys],
         };
         self.open_dialog(id, Dialog::Thread(Box::new(dialog)), THREAD_SIZE, cx);
     }

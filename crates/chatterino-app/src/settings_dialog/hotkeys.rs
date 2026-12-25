@@ -6,7 +6,7 @@
 //! the key recording of `QKeySequenceEdit`. The list itself lives in
 //! [`chatterino_settings::hotkeys`].
 
-use chatterino_session::hotkeys::{Press, is_sign};
+use chatterino_session::hotkeys::Press;
 use chatterino_session::settings_pages::hotkeys::{
     COLUMNS, EditDialog, HotkeyRow, RESET_QUESTION, SEARCHED, deprecated_warning, record_press,
     remove_missing, rows,
@@ -99,8 +99,23 @@ pub fn press_of(event: &egui::Event) -> Option<Press<'static>> {
         alt: m.alt,
         shift: m.shift,
         // Signs egui has no key for come as the key they are on.
-        shifted_sign: m.shift && is_sign(name) && *physical_key != Some(*key),
+        shifted_sign: m.shift && hotkeys::is_sign(name) && *physical_key != Some(*key),
     })
+}
+
+/// Hands the key presses in `events` to `take`, with whether the key is
+/// held. Those it takes are gone, and so is what they type, which egui
+/// gives as an event of its own right after the key's.
+pub fn take_presses(events: &mut Vec<egui::Event>, mut take: impl FnMut(Press, bool) -> bool) {
+    let mut taken = false;
+    events.retain(|event| {
+        if std::mem::take(&mut taken) && matches!(event, egui::Event::Text(_)) {
+            return false;
+        }
+        let held = matches!(event, egui::Event::Key { repeat: true, .. });
+        taken = press_of(event).is_some_and(|press| take(press, held));
+        !taken
+    });
 }
 
 /// The Qt key name for an egui key (`QKeySequence` portable text).

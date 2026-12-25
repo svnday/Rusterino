@@ -138,6 +138,15 @@ impl ChatWindow {
         }
     }
 
+    /// Closes the picker if it is `split`'s, and says whether it was.
+    pub(super) fn close_picker_of(&mut self, split: SplitId, cx: &mut Context<Self>) -> bool {
+        let open = self.picker.as_ref().is_some_and(|p| p.split == split);
+        if open {
+            self.close_emote_picker(cx);
+        }
+        open
+    }
+
     /// The picker follows the layout: it closes with its split, and
     /// shows the split's new channel.
     pub(super) fn emote_picker_layout_changed(&mut self, cx: &mut Context<Self>) {

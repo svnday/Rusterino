@@ -493,6 +493,9 @@ impl SplitInput {
             action = self.handle_keys(ui, id, completion.as_mut());
         } else {
             self.popup = None;
+            if !search_focused {
+                self.sequence.reset();
+            }
         }
         if search_focused {
             self.search_keys(ui);
@@ -768,6 +771,7 @@ impl SplitInput {
             }
             // Hotkeys wait until it closes (`SplitInput::eventFilter`).
             if !close {
+                self.sequence.reset();
                 return None;
             }
         }
@@ -822,23 +826,29 @@ impl SplitInput {
         } = self;
         let mut taken = Vec::new();
         ui.input_mut(|i| {
-            i.events.retain(|event| {
-                let Some(press) = crate::settings_dialog::hotkeys::press_of(event) else {
-                    return true;
-                };
+            // The next key of a hotkey goes to another window.
+            if !i.focused {
+                sequence.reset();
+            }
+            crate::settings_dialog::hotkeys::take_presses(&mut i.events, |press, held| {
                 match sequence.press_in_box(hotkeys, press) {
                     Pressed::Hotkeys(found) => {
-                        let repeat = matches!(event, egui::Event::Key { repeat: true, .. });
                         let hotkey = found.iter().filter_map(input_hotkey).find(|h| useful(*h));
-                        taken.extend(hotkey.map(|hotkey| (hotkey, repeat)));
-                        hotkey.is_none()
+                        taken.extend(hotkey.map(|hotkey| (hotkey, held)));
+                        hotkey.is_some()
                     }
-                    Pressed::Part => false,
-                    Pressed::Nothing => true,
+                    Pressed::Part => true,
+                    Pressed::Nothing => false,
                 }
             });
         });
         taken
+    }
+
+    /// Whether Escape closes something of the box's: the completion list
+    /// or the history search.
+    pub fn has_list_open(&self) -> bool {
+        self.search.is_some() || self.popup.as_ref().is_some_and(|p| !p.items.is_empty())
     }
 
     fn run_hotkey(&mut self, ui: &egui::Ui, id: egui::Id, hotkey: InputHotkey) {
@@ -857,10 +867,13 @@ impl SplitInput {
             }
             InputHotkey::CursorToStart { select } => move_cursor(ctx, id, 0, select),
             InputHotkey::CursorToEnd { select } => move_cursor(ctx, id, end, select),
+            // The selected messages may be drawn already.
             InputHotkey::Copy | InputHotkey::CopyFromChat => {
-                ui.input_mut(|i| i.events.push(egui::Event::Copy));
+                crate::clipboard_keys::press(ctx, Key::C);
             }
-            InputHotkey::Paste => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            InputHotkey::Paste => crate::clipboard_keys::press(ctx, Key::V),
+            InputHotkey::Undo => press_in_text(ui, Key::Z),
+            InputHotkey::Redo => press_in_text(ui, Key::Y),
             InputHotkey::Clear => {
                 self.clear();
                 self.set_text_cursor(ctx, id, 0);
@@ -1281,6 +1294,18 @@ pub fn set_cursor(ctx: &egui::Context, id: egui::Id, char_index: usize) {
         .cursor
         .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
     state.store(ctx, id);
+}
+
+/// Ctrl and `key`, for the text box about to be drawn.
+fn press_in_text(ui: &egui::Ui, key: Key) {
+    let event = egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+    };
+    ui.input_mut(|i| i.events.push(event));
 }
 
 /// Moves the text cursor of the text box `id`; with `select` the other end

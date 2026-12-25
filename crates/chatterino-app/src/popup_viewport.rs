@@ -6,7 +6,11 @@
 
 use std::hash::Hash;
 
+use chatterino_session::hotkeys::{PopupHotkey, PressedInPopup, Sequence};
+use chatterino_settings::hotkeys::Hotkey;
 use eframe::egui;
+
+use crate::settings_dialog::hotkeys::take_presses;
 
 /// Where the app keeps the "Always on top" setting for dialog windows
 /// (`BaseWindow` applies `windowTopMost` to every window).
@@ -104,6 +108,37 @@ impl Shown {
     pub fn close(&self) -> bool {
         self.close_requested || self.escape
     }
+}
+
+/// Takes the popup window hotkeys pressed in a user card or a reply window
+/// out of its input. Call it before the text boxes are drawn, and not while
+/// a menu or a question in the window is open: those have the keys then.
+/// This renderer doesn't scroll by pages.
+pub fn take_hotkeys(
+    ui: &egui::Ui,
+    hotkeys: &[Hotkey],
+    sequence: &mut Sequence,
+) -> Vec<PopupHotkey> {
+    let typing = ui.memory(|m| m.focused().is_some());
+    let mut pressed = Vec::new();
+    ui.input_mut(|i| {
+        if !i.focused {
+            sequence.reset();
+        }
+        take_presses(&mut i.events, |press, held| {
+            match sequence.press_in_popup(hotkeys, press, held, typing) {
+                PressedInPopup::Run(PopupHotkey::ScrollPage { .. }) | PressedInPopup::Nothing => {
+                    false
+                }
+                PressedInPopup::Run(hotkey) => {
+                    pressed.push(hotkey);
+                    true
+                }
+                PressedInPopup::Taken => true,
+            }
+        });
+    });
+    pressed
 }
 
 /// Draws `add` in a window of its own titled `title`.

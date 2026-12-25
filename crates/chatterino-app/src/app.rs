@@ -49,7 +49,7 @@ use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
-use chatterino_session::hotkeys::of_categories;
+use chatterino_session::hotkeys::{PopupHotkeys, Sequence, of_categories};
 use chatterino_session::merged::{self, MergedChats};
 use chatterino_session::split_filters::{FilterRules, HiddenEverywhere};
 use chatterino_session::youtube::Tone;
@@ -396,8 +396,12 @@ pub struct ChatterinoApp {
     /// The single-key window hotkeys that switch tabs, and the settings
     /// generation they were read at.
     window_hotkeys: Vec<Hotkey>,
-    /// The popup window hotkeys user cards act on.
-    popup_hotkeys: Vec<Hotkey>,
+    /// The user cards' and reply windows'.
+    popup_hotkeys: PopupHotkeys,
+    /// The window hotkeys' keys pressed so far, and what was pressed in
+    /// this frame.
+    hotkey_sequence: Sequence,
+    pressed_hotkeys: Vec<WindowAction>,
     /// The message boxes'.
     input_hotkeys: std::sync::Arc<[Hotkey]>,
     applied_hotkeys_generation: Option<u64>,
@@ -531,7 +535,9 @@ impl ChatterinoApp {
             tab_highlights: Default::default(),
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
-            popup_hotkeys: Vec::new(),
+            popup_hotkeys: PopupHotkeys::default(),
+            hotkey_sequence: Sequence::default(),
+            pressed_hotkeys: Vec::new(),
             input_hotkeys: Default::default(),
             hotkeys: Default::default(),
             keys: keyboard::Keys::default(),
@@ -1053,24 +1059,37 @@ impl ChatterinoApp {
         self.tab_switching_ui(ctx);
     }
 
-    /// Window hotkeys, then the quick switcher popup.
-    fn tab_switching_ui(&mut self, ctx: &egui::Context) {
+    /// Takes the window hotkeys before anything in the window sees their
+    /// keys; [`Self::tab_switching_ui`] runs them.
+    pub(super) fn take_window_hotkeys(&mut self, ctx: &egui::Context) {
         let generation = self.session.settings.generation();
         if self.applied_hotkeys_generation != Some(generation) {
             self.applied_hotkeys_generation = Some(generation);
             self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.session.settings);
             self.window_hotkeys = window_hotkeys::load(&self.hotkeys);
-            self.popup_hotkeys = of_categories(&self.hotkeys, &[Category::PopupWindow]);
+            self.popup_hotkeys = PopupHotkeys::new(&self.hotkeys);
             self.input_hotkeys = of_categories(&self.hotkeys, &[Category::SplitInput]).into();
         }
-        self.track_keys(ctx);
-        let hotkey_split = self.hotkey_split(ctx);
         let typing_in_dialog = self.quick_switcher.is_open()
             || self.channel_dialog.is_some()
             || self.room_mode_prompt_open()
             || self.notebook_modal_open();
-        if !typing_in_dialog {
-            for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
+        if typing_in_dialog || !ctx.input(|i| i.focused) {
+            self.hotkey_sequence.reset();
+        } else if self.shows_window_dialogs() {
+            let split = self.hotkey_split(ctx).is_some();
+            let sequence = &mut self.hotkey_sequence;
+            self.pressed_hotkeys = window_hotkeys::take(ctx, &self.window_hotkeys, sequence, split);
+        }
+    }
+
+    /// Window hotkeys, then the quick switcher popup.
+    fn tab_switching_ui(&mut self, ctx: &egui::Context) {
+        self.track_keys(ctx);
+        let pressed = std::mem::take(&mut self.pressed_hotkeys);
+        if !pressed.is_empty() {
+            let hotkey_split = self.hotkey_split(ctx);
+            for action in pressed {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
                     WindowAction::OpenFollowedChannels => self.followed_channels.open(),
@@ -1686,7 +1705,10 @@ impl ChatterinoApp {
     /// Streamlink's requests and popups; "Opening … in Streamlink ..."
     /// goes to the selected split (`openStreamlinkForChannelOrUrl`).
     fn streamlink_ui(&mut self, ctx: &egui::Context) {
-        let messages = self.streamlink.show(ctx, &self.session.settings);
+        let focused = ctx.memory(|m| m.focused());
+        let in_message_box =
+            focused.is_some() && self.inputs.values().any(|i| i.text_id() == focused);
+        let messages = (self.streamlink).show(ctx, &self.session.settings, in_message_box);
         if messages.is_empty() {
             return;
         }
@@ -1740,7 +1762,7 @@ impl ChatterinoApp {
                 .settings
                 .get(&keys::SCROLLBACK_USERCARD_LIMIT)
                 .max(1) as usize,
-            hotkeys: &self.popup_hotkeys,
+            hotkeys: &self.popup_hotkeys.user_card,
             show_banner: self.session.settings.get(&keys::SHOW_USERCARD_BANNERS)
                 && !crate::streamer_mode::hides(
                     &self.session.settings,
@@ -1984,6 +2006,7 @@ impl ChatterinoApp {
                 auto_close: self.session.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
                 replies: reply_view_options(&self.session.settings),
                 hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
+                hotkeys: &self.popup_hotkeys.reply_window,
             },
         );
         for event in events {
@@ -3440,6 +3463,7 @@ impl ChatterinoApp {
         self.update_tab_highlights();
         self.perf.part("highlights");
         self.active_window = self.session.layout.main_index().unwrap_or(0);
+        self.take_window_hotkeys(&ctx);
         self.title_bar_panel(ui, true);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)

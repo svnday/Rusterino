@@ -42,6 +42,19 @@ fn paste_event() -> Option<Event> {
     )))
 }
 
+/// Presses Ctrl+C or Ctrl+V in the window being drawn, for a hotkey: all
+/// that is in the window hears it in the next frame. egui's own
+/// `RequestCopy` and `RequestPaste` only reach the main window.
+pub fn press(ctx: &egui::Context, key: Key) {
+    let id = pressed_id(ctx.viewport_id());
+    ctx.data_mut(|d| d.insert_temp(id, key));
+    ctx.request_repaint();
+}
+
+fn pressed_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("chatterino.clipboard-key", viewport))
+}
+
 pub struct ClipboardKeys;
 
 impl egui::Plugin for ClipboardKeys {
@@ -49,8 +62,24 @@ impl egui::Plugin for ClipboardKeys {
         "clipboard_keys"
     }
 
-    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
-        let events = std::mem::take(&mut input.events);
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let mut events = std::mem::take(&mut input.events);
+        let id = pressed_id(input.viewport_id);
+        let key = ctx.data_mut(|d| {
+            let key = d.get_temp::<Key>(id);
+            d.remove::<Key>(id);
+            key
+        });
+        if let Some(key) = key {
+            let pressed = Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+            };
+            events.insert(0, pressed);
+        }
         for event in events {
             let Event::Key {
                 key,

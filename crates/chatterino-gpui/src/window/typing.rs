@@ -203,6 +203,8 @@ impl ChatWindow {
             InputEvent::Accept => {}
             InputEvent::Complete(forward) => self.tab_complete(split, forward, cx),
             InputEvent::EmotePicker => self.toggle_emote_picker(split, cx),
+            // The emote picker closes before the reply ends.
+            InputEvent::CancelReply if self.close_picker_of(split, cx) => {}
             InputEvent::CancelReply => self.set_reply(split, None, cx),
             InputEvent::SendAndKeep => self.send_and_keep(split, cx),
             InputEvent::ReplyTarget(older) => self.navigate_reply_target(split, older, cx),

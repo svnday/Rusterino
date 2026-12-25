@@ -8,12 +8,14 @@ use std::sync::Arc;
 
 use chatterino_core::completion::{CommandItem, CompletionSettings};
 use chatterino_core::{Channel, Message, platform};
+use chatterino_session::hotkeys::{PopupHotkey, Sequence};
 use chatterino_settings::hotkeys::Hotkey;
 use eframe::egui;
 
 use crate::chat_view::{ChatAction, ChatView, ReplyViewOptions};
 use crate::emotes::Badges;
 use crate::images::ImageStore;
+use crate::popup_viewport::take_hotkeys;
 use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput, plain_hint};
 
 /// View ids for thread popups, apart from splits, user cards and searches.
@@ -29,6 +31,8 @@ struct Popup {
     view: ChatView,
     input: SplitInput,
     pinned: bool,
+    /// The popup window hotkeys' keys pressed so far.
+    sequence: Sequence,
     /// Its own window (`ReplyThreadPopup` is a top-level window in C++).
     window: crate::popup_viewport::DialogWindow,
     focus: bool,
@@ -73,6 +77,8 @@ pub struct PopupContext<'a> {
     /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
     /// every view).
     pub hide_similar: bool,
+    /// The popup window hotkeys that mean something here.
+    pub hotkeys: &'a [Hotkey],
 }
 
 #[derive(Default)]
@@ -119,6 +125,7 @@ impl ReplyThreadPopups {
             view,
             input,
             pinned: false,
+            sequence: Sequence::default(),
             focus: true,
             open: true,
             // showAndMoveTo(QCursor::pos() - QPoint(150, 70)).
@@ -206,6 +213,7 @@ impl ReplyThreadPopups {
             auto_close,
             replies,
             hide_similar,
+            hotkeys,
         } = deps;
         let include = |m: &Message| !(hide_similar && m.similar);
         let mut events = Vec::new();
@@ -233,6 +241,18 @@ impl ReplyThreadPopups {
                 egui::vec2(300.0, 150.0),
                 &mut window,
                 |ui| {
+                    // The keys close a menu or the box's list first.
+                    if ui.ctx().any_popup_open() || popup.input.has_list_open() {
+                        popup.sequence.reset();
+                    } else {
+                        for hotkey in take_hotkeys(ui, hotkeys, &mut popup.sequence) {
+                            match hotkey {
+                                PopupHotkey::Close => popup.open = false,
+                                PopupHotkey::Pin => popup.pinned = !popup.pinned,
+                                PopupHotkey::Moderate(_) | PopupHotkey::ScrollPage { .. } => {}
+                            }
+                        }
+                    }
                     if subscribe_checkbox || auto_close {
                         ui.horizontal(|ui| {
                             if subscribe_checkbox {
@@ -312,7 +332,7 @@ impl ReplyThreadPopups {
                 },
             );
             popup.window = window;
-            let mut open = !shown.close();
+            let mut open = !shown.close_requested;
             // autoCloseThreadPopup: an unpinned popup closes when it loses
             // the focus (DraggablePopup's focus-out).
             // The emote picker's window taking the focus doesn't count.

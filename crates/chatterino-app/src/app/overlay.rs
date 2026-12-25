@@ -21,6 +21,7 @@ use super::{ChatterinoApp, split_channel_name};
 use crate::chat_view::ChatView;
 use crate::popup_viewport::DialogWindow;
 use crate::window_hotkeys::{self, WindowAction};
+use chatterino_session::hotkeys::Sequence;
 use chatterino_session::merged;
 use chatterino_session::split_filters::HiddenEverywhere;
 
@@ -41,6 +42,8 @@ pub(super) struct Overlay {
     window: DialogWindow,
     /// When the mouse last moved over it.
     last_move: f64,
+    /// The window hotkeys' keys pressed so far.
+    sequence: Sequence,
 }
 
 /// What the overlays keep in the app.
@@ -87,6 +90,7 @@ impl ChatterinoApp {
             // move(QCursor::pos() - rect().center()) for 300x500.
             window: DialogWindow::at_cursor(&self.ctx, egui::vec2(150.0, 250.0)),
             last_move: f64::NEG_INFINITY,
+            sequence: Sequence::default(),
         });
         self.trigger_first_overlay_activation();
     }
@@ -410,7 +414,8 @@ impl ChatterinoApp {
                 new_scale = Some(scale + zoom);
             }
             if focused {
-                for action in window_hotkeys::pressed(&ctx, window_hotkeys) {
+                let sequence = &mut overlay.sequence;
+                for action in window_hotkeys::take(&ctx, window_hotkeys, sequence, true) {
                     match action {
                         WindowAction::Zoom(arg) => {
                             new_scale = crate::fonts::zoomed(scale, arg.as_deref()).or(new_scale);
@@ -426,6 +431,8 @@ impl ChatterinoApp {
                         _ => {}
                     }
                 }
+            } else {
+                overlay.sequence.reset();
             }
         });
         if let Some(scale) = new_scale {

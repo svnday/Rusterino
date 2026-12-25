@@ -36,6 +36,10 @@ impl SplitFilters {
         self.picker.is_some()
     }
 
+    pub(super) fn picking_in(&self, uid: u64) -> bool {
+        self.picker.as_ref().is_some_and(|p| p.window == uid)
+    }
+
     /// A window closed: its box goes too.
     pub(super) fn forget_window(&mut self, uid: u64) {
         self.picker.take_if(|picker| picker.window == uid);

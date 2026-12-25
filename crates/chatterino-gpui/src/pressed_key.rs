@@ -1,6 +1,6 @@
 //! GPUI's key presses, told as the hotkeys write them.
 
-use chatterino_session::hotkeys::{self, Press};
+use chatterino_session::hotkeys::Press;
 use gpui::Keystroke;
 
 /// Qt's name for a GPUI key (`KeySequence::toString`'s portable names).
@@ -51,10 +51,13 @@ impl PressedKey {
         let typed = keystroke
             .key_char
             .as_deref()
-            .filter(|typed| m.shift && hotkeys::is_sign(typed) && *typed != " ")
+            .filter(|typed| {
+                m.shift && chatterino_settings::hotkeys::is_sign(typed) && *typed != " "
+            })
             .filter(|_| keystroke.key.chars().count() == 1);
         let name = qt_key_name(typed.unwrap_or(&keystroke.key))?;
-        let shifted_sign = typed.is_some() || shift_held && !m.shift && hotkeys::is_sign(&name);
+        let shifted_sign = typed.is_some()
+            || shift_held && !m.shift && chatterino_settings::hotkeys::is_sign(&name);
         Some(Self {
             name,
             ctrl: m.control,

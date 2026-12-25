@@ -402,6 +402,7 @@ impl ChatterinoApp {
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
                 self.drag_takes_keys(ui.ctx());
+                self.take_window_hotkeys(ui.ctx());
                 if docked.is_none() {
                     self.title_bar_panel(ui, false);
                 }

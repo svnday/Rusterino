@@ -148,14 +148,10 @@ impl ChatWindow {
         div()
             .size_full()
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
-            .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(move |this, _: &gpui::KeyDownEvent, _, _| {
                 // The first listener hears keys the drag took for itself.
-                if this.dragged_split().is_some() {
-                    return;
-                }
-                this.select_window(id);
-                if this.zoom_keys(event, cx) {
-                    cx.stop_propagation();
+                if this.dragged_split().is_none() {
+                    this.select_window(id);
                 }
             }))
             .on_modifiers_changed(cx.listener(
@@ -175,6 +171,7 @@ impl ChatWindow {
     /// nowhere yet (a restored popup) hands them to its input.
     fn window_activated(&mut self, uid: WindowUid, window: &Window, cx: &mut Context<Self>) {
         self.watch_last_read(uid.0, Some(window.is_window_active()));
+        self.end_hotkey();
         if !window.is_window_active() {
             return;
         }

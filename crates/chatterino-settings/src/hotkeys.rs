@@ -109,6 +109,15 @@ impl KeyCombo {
         Some(combo)
     }
 
+    /// Whether one key press can be both. The Shift that types a sign may
+    /// be written down or not (`Ctrl++` and `Ctrl+Shift++`).
+    pub fn same_press(&self, other: &Self) -> bool {
+        let shift = |combo: &Self| combo.shift && !is_sign(&combo.key);
+        self.key == other.key
+            && (self.ctrl, self.alt, self.meta) == (other.ctrl, other.alt, other.meta)
+            && shift(self) == shift(other)
+    }
+
     /// Whether Ctrl, Alt or Meta is held (`EditHotkeyDialog::afterEdit`).
     pub fn has_modifier(&self) -> bool {
         self.ctrl || self.alt || self.meta
@@ -132,6 +141,12 @@ impl std::fmt::Display for KeyCombo {
         }
         f.write_str(&self.key)
     }
+}
+
+/// Whether `key` is a sign (`|`, `+`), not a letter, digit or named key.
+pub fn is_sign(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none()
 }
 
 /// Whether a hotkey can be on the key with this name. Shift, Ctrl and
@@ -249,8 +264,18 @@ impl KeySequence {
     /// `QKeySequence::matches(seq) != NoMatch`: whether `self` (the search)
     /// is `other` or the start of it.
     pub fn matches(&self, other: &KeySequence) -> bool {
-        !self.0.is_empty() && other.0.len() >= self.0.len() && other.0.starts_with(&self.0)
+        let start = other.0.get(..self.0.len());
+        !self.0.is_empty() && start.is_some_and(|start| same_presses(&self.0, start))
     }
+
+    /// Whether the same key presses can be both.
+    pub fn same_presses(&self, other: &KeySequence) -> bool {
+        self.0.len() == other.0.len() && same_presses(&self.0, &other.0)
+    }
+}
+
+fn same_presses(a: &[KeyCombo], b: &[KeyCombo]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.same_press(b))
 }
 
 /// Splits `Ctrl+K, Ctrl+C` into its key presses; a `,` key stays a key.
@@ -1102,7 +1127,7 @@ impl Hotkeys {
             h.name != ignore_named
                 && h.name != hotkey.name
                 && h.category == hotkey.category
-                && h.key_sequence == hotkey.key_sequence
+                && h.key_sequence.same_presses(&hotkey.key_sequence)
         })
     }
 
@@ -1311,6 +1336,12 @@ mod tests {
         assert!(!query.matches(&KeySequence::parse("Ctrl+Shift+F")));
         assert!(!query.matches(&KeySequence::parse("Ctrl+F5")));
         assert!(query.matches(&KeySequence::parse("Ctrl+F, Ctrl+G")));
+        assert!(!KeySequence::parse("Ctrl+F, Ctrl+G").matches(&query));
+        // One press of the same key, whether or not it takes Shift.
+        let plus = KeySequence::parse("Ctrl+Shift++");
+        assert!(plus.matches(&KeySequence::parse("Ctrl++")));
+        assert!(KeySequence::parse("Ctrl++").same_presses(&plus));
+        assert!(!KeySequence::parse("Ctrl+T").same_presses(&KeySequence::parse("Ctrl+Shift+T")));
     }
 
     #[test]

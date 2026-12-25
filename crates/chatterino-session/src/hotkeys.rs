@@ -74,13 +74,15 @@ pub const SPLIT_ACTIONS: &[&str] = &[
     "runCommand",
 ];
 
-/// The hotkeys of some categories.
+/// The hotkeys of some categories. Both Enter keys are one key in them.
 pub fn of_categories(hotkeys: &Hotkeys, categories: &[Category]) -> Vec<Hotkey> {
+    let hotkeys = hotkeys.all().iter();
     hotkeys
-        .all()
-        .iter()
         .filter(|h| categories.contains(&h.category))
-        .cloned()
+        .map(|h| Hotkey {
+            key_sequence: h.key_sequence.clone().normalized(),
+            ..h.clone()
+        })
         .collect()
 }
 
@@ -149,6 +151,8 @@ pub enum InputHotkey {
     Clear,
     SelectAll,
     SelectWord,
+    Undo,
+    Redo,
     /// `incremental-search-history <forward/backward> <loop/noloop>`.
     SearchHistory {
         backwards: bool,
@@ -156,8 +160,60 @@ pub enum InputHotkey {
     },
 }
 
+/// What a popup window hotkey asks for in a user card or a reply window
+/// (`UserInfoPopup`'s and `ReplyThreadPopup`'s `addShortcuts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PopupHotkey {
+    /// `delete`.
+    Close,
+    /// `scrollPage` with `up` or `down`.
+    ScrollPage {
+        up: bool,
+    },
+    Pin,
+    /// `execModeratorAction` with its arguments.
+    Moderate(Vec<String>),
+}
+
+fn popup_hotkey(hotkey: &Hotkey) -> Option<PopupHotkey> {
+    Some(match hotkey.action.as_str() {
+        "delete" => PopupHotkey::Close,
+        "scrollPage" => PopupHotkey::ScrollPage {
+            up: match hotkey.arguments.first()?.as_str() {
+                "up" => true,
+                "down" => false,
+                _ => return None,
+            },
+        },
+        "pin" => PopupHotkey::Pin,
+        "execModeratorAction" => PopupHotkey::Moderate(hotkey.arguments.clone()),
+        _ => return None,
+    })
+}
+
+/// The popup window hotkeys these windows have. The others (`reject`,
+/// `search`) mean nothing in them, and leave their keys alone.
+#[derive(Debug, Default)]
+pub struct PopupHotkeys {
+    pub user_card: Vec<Hotkey>,
+    pub reply_window: Vec<Hotkey>,
+}
+
+impl PopupHotkeys {
+    pub fn new(hotkeys: &Hotkeys) -> Self {
+        let mut user_card = of_categories(hotkeys, &[Category::PopupWindow]);
+        user_card.retain(|h| popup_hotkey(h).is_some());
+        let mut reply_window = user_card.clone();
+        reply_window.retain(|h| h.action != "execModeratorAction");
+        Self {
+            user_card,
+            reply_window,
+        }
+    }
+}
+
 /// What a message box hotkey asks for. `None` for one with a wrong
-/// argument, and for `undo` and `redo`: the boxes can't do them on request.
+/// argument.
 pub fn input_hotkey(hotkey: &Hotkey) -> Option<InputHotkey> {
     if hotkey.category != Category::SplitInput {
         return None;
@@ -191,6 +247,8 @@ pub fn input_hotkey(hotkey: &Hotkey) -> Option<InputHotkey> {
         "clear" => InputHotkey::Clear,
         "selectAll" => InputHotkey::SelectAll,
         "selectWord" => InputHotkey::SelectWord,
+        "undo" => InputHotkey::Undo,
+        "redo" => InputHotkey::Redo,
         "incremental-search-history" => InputHotkey::SearchHistory {
             backwards: arg(0) == Some("backward"),
             loop_around: arg(1) == Some("loop"),
@@ -222,9 +280,33 @@ pub struct Press<'a> {
 }
 
 impl Press<'_> {
-    /// Whether a text field would write it.
-    pub fn types_text(&self) -> bool {
-        !self.ctrl && !self.alt && (self.key.chars().count() == 1 || self.key == "Space")
+    /// Whether a text field uses it: it writes something, or edits.
+    fn is_for_text(&self) -> bool {
+        let editing = [
+            "Space",
+            "Backspace",
+            "Del",
+            "Return",
+            "Tab",
+            "Left",
+            "Right",
+            "Up",
+            "Down",
+            "Home",
+            "End",
+        ];
+        let clipboard = ["A", "C", "V", "X", "Y", "Z", "Ins"];
+        if self.alt {
+            return false;
+        }
+        editing.contains(&self.key)
+            || if self.ctrl {
+                clipboard
+                    .iter()
+                    .any(|key| self.key.eq_ignore_ascii_case(key))
+            } else {
+                self.key.chars().count() == 1
+            }
     }
 
     /// The press as a hotkey records it.
@@ -239,12 +321,6 @@ impl Press<'_> {
     }
 }
 
-/// Whether `key` is a sign (`|`, `+`), not a letter, digit or named key.
-pub fn is_sign(key: &str) -> bool {
-    let mut chars = key.chars();
-    chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none()
-}
-
 /// Whether a key press is `combo`. A sign typed with Shift is meant with
 /// and without the Shift written down, as Qt has it: Chatterino saves
 /// `Shift+|` or `|`, and zooming in is `Ctrl++`.
@@ -254,14 +330,6 @@ pub fn combo_matches(combo: &KeyCombo, press: Press) -> bool {
         && combo.alt == press.alt
         && (combo.shift == press.shift || press.shifted_sign && !combo.shift)
         && !combo.meta
-}
-
-/// The actions of the hotkeys a key press is.
-pub fn pressed(hotkeys: &[Hotkey], press: Press) -> Vec<WindowAction> {
-    match Sequence::default().press(hotkeys, press) {
-        Pressed::Hotkeys(found) => found.iter().filter_map(action_of).collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// Follows hotkeys of several key presses in a row (`Ctrl+K, Ctrl+T`), as
@@ -280,6 +348,15 @@ pub enum Pressed {
     Hotkeys(Vec<Hotkey>),
     /// It is a part of a longer one. Nothing else gets the key.
     Part,
+    Nothing,
+}
+
+/// What a key press is in a user card or a reply window.
+#[derive(Debug, PartialEq)]
+pub enum PressedInPopup {
+    Run(PopupHotkey),
+    /// Nothing, but it isn't for anyone else either.
+    Taken,
     Nothing,
 }
 
@@ -308,6 +385,86 @@ impl Sequence {
             Pressed::Part
         } else {
             Pressed::Nothing
+        }
+    }
+
+    /// Whether it waits for the next key of a hotkey.
+    pub fn has_begun(&self) -> bool {
+        self.at > 0
+    }
+
+    /// Forgets the keys pressed so far: the next one goes somewhere else.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The next key press in a window, and what it asks for. `None` leaves
+    /// it to others. Only zooming and scrolling go on while the key is
+    /// `held`.
+    pub fn press_in_window(
+        &mut self,
+        hotkeys: &[Hotkey],
+        press: Press,
+        held: bool,
+    ) -> Option<Vec<WindowAction>> {
+        if held {
+            let mut actions = Self::default().press_in_window(hotkeys, press, false)?;
+            actions.retain(|action| match action {
+                WindowAction::Zoom(_) => true,
+                WindowAction::Split(name, _) => name == "scrollPage",
+                _ => false,
+            });
+            return Some(actions);
+        }
+        match self.press(hotkeys, press) {
+            Pressed::Hotkeys(found) => Some(found.iter().filter_map(action_of).collect()),
+            Pressed::Part => Some(Vec::new()),
+            // Where `+` takes Shift, `Ctrl++` is also typed without it.
+            Pressed::Nothing if press.key == "=" => {
+                let plus = Press { key: "+", ..press };
+                let mut actions = Self::default().press_in_window(hotkeys, plus, false)?;
+                actions.retain(|action| matches!(action, WindowAction::Zoom(_)));
+                (!actions.is_empty()).then_some(actions)
+            }
+            Pressed::Nothing => None,
+        }
+    }
+
+    /// The next key press in a user card or a reply window. `typing`: one
+    /// of its text fields has the keys.
+    pub fn press_in_popup(
+        &mut self,
+        hotkeys: &[Hotkey],
+        press: Press,
+        held: bool,
+        typing: bool,
+    ) -> PressedInPopup {
+        if typing && press.is_for_text() {
+            self.reset();
+            return PressedInPopup::Nothing;
+        }
+        if held {
+            return match Self::default().press_in_popup(hotkeys, press, false, typing) {
+                PressedInPopup::Run(PopupHotkey::ScrollPage { up }) => {
+                    PressedInPopup::Run(PopupHotkey::ScrollPage { up })
+                }
+                PressedInPopup::Nothing => PressedInPopup::Nothing,
+                _ => PressedInPopup::Taken,
+            };
+        }
+        let found = match self.press(hotkeys, press) {
+            Pressed::Hotkeys(found) => found,
+            Pressed::Part => return PressedInPopup::Taken,
+            Pressed::Nothing => return PressedInPopup::Nothing,
+        };
+        let mut asked = found.iter().filter_map(popup_hotkey);
+        let first = asked.next();
+        match first {
+            // Nobody is timed out by a key that was meant for a text.
+            Some(PopupHotkey::Moderate(_)) if typing => PressedInPopup::Taken,
+            // Of several hotkeys on the same key Qt runs none.
+            Some(first) if asked.all(|other| other == first) => PressedInPopup::Run(first),
+            _ => PressedInPopup::Taken,
         }
     }
 
@@ -428,15 +585,108 @@ mod tests {
     }
 
     #[test]
-    fn popup_hotkeys_match_their_key() {
+    fn popup_hotkeys_of_cards_and_reply_windows() {
         let mut settings = chatterino_settings::Settings::in_memory();
-        let hotkeys = of_categories(&Hotkeys::load(&mut settings), &[Category::PopupWindow]);
-        let pressed = |press| match Sequence::default().press(&hotkeys, press) {
-            Pressed::Hotkeys(found) => found.into_iter().map(|h| h.action).collect(),
-            _ => Vec::new(),
+        let mut all = Hotkeys::load(&mut settings);
+        let mut add = |keys: &str, action: &str, args: &[&str]| {
+            let name = format!("{keys} {action}");
+            all.append(Hotkey::new(
+                Category::PopupWindow,
+                keys,
+                action,
+                args,
+                &name,
+            ));
         };
-        assert!(pressed(press("Esc", false, false)).contains(&"delete".to_owned()));
-        assert!(pressed(press("Esc", true, false)).is_empty());
+        add("Del", "execModeratorAction", &["1"]);
+        add("Ctrl+B", "execModeratorAction", &["ban"]);
+        add("F6", "pin", &[]);
+        add("!", "execModeratorAction", &["1"]);
+        add("Shift+!", "execModeratorAction", &["ban"]);
+        add("Ctrl+K, B", "execModeratorAction", &["ban"]);
+        let hotkeys = PopupHotkeys::new(&all);
+        let moderate = |arg: &str| PressedInPopup::Run(PopupHotkey::Moderate(vec![arg.to_owned()]));
+        let press_in =
+            |list, press, typing| Sequence::default().press_in_popup(list, press, false, typing);
+        let (escape, del) = (press("Esc", false, false), press("Del", false, false));
+        let ctrl_b = press("B", true, false);
+        let card = &hotkeys.user_card;
+        // The default Escape is also on "reject", which cards don't have.
+        for list in [card, &hotkeys.reply_window] {
+            let closed = press_in(list, escape, false);
+            assert_eq!(closed, PressedInPopup::Run(PopupHotkey::Close));
+        }
+        assert_eq!(press_in(card, del, false), moderate("1"));
+        assert_eq!(press_in(card, ctrl_b, false), moderate("ban"));
+        let in_thread = press_in(&hotkeys.reply_window, ctrl_b, false);
+        assert_eq!(in_thread, PressedInPopup::Nothing);
+        // Editing a text in the card moderates nobody.
+        assert_eq!(press_in(card, del, true), PressedInPopup::Nothing);
+        assert_eq!(press_in(card, ctrl_b, true), PressedInPopup::Taken);
+        let f6 = press("F6", false, false);
+        assert_eq!(
+            press_in(card, f6, true),
+            PressedInPopup::Run(PopupHotkey::Pin)
+        );
+        // One key press is either a timeout or a ban, or nothing.
+        let sign = Press {
+            shifted_sign: true,
+            ..press("!", false, true)
+        };
+        assert_eq!(press_in(card, sign, false), PressedInPopup::Taken);
+
+        // What is typed ends a hotkey that was begun.
+        let (k, b) = (press("K", true, false), press("B", false, false));
+        let mut sequence = Sequence::default();
+        let mut next = |press, typing| sequence.press_in_popup(card, press, false, typing);
+        assert_eq!(next(k, false), PressedInPopup::Taken);
+        assert_eq!(next(b, false), moderate("ban"));
+        assert_eq!(next(k, false), PressedInPopup::Taken);
+        assert_eq!(
+            next(press("A", false, false), true),
+            PressedInPopup::Nothing
+        );
+        assert_eq!(next(b, false), PressedInPopup::Nothing);
+        // A held key bans once.
+        let held = |press| Sequence::default().press_in_popup(card, press, true, false);
+        assert_eq!(held(ctrl_b), PressedInPopup::Taken);
+        let down = PressedInPopup::Run(PopupHotkey::ScrollPage { up: false });
+        assert_eq!(held(press("PgDown", false, false)), down);
+    }
+
+    #[test]
+    fn zooming_goes_on_while_the_key_is_held() {
+        let mut settings = chatterino_settings::Settings::in_memory();
+        let all = Hotkeys::load(&mut settings);
+        let hotkeys = of_categories(&all, &[Category::Window, Category::Split]);
+        let pressed = |press, held| Sequence::default().press_in_window(&hotkeys, press, held);
+        let zoom = |arg: &str| Some(vec![WindowAction::Zoom(Some(arg.to_owned()))]);
+        assert_eq!(pressed(press("-", true, false), true), zoom("out"));
+        assert_eq!(pressed(press("=", true, false), false), zoom("in"));
+        let new_tab = press("T", true, true);
+        assert_eq!(pressed(new_tab, false), Some(vec![WindowAction::NewTab]));
+        assert_eq!(pressed(new_tab, true), Some(Vec::new()));
+        assert_eq!(pressed(press("=", false, false), false), None);
+    }
+
+    #[test]
+    fn both_enter_keys_are_one() {
+        let mut settings = chatterino_settings::Settings::in_memory();
+        let mut all = Hotkeys::load(&mut settings);
+        all.append(Hotkey::new(
+            Category::Window,
+            "Alt+Enter",
+            "newTab",
+            &[],
+            "keypad",
+        ));
+        let hotkeys = of_categories(&all, &[Category::Window]);
+        let enter = Press {
+            alt: true,
+            ..press("Return", false, false)
+        };
+        let found = Sequence::default().press_in_window(&hotkeys, enter, false);
+        assert_eq!(found, Some(vec![WindowAction::NewTab]));
     }
 
     #[test]

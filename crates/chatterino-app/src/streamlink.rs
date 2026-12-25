@@ -34,7 +34,13 @@ pub struct Streamlink {
 impl Streamlink {
     /// Handles what was asked for since the last frame and shows the
     /// popups. Returns the system messages to add to the selected split.
-    pub fn show(&mut self, ctx: &egui::Context, settings: &Settings) -> Vec<String> {
+    /// `in_message_box`: one of the splits' boxes has the keyboard.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        settings: &Settings,
+        in_message_box: bool,
+    ) -> Vec<String> {
         let polled = session::poll(settings);
         for popup in polled.popups {
             self.next_id += 1;
@@ -66,13 +72,13 @@ impl Streamlink {
                 }
             }
         }
-        self.qualities_ui(ctx, settings);
-        self.errors_ui(ctx);
+        self.qualities_ui(ctx, settings, PopupKeys::new(ctx, in_message_box));
+        self.errors_ui(ctx, PopupKeys::new(ctx, in_message_box));
         polled.messages
     }
 
-    fn qualities_ui(&mut self, ctx: &egui::Context, settings: &Settings) {
-        let keys_for = keyboard_target(ctx, self.qualities.last().map(|p| p.id));
+    fn qualities_ui(&mut self, ctx: &egui::Context, settings: &Settings, keys: PopupKeys) {
+        let newest = self.qualities.last().map(|p| p.id);
         self.qualities.retain_mut(|popup| {
             let mut open = true;
             let mut choose = false;
@@ -101,13 +107,10 @@ impl Streamlink {
                         close |= ui.button("Cancel").clicked();
                     });
                     // `handleEnter` / `handleEscape`, for the newest
-                    // popup while no text field has the keyboard.
-                    if keys_for == Some(popup.id) {
-                        // Consumed, so one press acts on one popup.
-                        ui.input_mut(|i| {
-                            choose |= i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-                            close |= i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
-                        });
+                    // popup.
+                    if newest == Some(popup.id) {
+                        choose |= keys.pressed(ui, egui::Key::Enter);
+                        close |= keys.pressed(ui, egui::Key::Escape);
                     }
                 });
             if choose && let Some(quality) = popup.options.get(popup.selected) {
@@ -118,8 +121,8 @@ impl Streamlink {
         });
     }
 
-    fn errors_ui(&mut self, ctx: &egui::Context) {
-        let keys_for = keyboard_target(ctx, self.errors.last().map(|p| p.id));
+    fn errors_ui(&mut self, ctx: &egui::Context, keys: PopupKeys) {
+        let newest = self.errors.last().map(|p| p.id);
         self.errors.retain_mut(|popup| {
             let mut open = true;
             let mut close = false;
@@ -142,11 +145,9 @@ impl Streamlink {
                         ui.label(&popup.text);
                     }
                     close |= ui.button("OK").clicked();
-                    if keys_for == Some(popup.id) {
-                        ui.input_mut(|i| {
-                            close |= i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                                | i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
-                        });
+                    if newest == Some(popup.id) {
+                        close |= keys.pressed(ui, egui::Key::Enter);
+                        close |= keys.pressed(ui, egui::Key::Escape);
                     }
                 });
             open && !close
@@ -154,8 +155,30 @@ impl Streamlink {
     }
 }
 
-/// The popup that Enter and Escape go to: the newest, unless a text
-/// field (the split input, say) has the keyboard.
-fn keyboard_target(ctx: &egui::Context, newest: Option<u64>) -> Option<u64> {
-    newest.filter(|_| ctx.memory(|m| m.focused().is_none()))
+/// Which keys the popups get.
+#[derive(Clone, Copy)]
+struct PopupKeys {
+    enter: bool,
+    escape: bool,
+}
+
+impl PopupKeys {
+    /// Enter while no text field has the keyboard. A message box has no
+    /// use for Escape once its own hotkeys had it.
+    fn new(ctx: &egui::Context, in_message_box: bool) -> Self {
+        let enter = ctx.memory(|m| m.focused().is_none());
+        Self {
+            enter,
+            escape: enter || in_message_box,
+        }
+    }
+
+    /// Consumed, so one press acts on one popup.
+    fn pressed(self, ui: &egui::Ui, key: egui::Key) -> bool {
+        let wanted = match key {
+            egui::Key::Enter => self.enter,
+            _ => self.escape,
+        };
+        wanted && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+    }
 }

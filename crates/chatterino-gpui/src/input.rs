@@ -11,9 +11,9 @@ use std::rc::Rc;
 use chatterino_session::hotkeys::{InputHotkey, Pressed, Sequence, input_hotkey};
 use chatterino_settings::hotkeys::Hotkey;
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
+    Action, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlobalElementId, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId,
+    Focusable, GlobalElementId, InspectorElementId, KeyBinding, KeyDownEvent, Keystroke, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString,
     TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
     prelude::*, px, relative, size,
@@ -60,16 +60,20 @@ const KEY_CONTEXT: &str = "ChatInput";
 /// settings ([`ChatInput::hotkeys`]).
 const MESSAGE_BOX_CONTEXT: &str = "ChatInput MessageBox";
 
+/// Every input but the message boxes.
+const FIELD_CONTEXT: &str = "ChatInput && !MessageBox";
+
 /// What a [`ChatInput::masked`] input draws for each character.
 const MASK: char = '•';
 
 const CURSOR_WIDTH: Pixels = px(1.5);
 
-/// The input's keys. Call once, when the app starts.
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    let field = Some("ChatInput && !MessageBox");
-    cx.bind_keys([
+/// The keys that edit the text, the same in every input. Bindings come
+/// before all key listeners, and a message box's hotkeys come before
+/// these: it looks them up itself.
+fn editing_keys() -> Vec<KeyBinding> {
+    let context = Some(FIELD_CONTEXT);
+    vec![
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
         KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
@@ -90,12 +94,35 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-c", Copy, context),
         KeyBinding::new("ctrl-x", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
-        KeyBinding::new("enter", Send, field),
         KeyBinding::new("escape", Cancel, context),
         KeyBinding::new("tab", CompleteNext, context),
         KeyBinding::new("shift-tab", CompletePrevious, context),
-        KeyBinding::new("up", HistoryPrevious, field),
-        KeyBinding::new("down", HistoryNext, field),
+    ]
+}
+
+thread_local! {
+    static EDITING_KEYS: Vec<KeyBinding> = editing_keys();
+}
+
+/// The action of an editing key.
+fn editing_action(key: &Keystroke) -> Option<Box<dyn Action>> {
+    EDITING_KEYS.with(|keys| {
+        let key = std::slice::from_ref(key);
+        let mut keys = keys.iter();
+        let binding = keys.find(|binding| binding.match_keystrokes(key) == Some(false))?;
+        Some(binding.action().boxed_clone())
+    })
+}
+
+/// The input's keys. Call once, when the app starts.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(FIELD_CONTEXT);
+    cx.bind_keys(editing_keys());
+    // A message box has hotkeys for these.
+    cx.bind_keys([
+        KeyBinding::new("enter", Send, context),
+        KeyBinding::new("up", HistoryPrevious, context),
+        KeyBinding::new("down", HistoryNext, context),
     ]);
 }
 
@@ -157,6 +184,9 @@ pub struct ChatInput {
     /// fields, whose keys are fixed.
     pub hotkeys: Option<Rc<[Hotkey]>>,
     sequence: Sequence,
+    /// A reply window's message box: always the same reply, and Escape is
+    /// the window's.
+    in_thread: bool,
     /// `messageOverflow`: text past this many characters is drawn in
     /// the color (Highlight), or can't be typed (Prevent).
     pub limit: Option<(usize, Rgba)>,
@@ -187,6 +217,7 @@ impl ChatInput {
             enter_accepts: false,
             hotkeys: None,
             sequence: Sequence::default(),
+            in_thread: false,
             limit: None,
             prevent_overflow: false,
             moved: false,
@@ -202,6 +233,14 @@ impl ChatInput {
         Self {
             hotkeys: Some(hotkeys),
             ..Self::new(colors, cx)
+        }
+    }
+
+    /// A reply window's message box.
+    pub fn thread_box(colors: InputColors, hotkeys: Rc<[Hotkey]>, cx: &mut Context<Self>) -> Self {
+        Self {
+            in_thread: true,
+            ..Self::message_box(colors, hotkeys, cx)
         }
     }
 
@@ -342,7 +381,7 @@ impl ChatInput {
         cx.emit(Submit(text));
     }
 
-    /// A key of a message box that isn't plain editing.
+    /// A key of a message box: a hotkey, or one that edits.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hotkeys) = self.hotkeys.clone() else {
             return;
@@ -351,10 +390,11 @@ impl ChatInput {
         // The list sees the keys first, and hotkeys wait until it closes
         // (`SplitInput::eventFilter`).
         if self.enter_accepts {
+            self.sequence.reset();
             match key {
                 "enter" => self.key(InputEvent::Accept, cx),
                 "up" | "down" => self.key(InputEvent::History(key == "up"), cx),
-                _ => return,
+                _ => return self.editing_key(event, window, cx),
             }
             cx.stop_propagation();
             return;
@@ -363,14 +403,38 @@ impl ChatInput {
             .map(|key| self.sequence.press_in_box(&hotkeys, key.press()));
         match pressed {
             Some(Pressed::Hotkeys(found)) => {
-                if let Some(hotkey) = found.iter().find_map(input_hotkey) {
-                    self.run_hotkey(hotkey, event.is_held, window, cx);
+                let asked: Vec<InputHotkey> = found.iter().filter_map(input_hotkey).collect();
+                match asked.iter().find(|hotkey| self.has_use_for(hotkey)) {
+                    Some(hotkey) => self.run_hotkey(*hotkey, event.is_held, window, cx),
+                    None if asked.is_empty() => {}
+                    None => return self.editing_key(event, window, cx),
                 }
             }
             Some(Pressed::Part) => {}
+            Some(Pressed::Nothing) | None => return self.editing_key(event, window, cx),
+        }
+        cx.stop_propagation();
+    }
+
+    fn has_use_for(&self, hotkey: &InputHotkey) -> bool {
+        let about_replies = matches!(
+            hotkey,
+            InputHotkey::CancelReply | InputHotkey::SelectReplyTarget { .. }
+        );
+        !(self.in_thread && about_replies)
+    }
+
+    /// The keys of a message box that no hotkey is on.
+    fn editing_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if self.in_thread && key == "escape" {
+            return;
+        }
+        match editing_action(&event.keystroke) {
+            Some(action) => window.dispatch_action(action, cx),
             // Without a hotkey, Enter types nothing.
-            _ if key == "enter" => {}
-            _ => return,
+            None if key == "enter" => {}
+            None => return,
         }
         cx.stop_propagation();
     }
@@ -406,9 +470,11 @@ impl ChatInput {
             InputHotkey::Paste => window.dispatch_action(Box::new(Paste), cx),
             InputHotkey::Clear => self.edit(window, cx, |e| e.set("", 0)),
             InputHotkey::SelectAll => self.edit(window, cx, Editor::select_all),
-            InputHotkey::SelectWord => {}
-            // This box has no history search.
-            InputHotkey::SearchHistory { .. } => {}
+            InputHotkey::SelectWord => {
+                self.edit(window, cx, |e| e.select_word(e.cursor()));
+            }
+            // This box has none of these.
+            InputHotkey::Undo | InputHotkey::Redo | InputHotkey::SearchHistory { .. } => {}
         }
     }
 
@@ -579,6 +645,10 @@ impl Render for ChatInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.moved) {
             window.invalidate_character_coordinates();
+        }
+        // The next key of a hotkey isn't typed here any more.
+        if !(self.focus.is_focused(window) && window.is_window_active()) {
+            self.sequence.reset();
         }
         fn on<A: gpui::Action>(
             cx: &mut Context<ChatInput>,

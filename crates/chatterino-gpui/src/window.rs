@@ -761,20 +761,11 @@ impl ChatWindow {
                 let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
                     this.input_event(id, *event, cx);
                 });
-                // Escape closes the menu and ends an inline reply.
+                // Escape, when no hotkey is on it.
                 let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
                     this.menu = None;
-                    // Escape closes the completion list first.
-                    if this.close_popup(id, cx) {
-                        return;
-                    }
-                    // Escape closes the emote picker before it ends a reply.
-                    if this.picker.as_ref().is_some_and(|p| p.split == id) {
-                        this.close_emote_picker(cx);
-                        return;
-                    }
-                    if this.hotkeys.escape_ends_reply() {
-                        this.set_reply(id, None, cx);
+                    if !this.close_popup(id, cx) {
+                        this.close_picker_of(id, cx);
                     }
                 });
                 typing::SplitInput::new(input, [sent, keys, cancelled])

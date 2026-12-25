@@ -126,6 +126,19 @@ fn set_top(list: &ListState, top: f32) {
     list.set_offset_from_scrollbar(point(px(0.0), -px(top)));
 }
 
+/// How far the "scrollPage" hotkey goes (`ChannelView::scrollUpdateRequested`):
+/// a page minus a line.
+pub(super) fn page(list: &ListState, up: bool) -> f32 {
+    let page = f32::from(list.viewport_bounds().size.height) - 20.0;
+    if up { -page } else { page }
+}
+
+/// A page of a list with no [`Wheel`].
+pub(super) fn scroll_page(list: &ListState, up: bool) {
+    let max = f32::from(list.max_offset_for_scrollbar().y);
+    set_top(list, (top(list) + page(list, up)).clamp(0.0, max.max(0.0)));
+}
+
 /// One frame of the animation; schedules the next while moving.
 fn step(
     state: Rc<RefCell<WheelState>>,

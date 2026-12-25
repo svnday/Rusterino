@@ -1,12 +1,10 @@
-//! Zoom (the `uiScale` setting; Ctrl + / Ctrl - / Ctrl 0, the "zoom"
-//! hotkey and Ctrl+wheel change it): scales the chat's text and images,
+//! Zoom (the `uiScale` setting; the "zoom" hotkeys and Ctrl+wheel change
+//! it): scales the chat's text and images,
 //! the tabs, the title bar and what is above each chat (its header,
 //! pinned message and polls).
 
 use chatterino_settings::{ZOOM_STEP, clamped_ui_scale, wheel_zoom_step, zoom_ui};
-use gpui::{
-    Context, DispatchPhase, IntoElement, KeyDownEvent, Pixels, ScrollEvent, Styled, canvas, px,
-};
+use gpui::{Context, DispatchPhase, IntoElement, Pixels, ScrollEvent, Styled, canvas, px};
 
 use super::ChatWindow;
 
@@ -30,21 +28,6 @@ impl ChatWindow {
             Some("reset") => self.zoom_by(None, cx),
             _ => {}
         }
-    }
-
-    /// Ctrl and `=`/`+`, `-` or `0`.
-    pub(super) fn zoom_keys(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let m = &event.keystroke.modifiers;
-        if !m.control || m.alt || m.platform {
-            return false;
-        }
-        match event.keystroke.key.as_str() {
-            "=" | "+" => self.zoom_by(Some(ZOOM_STEP), cx),
-            "-" => self.zoom_by(Some(-ZOOM_STEP), cx),
-            "0" => self.zoom_by(None, cx),
-            _ => return false,
-        }
-        true
     }
 
     /// `BaseWindow::wheelEvent`: Ctrl+wheel anywhere in the window zooms,

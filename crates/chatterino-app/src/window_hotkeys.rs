@@ -5,17 +5,15 @@
 use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys};
 use eframe::egui;
 
-use chatterino_session::hotkeys::{self, Press};
 pub use chatterino_session::hotkeys::{SPLIT_ACTIONS, WindowAction};
+use chatterino_session::hotkeys::{Sequence, of_categories};
 
-use crate::settings_dialog::hotkeys::press_of;
+use crate::settings_dialog::hotkeys::take_presses;
 
-/// The window hotkeys that are bound to one key press.
+/// The window and split hotkeys this renderer can do.
 pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
-    hotkeys
-        .all()
-        .iter()
-        .filter(|h| h.key_sequence.0.len() == 1)
+    of_categories(hotkeys, &[Category::Window, Category::Split])
+        .into_iter()
         .filter(|h| match h.category {
             Category::Window => matches!(
                 h.action.as_str(),
@@ -46,34 +44,39 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
             }
             _ => false,
         })
-        .cloned()
         .collect()
 }
 
-/// The actions whose key was pressed this frame. Zooming goes on while its
-/// key is held.
-pub fn pressed(ctx: &egui::Context, hotkeys: &[Hotkey]) -> Vec<WindowAction> {
-    ctx.input(|i| {
-        let mut out = Vec::new();
-        for event in &i.events {
-            let held = matches!(event, egui::Event::Key { repeat: true, .. });
-            if let Some(press) = press_of(event) {
-                let mut actions = actions_of(hotkeys, press);
-                actions.retain(|action| !held || matches!(action, WindowAction::Zoom(_)));
-                out.append(&mut actions);
-            }
+/// Takes the hotkeys pressed this frame out of the input. Shortcuts come
+/// before the text boxes in Qt, so call it before anything is drawn. The
+/// hotkeys of a split only count when there is one for them (`split`).
+pub fn take(
+    ctx: &egui::Context,
+    hotkeys: &[Hotkey],
+    sequence: &mut Sequence,
+    split: bool,
+) -> Vec<WindowAction> {
+    let mut actions = Vec::new();
+    ctx.input_mut(|i| {
+        if !i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::Key { .. }))
+        {
+            return;
         }
-        out
-    })
-}
-
-fn actions_of(hotkeys: &[Hotkey], press: Press) -> Vec<WindowAction> {
-    let mut actions = hotkeys::pressed(hotkeys, press);
-    // Where `+` takes Shift, `Ctrl++` is also typed without it.
-    if actions.is_empty() && press.key == "=" {
-        actions = hotkeys::pressed(hotkeys, Press { key: "+", ..press });
-        actions.retain(|action| matches!(action, WindowAction::Zoom(_)));
-    }
+        let hotkeys: Vec<Hotkey> = hotkeys
+            .iter()
+            .filter(|h| split || h.category != Category::Split)
+            .cloned()
+            .collect();
+        take_presses(&mut i.events, |press, held| {
+            let pressed = sequence.press_in_window(&hotkeys, press, held);
+            let taken = pressed.is_some();
+            actions.extend(pressed.into_iter().flatten());
+            taken
+        });
+    });
     actions
 }
 
@@ -100,7 +103,9 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| actions = pressed(ui.ctx(), hotkeys));
+            let mut out = ctx.run_ui(input, |ui| {
+                actions = take(ui.ctx(), hotkeys, &mut Sequence::default(), true);
+            });
             out.textures_delta.clear();
         }
         actions
@@ -147,5 +152,57 @@ mod tests {
         for key in [Key::F, Key::P, Key::Plus, Key::Equals] {
             assert_eq!(pressed(key, ctrl), []);
         }
+    }
+
+    #[test]
+    fn a_hotkey_types_nothing_and_can_have_two_keys() {
+        let mut settings = Settings::in_memory();
+        let mut saved = Hotkeys::load(&mut settings);
+        let two = Hotkey::new(Category::Window, "Ctrl+J, T", "newTab", &[], "two keys");
+        saved.append(two);
+        let hotkeys = load(&saved);
+        let event = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let key = |key, modifiers| event(key, true, modifiers);
+        let text = |text: &str| egui::Event::Text(text.to_owned());
+        let ctrl = Modifiers::COMMAND | Modifiers::CTRL;
+        let mut sequence = Sequence::default();
+        let ctx = egui::Context::default();
+        let mut frame = |events, split| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let (mut actions, mut left) = (Vec::new(), Vec::new());
+            let mut out = ctx.run_ui(input, |ui| {
+                actions = take(ui.ctx(), &hotkeys, &mut sequence, split);
+                left = ui.input(|i| i.events.clone());
+            });
+            out.textures_delta.clear();
+            let up = egui::RawInput {
+                events: [Key::X, Key::J, Key::T]
+                    .map(|key| event(key, false, Modifiers::NONE))
+                    .to_vec(),
+                ..Default::default()
+            };
+            ctx.run_ui(up, |_| {}).textures_delta.clear();
+            (actions, left)
+        };
+        // Alt+X makes a clip, where a split has the keys.
+        let alt_x = vec![key(Key::X, Modifiers::ALT), text("x")];
+        let clip = WindowAction::Split("createClip".to_owned(), Vec::new());
+        assert_eq!(frame(alt_x.clone(), true), (vec![clip], Vec::new()));
+        assert_eq!(frame(alt_x.clone(), false), (Vec::new(), alt_x));
+
+        assert_eq!(frame(vec![key(Key::J, ctrl)], true), Default::default());
+        let t = vec![key(Key::T, Modifiers::NONE), text("t")];
+        let done = (vec![WindowAction::NewTab], Vec::new());
+        assert_eq!(frame(t.clone(), true), done);
+        assert_eq!(frame(t.clone(), true), (Vec::new(), t));
     }
 }
