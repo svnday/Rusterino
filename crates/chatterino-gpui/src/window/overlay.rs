@@ -42,6 +42,13 @@ pub(super) struct Overlays {
     pointer: Option<Point<Pixels>>,
 }
 
+impl Overlays {
+    /// The splits that have an overlay.
+    pub(super) fn splits(&self) -> Vec<SplitId> {
+        self.open.iter().map(|overlay| overlay.split).collect()
+    }
+}
+
 struct Overlay {
     split: SplitId,
     /// The channel, as the split last showed it.
@@ -114,6 +121,7 @@ impl ChatWindow {
             fade: None,
             handle: None,
         });
+        self.report_shown_channels();
         let app = cx.entity();
         let opened = cx.open_window(options, move |window, cx| {
             cx.new(|cx| OverlayWindow::new(split, app, window, cx))

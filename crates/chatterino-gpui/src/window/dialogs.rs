@@ -236,6 +236,7 @@ impl ChatWindow {
                 dialog,
             },
         );
+        self.report_shown_channels();
         // A rounded window has a transparent margin around its panel.
         let pad = if rounded {
             2.0 * super::rounded_popup::MARGIN

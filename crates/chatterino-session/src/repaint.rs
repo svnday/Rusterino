@@ -29,12 +29,26 @@ impl Repaint {
 
     /// Says which channels are on screen now (any letter case), or `None`
     /// if that isn't known, so that all of them count.
+    ///
+    /// Chat that arrived in a hidden channel may still be waiting for its
+    /// late wake, so a channel that comes on screen wakes the UI now.
     pub fn set_shown_channels(&self, channels: Option<HashSet<String>>) {
-        let channels =
+        let channels: Option<HashSet<String>> =
             channels.map(|set| set.into_iter().map(|c| c.to_ascii_lowercase()).collect());
-        let same = self.shown.read().is_ok_and(|shown| *shown == channels);
-        if !same && let Ok(mut shown) = self.shown.write() {
+        let appeared = {
+            let Ok(mut shown) = self.shown.write() else {
+                return;
+            };
+            let appeared = match (shown.as_ref(), channels.as_ref()) {
+                (None, _) => false,
+                (Some(_), None) => true,
+                (Some(before), Some(now)) => !now.is_subset(before),
+            };
             *shown = channels;
+            appeared
+        };
+        if appeared {
+            self.request_repaint();
         }
     }
 
@@ -95,5 +109,32 @@ mod tests {
         assert!(!repaint.shows_channel("xqc"));
         repaint.set_shown_channels(None);
         assert!(repaint.shows_channel("xqc"));
+    }
+
+    #[test]
+    fn a_channel_that_comes_on_screen_draws_at_once() {
+        let wakes = Arc::new(Mutex::new(0));
+        let repaint = {
+            let wakes = wakes.clone();
+            Repaint::new(move |after| {
+                assert_eq!(after, None);
+                *wakes.lock().unwrap() += 1;
+            })
+        };
+        let show = |names: &[&str]| {
+            repaint.set_shown_channels(Some(names.iter().map(|&n| n.to_owned()).collect()));
+            std::mem::take(&mut *wakes.lock().unwrap())
+        };
+        // Everything counted as shown so far: nothing was held back.
+        assert_eq!(show(&["forsen", "xqc"]), 0);
+        assert_eq!(show(&["Forsen", "xqc"]), 0);
+        assert_eq!(show(&["forsen"]), 0);
+        assert_eq!(show(&["forsen", "xqc"]), 1);
+        assert_eq!(show(&["pajlada"]), 1);
+        assert_eq!(show(&["pajlada"]), 0);
+        repaint.set_shown_channels(None);
+        assert_eq!(std::mem::take(&mut *wakes.lock().unwrap()), 1);
+        repaint.set_shown_channels(None);
+        assert_eq!(*wakes.lock().unwrap(), 0);
     }
 }
