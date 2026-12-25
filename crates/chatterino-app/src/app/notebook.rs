@@ -11,6 +11,7 @@ use chatterino_core::notebook_layout::{
 use chatterino_core::platform::Platform;
 use chatterino_core::tab_groups::{self, Drag, StripItem};
 use chatterino_core::tab_highlight::HighlightState;
+use chatterino_session::tab_group_colors;
 use chatterino_settings::enums::{
     NotebookTabLocation, NotebookTabVisibility, TabGroupLabel, TabStyle,
 };
@@ -1311,9 +1312,7 @@ impl ChatterinoApp {
                 });
             }
             Event::GroupColor(name, color) => {
-                let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-                let new = tab_groups::with_group_color(&saved, &name, color);
-                self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
+                tab_group_colors::set(&mut self.session.settings, &name, color);
             }
             Event::TogglePin(uid) => {
                 if let Some(index) = self.tab_index_of(uid) {
@@ -1585,10 +1584,8 @@ impl ChatterinoApp {
                                 &from,
                                 &rename.text,
                             ) {
-                                let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-                                let new =
-                                    tab_groups::rename_group_color(&saved, &from, &rename.text);
-                                self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
+                                let settings = &mut self.session.settings;
+                                tab_group_colors::rename(settings, &from, &rename.text);
                                 if self.notebook.expanded.remove(&from) {
                                     let to = rename.text.trim().to_owned();
                                     self.notebook.expanded.insert(to);

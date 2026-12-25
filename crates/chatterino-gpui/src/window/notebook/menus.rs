@@ -5,6 +5,7 @@
 
 use chatterino_core::notebook::{self as nb, CloseScope};
 use chatterino_core::tab_groups;
+use chatterino_session::tab_group_colors;
 use chatterino_settings::enums::NotebookTabVisibility;
 use chatterino_settings::keys;
 use gpui::{Context, Pixels, Point};
@@ -381,9 +382,7 @@ impl ChatWindow {
     }
 
     fn set_group_color(&mut self, name: &str, color: Option<&str>, cx: &mut Context<Self>) {
-        let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-        let new = tab_groups::with_group_color(&saved, name, color);
-        self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
+        tab_group_colors::set(&mut self.session.settings, name, color);
         cx.notify();
     }
 
@@ -568,9 +567,7 @@ impl ChatWindow {
         };
         let window = self.window().uid.0;
         if tab_groups::rename_group(&mut self.window_mut().tabs, &from, text) {
-            let saved = self.session.settings.get(&keys::TAB_GROUP_COLORS);
-            let new = tab_groups::rename_group_color(&saved, &from, text);
-            self.session.settings.set(&keys::TAB_GROUP_COLORS, new);
+            tab_group_colors::rename(&mut self.session.settings, &from, text);
             if let Some(expanded) = self.notebook.expanded.get_mut(&window)
                 && expanded.remove(&from)
             {

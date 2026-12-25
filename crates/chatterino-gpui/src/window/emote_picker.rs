@@ -233,9 +233,10 @@ impl ChatWindow {
         if let Some(channel) = self.split_channel(split) {
             emote_popup::toggle_favourite(&mut favourites, channel, name);
         }
+        // Cancel in the settings, if they are open, doesn't undo it.
         self.session
             .settings
-            .set(&keys::FAVOURITE_EMOTES, favourites);
+            .change_for_good(|s| s.set(&keys::FAVOURITE_EMOTES, favourites.clone()));
         if let Some(picker) = &mut self.picker {
             picker.unsaved = true;
         }
