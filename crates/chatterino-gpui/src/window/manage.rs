@@ -5,6 +5,7 @@
 
 use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
 use chatterino_core::platform::{Platform, split_key};
+use chatterino_core::{notebook as nb, tab_groups};
 use chatterino_session::add_chat;
 use chatterino_session::room_modes::RoomMode;
 use chatterino_session::youtube::Tone;
@@ -95,20 +96,18 @@ pub(super) fn add_tab(window: &mut layout::Window, id: SplitId, channel: &str) {
     window.tabs.push(tab);
 }
 
-/// Closes a window's tab at `index`. One tab always stays; the tab that
-/// takes the closed one's place is selected.
-pub(super) fn close_tab(window: &mut layout::Window, index: usize) {
+/// Closes a window's tab at `index`. One tab always stays; the next of the
+/// `visible` tabs is selected, else the previous one.
+fn close_tab(window: &mut layout::Window, index: usize, visible: &[bool]) {
     if index >= window.tabs.len() {
         return;
     }
-    let was_selected = window.tabs.remove(index).selected;
-    // A group left with one tab ends.
-    chatterino_core::tab_groups::dissolve_lone_groups(&mut window.tabs);
+    let next = nb::selection_after_remove(visible, index).unwrap_or(0);
+    let was_selected = tab_groups::remove_tab(&mut window.tabs, index).selected;
     if window.tabs.is_empty() {
         window.tabs.push(Tab::new(SplitTree::default()));
     }
     if was_selected || !window.tabs.iter().any(|tab| tab.selected) {
-        let next = index.min(window.tabs.len() - 1);
         for (i, tab) in window.tabs.iter_mut().enumerate() {
             tab.selected = i == next;
         }
@@ -117,6 +116,11 @@ pub(super) fn close_tab(window: &mut layout::Window, index: usize) {
 
 impl ChatWindow {
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        // One docked over a browser shows its one split and no tabs.
+        let adds = matches!(kind, PromptKind::NewTab | PromptKind::AddSplit(_));
+        if adds && self.window().docked.is_some() {
+            return;
+        }
         self.menu = None;
         // Splits get the full channel picker.
         match kind {
@@ -296,10 +300,9 @@ impl ChatWindow {
 
     pub(super) fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
         match kind {
-            PromptKind::NewTab => {
-                let id = self.session.ids.next_id();
-                add_tab(self.window_mut(), id, channel);
-            }
+            PromptKind::NewTab => self.add_channel_tab(channel),
+            // An `AttachedWindow` holds one split.
+            PromptKind::AddSplit(_) if self.window().docked.is_some() => {}
             PromptKind::AddSplit(relative) => {
                 let id = self.session.ids.next_id();
                 // Typing goes to the new split.
@@ -334,17 +337,35 @@ impl ChatWindow {
         }
     }
 
+    /// A new tab showing `channel` in the current window. One docked over a
+    /// browser has no tabs: the main window gets it.
+    pub(super) fn add_channel_tab(&mut self, channel: &str) {
+        let id = self.session.ids.next_id();
+        let window = match self.window().docked {
+            Some(_) => self.session.layout.main_window_mut(),
+            None => self.window_mut(),
+        };
+        add_tab(window, id, channel);
+    }
+
+    /// Takes a tab out of the current window. `layout_changed` comes after
+    /// the last one.
+    pub(super) fn remove_tab(&mut self, index: usize) {
+        let visible = self.visible_tabs();
+        close_tab(self.window_mut(), index, &visible);
+    }
+
     pub(super) fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        close_tab(self.window_mut(), index);
+        // One docked over a browser keeps its split.
+        if self.window().docked.is_some() {
+            return;
+        }
+        self.remove_tab(index);
         self.layout_changed(cx);
     }
 
     pub(super) fn close_split(&mut self, id: SplitId, cx: &mut Context<Self>) {
-        for window in &mut self.session.layout.windows {
-            for tab in &mut window.tabs {
-                tab.splits.remove(id);
-            }
-        }
+        self.session.layout.close_split(id);
         self.layout_changed(cx);
     }
 
@@ -363,6 +384,7 @@ impl ChatWindow {
             .collect();
         self.splits.retain(|id, _| alive.contains(id));
         self.inputs.retain(|id, _| alive.contains(id));
+        self.last_used.retain(|_, id| alive.contains(id));
         self.session.sync_channels(std::iter::empty());
         self.session.save_layout();
         self.focus_input = true;
@@ -584,10 +606,10 @@ mod tests {
     #[test]
     fn closing_the_selected_tab_selects_its_neighbour() {
         let (mut layout, _) = layout();
-        close_tab(layout.main_window_mut(), 0);
+        close_tab(layout.main_window_mut(), 0, &[true; 2]);
         assert_eq!(titles(&mut layout), [("two".to_owned(), true)]);
         // The last tab is replaced by an empty one.
-        close_tab(layout.main_window_mut(), 0);
+        close_tab(layout.main_window_mut(), 0, &[true]);
         let tabs = &layout.main_window_mut().tabs;
         assert_eq!(tabs.len(), 1);
         assert!(tabs[0].selected);
@@ -597,9 +619,33 @@ mod tests {
     #[test]
     fn closing_another_tab_keeps_the_selection() {
         let (mut layout, _) = layout();
-        close_tab(layout.main_window_mut(), 1);
+        close_tab(layout.main_window_mut(), 1, &[true; 2]);
         assert_eq!(titles(&mut layout), [("one".to_owned(), true)]);
-        close_tab(layout.main_window_mut(), 5);
+        close_tab(layout.main_window_mut(), 5, &[true]);
         assert_eq!(layout.main_window_mut().tabs.len(), 1);
+    }
+
+    #[test]
+    fn closing_the_selected_tab_skips_hidden_ones() {
+        let (mut layout, mut ids) = layout();
+        add_tab(layout.main_window_mut(), ids.next_id(), "three");
+        let window = layout.main_window_mut();
+        window.tabs[2].selected = false;
+        window.tabs[0].selected = true;
+        // "two" is offline and only live tabs show.
+        close_tab(window, 0, &[true, false, true]);
+        assert_eq!(
+            titles(&mut layout),
+            [("two".to_owned(), false), ("three".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn closing_a_tab_leaves_other_groups() {
+        let (mut layout, _) = layout();
+        let window = layout.main_window_mut();
+        window.tabs[0].group = Some("new".to_owned());
+        close_tab(window, 1, &[true; 2]);
+        assert_eq!(window.tabs[0].group.as_deref(), Some("new"));
     }
 }

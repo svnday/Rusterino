@@ -475,7 +475,7 @@ impl ChatWindow {
         let Some(drag) = &self.notebook.drag else {
             return;
         };
-        if drag.window != window_uid {
+        if drag.window != window_uid || self.tabs_locked() {
             return;
         }
         let x = event.position.x.as_f32() - rect.x;

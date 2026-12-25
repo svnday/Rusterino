@@ -8,10 +8,13 @@ use std::time::{Duration, Instant};
 
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
-use chatterino_core::layout::{Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout};
+use chatterino_core::layout::{
+    Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout, WindowUid,
+};
 use chatterino_core::paths::Paths;
 use chatterino_core::platform::{Platform, split_key};
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
+use chatterino_core::tab_groups;
 use chatterino_core::user_data::UserDataStore;
 use chatterino_core::{Channel, ChatState, Message, WHISPERS_CHANNEL};
 use chatterino_providers::twitch::HelixAuth;
@@ -766,6 +769,27 @@ impl Session {
             }
         }
         notice
+    }
+
+    /// Forgets the colors of tab groups that ended. Called before a group
+    /// can start, as it may get the name of an ended one.
+    pub fn forget_ended_group_colors(&mut self) {
+        crate::tab_group_colors::forget_ended(&mut self.settings, &self.layout.windows);
+    }
+
+    /// Renames a window's tab group and gives its color the new name.
+    /// Returns whether that changed anything.
+    pub fn rename_tab_group(&mut self, window: WindowUid, from: &str, to: &str) -> bool {
+        self.forget_ended_group_colors();
+        let Some(index) = self.layout.index_of(window) else {
+            return false;
+        };
+        let windows = &mut self.layout.windows;
+        if !tab_groups::rename_group(&mut windows[index].tabs, from, to) {
+            return false;
+        }
+        crate::tab_group_colors::rename(&mut self.settings, from, to, windows);
+        true
     }
 
     /// `WindowManager::save`, whenever the layout changed.

@@ -205,6 +205,18 @@ pub fn neighbor(passes: &[bool], current: usize, forward: bool) -> Option<usize>
     None
 }
 
+/// The `openTab` hotkey's `next`, `previous`, `last` or number from 0
+/// (`Notebook::selectLastTab`, `selectVisibleIndex`): only the tabs the
+/// filter lets through count.
+pub fn hotkey_tab(passes: &[bool], current: usize, target: &str) -> Option<usize> {
+    let mut passing = (0..passes.len()).filter(|&i| passes[i]);
+    match target {
+        "next" | "previous" => neighbor(passes, current, target == "next"),
+        "last" => passing.next_back(),
+        n => passing.nth(n.parse().ok()?),
+    }
+}
+
 /// `SplitContainer::refreshTabLiveStatus`: live when a split's channel is
 /// live; rerun when one is a rerun and none is live (a rerun also counts
 /// as live, so it is skipped).
@@ -272,6 +284,20 @@ mod tests {
         assert_eq!(neighbor(&passes, 0, false), Some(2));
         assert_eq!(neighbor(&[true], 0, true), None);
         assert_eq!(neighbor(&[true, false], 0, true), None);
+    }
+
+    #[test]
+    fn hotkeys_count_only_the_tabs_that_pass() {
+        let passes = [true, false, true, false];
+        assert_eq!(hotkey_tab(&passes, 0, "next"), Some(2));
+        assert_eq!(hotkey_tab(&passes, 0, "previous"), Some(2));
+        assert_eq!(hotkey_tab(&passes, 0, "last"), Some(2));
+        assert_eq!(hotkey_tab(&passes, 0, "0"), Some(0));
+        assert_eq!(hotkey_tab(&passes, 0, "1"), Some(2));
+        assert_eq!(hotkey_tab(&passes, 0, "2"), None);
+        assert_eq!(hotkey_tab(&passes, 0, "x"), None);
+        assert_eq!(hotkey_tab(&[false], 0, "last"), None);
+        assert_eq!(hotkey_tab(&[true; 3], 0, "last"), Some(2));
     }
 
     #[test]

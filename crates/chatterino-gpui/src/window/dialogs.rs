@@ -73,9 +73,9 @@ pub(super) enum Request {
 pub(super) struct Dialogs {
     pub(super) open: HashMap<u64, OpenDialog>,
     pub(super) requested: Vec<Request>,
-    /// The quick switcher, when open (drawn in the main window).
+    /// The quick switcher, when open (drawn over a chat window).
     pub(super) switcher: Option<super::quick_switcher::QuickSwitcher>,
-    /// The channel picker, when open (drawn in the main window).
+    /// The channel picker, when open (drawn over a chat window).
     pub(super) picker: Option<super::channel_picker::ChannelPicker>,
     next_id: u64,
     /// `UserCards.size`: the size of the user card last drawn, which new
@@ -84,6 +84,12 @@ pub(super) struct Dialogs {
 }
 
 impl Dialogs {
+    /// A chat window closed: what was drawn over it goes too.
+    pub(super) fn forget_window(&mut self, uid: u64) {
+        self.switcher.take_if(|switcher| switcher.window == uid);
+        self.picker.take_if(|picker| picker.window == uid);
+    }
+
     pub(super) fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
