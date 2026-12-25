@@ -60,7 +60,12 @@ pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) ->
             continue;
         };
         tracing::warn!("{}: {error}; using {}", path.display(), copy.display());
-        if let Err(err) = save(path, &text, |_| false) {
+        let put_in_place = if copy == temporary(path) {
+            finish_save(path, missing)
+        } else {
+            save(path, &text, |_| false)
+        };
+        if let Err(err) = put_in_place {
             tracing::warn!("could not replace {}: {err}", path.display());
         }
         return Loaded::Found(value);
@@ -91,10 +96,21 @@ pub fn save(path: &Path, text: &str, is_good: impl Fn(&str) -> bool) -> io::Resu
     match old {
         Err(err) if is_missing(&err) => {}
         Ok(old) if is_good(&old) && !was_unopened(path) => back_up(path),
-        _ => {
-            let kept = keep_aside(path)?;
-            tracing::warn!("{} is kept as {}", path.display(), kept.display());
-        }
+        _ => keep_aside(path)?,
+    }
+    rename(&tmp, path)?;
+    mark_unopened(path, false);
+    Ok(())
+}
+
+/// Puts the text of a save that was cut off (`.tmp`) in the file's place.
+/// Writing it again would empty the only good copy first.
+fn finish_save(path: &Path, missing: bool) -> io::Result<()> {
+    let tmp = temporary(path);
+    // An older version wrote it without waiting for the disk.
+    fs::File::options().write(true).open(&tmp)?.sync_all()?;
+    if !missing {
+        keep_aside(path)?;
     }
     rename(&tmp, path)?;
     mark_unopened(path, false);
@@ -218,8 +234,8 @@ fn back_up(path: &Path) {
 }
 
 /// Keeps a file that can't be read as `<name>.unreadable.json`, or with a
-/// number when there is one already. Returns where.
-fn keep_aside(path: &Path) -> io::Result<PathBuf> {
+/// number when there is one already.
+fn keep_aside(path: &Path) -> io::Result<()> {
     let names = || {
         std::iter::once("unreadable.json".to_owned())
             .chain((2..).map(|n: u32| format!("unreadable-{n}.json")))
@@ -240,11 +256,13 @@ fn keep_aside(path: &Path) -> io::Result<PathBuf> {
         }
         unreachable!("there is always another number")
     };
-    copy().or_else(|_: io::Error| {
+    let kept = copy().or_else(|_: io::Error| {
         // It can't be read at all, or there is no room for a copy.
         let name = names().find(|name| !name.exists()).unwrap_or_default();
         rename(path, &name).map(|()| name)
-    })
+    })?;
+    tracing::warn!("{} is kept as {}", path.display(), kept.display());
+    Ok(())
 }
 
 fn unopened() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
@@ -470,5 +488,26 @@ mod tests {
         dir.save(12);
         assert_eq!(dir.read("file.json.bkp-1"), "11");
         assert_eq!(dir.read("file.json.bkp-2"), "10");
+    }
+
+    #[test]
+    fn a_cut_off_save_takes_the_place_as_it_is() {
+        let dir = Folder::new("cut-off-kept");
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for damaged in [false, true] {
+            let _ = fs::remove_file(dir.path());
+            if damaged {
+                dir.write("file.json", "half");
+            }
+            dir.write("file.json.tmp", "2");
+            let tmp = fs::File::options().write(true).open(temporary(&dir.path()));
+            tmp.unwrap().set_modified(long_ago).unwrap();
+            assert!(matches!(dir.load(), Loaded::Found(2)));
+            // Writing it again would empty the only good copy first.
+            let modified = fs::metadata(dir.path()).unwrap().modified().unwrap();
+            assert_eq!(modified, long_ago);
+            assert_eq!(dir.read("file.json.tmp"), "-");
+        }
+        assert_eq!(dir.read("file.unreadable.json"), "half");
     }
 }
