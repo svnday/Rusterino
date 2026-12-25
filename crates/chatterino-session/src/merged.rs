@@ -293,10 +293,10 @@ impl MergedChats {
                 .channel(name)
                 .is_some_and(|channel| message_or_root(channel, id).is_some())
         };
-        // One its chat has no more says where it is from.
+        // One its chat has no more, or only on disk, says where it is from.
         let from = || {
-            let kept = message_or_root(self.kept(split)?, id)?;
-            let from = Channel::normalize_name(&kept.channel);
+            let shown = message_or_root(self.of(split)?, id)?;
+            let from = Channel::normalize_name(&shown.channel);
             children.iter().find(|name| **name == from)
         };
         children
@@ -312,7 +312,7 @@ impl MergedChats {
     pub fn message(&self, split: &Split, state: &ChatState, id: &str) -> Option<Arc<Message>> {
         let own = self.message_channel(split, state, id);
         own.and_then(|name| message_or_root(state.channel(&name)?, id))
-            .or_else(|| message_or_root(self.kept(split)?, id))
+            .or_else(|| message_or_root(self.of(split)?, id))
     }
 
     /// The root of the thread `root_id`, from the chat `channel` or as
@@ -709,6 +709,37 @@ mod tests {
         assert_eq!(go(&merged, &state, 1, "keep 1"), Some(2));
         assert_eq!(go(&merged, &state, 3, "keep 1"), Some(2));
         assert_eq!(go(&merged, &state, 1, "hi"), None);
+    }
+
+    #[test]
+    fn old_messages_of_a_merged_split_can_be_acted_on() {
+        let mut state = ChatState::default();
+        state.set_scrollback_limit(5000);
+        let both = split(1, &["early", "youtube:@early"], 0);
+        let mut merged = MergedChats::default();
+        for channel in ["early", "youtube:@early"] {
+            state.open(channel);
+            let chat = state.channel_mut(channel).unwrap();
+            chat.use_cold_storage(None, 2);
+        }
+        merged.sync([&both], &state, NO_RULES);
+        let shown = merged.chats.values_mut().next().unwrap();
+        shown.channel.use_cold_storage(None, 2);
+        let padding = "x".repeat(200);
+        for i in 0..1000 {
+            say(&mut state, "early", &format!("a{i} {padding}"));
+            say(&mut state, "youtube:@early", &format!("b{i} {padding}"));
+            merged.sync([&both], &state, NO_RULES);
+        }
+        // Drawing it reads it back for the split, not for its own chat.
+        let id = format!("b0 {padding}");
+        let drawn = merged.shown(&both, &state).unwrap().cold().get(1).unwrap();
+        assert_eq!(*drawn.text, *id);
+        let own = state.channel("youtube:@early").unwrap();
+        assert!(own.find_message(&id).is_none());
+        let of = merged.message_channel(&both, &state, &id);
+        assert_eq!(of.as_deref(), Some("youtube:@early"));
+        assert!(merged.message(&both, &state, &id).is_some());
     }
 
     #[test]

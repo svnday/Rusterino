@@ -724,6 +724,13 @@ impl Channel {
             .or_else(|| self.cold.find_id_at_hand(id))
     }
 
+    /// Like [`Self::find_message`], but reads what is on disk too: for
+    /// something the user does with one message, which a merged split may
+    /// show while this channel hasn't read it.
+    pub fn look_up_message(&self, id: &str) -> Option<Arc<Message>> {
+        self.find_message(id).or_else(|| self.cold.find_id(id))
+    }
+
     /// Shows what `source` shows: the same hot messages and a snapshot
     /// of its cold ones, shared, not copied.
     pub fn share_messages_of(&mut self, source: &Channel) {
