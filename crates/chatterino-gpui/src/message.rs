@@ -1362,13 +1362,14 @@ impl Row<'_, '_> {
         word
     }
 
-    /// `TwitchModerationElement::addToContainer`: a 16×16 button per
-    /// moderation action of a split in moderation mode.
+    /// `TwitchModerationElement::addToContainer`: a button per moderation
+    /// action of a split in moderation mode, 16×16 at zoom 1.
     fn moderation_buttons(&mut self, msg: &Message) {
         let Some(moderation) = &self.style.moderation else {
             return;
         };
         let style = self.style;
+        let size = px(16.0 * style.zoom);
         for (i, action) in moderation.actions.iter().enumerate() {
             let image = action.image().and_then(|image| match image {
                 ActionImage::Url(url) => match self.assets.images.get(url) {
@@ -1379,9 +1380,9 @@ impl Row<'_, '_> {
             });
             let mut button = div()
                 .flex_none()
-                .size(px(16.0))
+                .size(size)
                 // Centered on the text line.
-                .mb((style.line_height() - px(16.0)).max(px(0.0)) / 2.0);
+                .mb((style.line_height() - size).max(px(0.0)) / 2.0);
             button = match image {
                 Some(loaded) => button.child(img(loaded.image).id(("moderation", i)).size_full()),
                 // No icon: two short lines, such as "10" over "m".
@@ -1390,8 +1391,8 @@ impl Row<'_, '_> {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .text_size(px(8.0))
-                    .line_height(px(8.0))
+                    .text_size(size / 2.0)
+                    .line_height(size / 2.0)
                     .text_color(style.ink(style.system))
                     .child(SharedString::from(action.line1.clone()))
                     .child(SharedString::from(action.line2.clone())),
@@ -1847,8 +1848,8 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
                 }
                 on(ChatAction::Menu { seq, link, images }, window, cx);
             });
-    // `MessageLayout::paint`: the client icon, 16 px at the right edge,
-    // left of the scrollbar padding.
+    // `MessageLayout::paint`: the client icon, 16 px at zoom 1, at the
+    // right edge, left of the scrollbar padding.
     let icon = client_icon(style, msg.client).filter(|_| style.shadow.is_none());
     let row: AnyElement = match icon {
         Some(icon) => div()
@@ -1862,7 +1863,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
                     .right(px(20.0))
                     .flex()
                     .items_center()
-                    .child(gpui::img(icon).size(px(16.0))),
+                    .child(gpui::img(icon).size(px(16.0 * style.zoom))),
             )
             .into_any_element(),
         None => row.into_any_element(),
