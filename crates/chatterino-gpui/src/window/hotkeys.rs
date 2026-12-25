@@ -368,17 +368,13 @@ impl ChatWindow {
 
     /// The `openTab` hotkey: `next`, `previous`, `last` or an index.
     fn open_tab_by(&mut self, target: &str, cx: &mut Context<Self>) {
-        let count = self.window().tabs.len();
-        let all = vec![true; count];
         let index = match target {
-            "last" => count.checked_sub(1),
-            "next" | "previous" => nb::neighbor(&all, self.selected_tab(), target == "next"),
             "nextInGroup" | "previousInGroup" => chatterino_core::tab_groups::neighbor_in_group(
                 &self.window().tabs,
                 self.selected_tab(),
                 target == "nextInGroup",
             ),
-            n => n.parse::<usize>().ok().filter(|&n| n < count),
+            _ => nb::hotkey_tab(&self.filter_passes(), self.selected_tab(), target),
         };
         if let Some(index) = index {
             self.select_tab(index, cx);

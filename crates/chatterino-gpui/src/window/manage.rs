@@ -5,7 +5,7 @@
 
 use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
 use chatterino_core::platform::{Platform, split_key};
-use chatterino_core::tab_groups;
+use chatterino_core::{notebook as nb, tab_groups};
 use chatterino_session::add_chat;
 use chatterino_session::room_modes::RoomMode;
 use chatterino_session::youtube::Tone;
@@ -96,18 +96,18 @@ pub(super) fn add_tab(window: &mut layout::Window, id: SplitId, channel: &str) {
     window.tabs.push(tab);
 }
 
-/// Closes a window's tab at `index`. One tab always stays; the tab that
-/// takes the closed one's place is selected.
-pub(super) fn close_tab(window: &mut layout::Window, index: usize) {
+/// Closes a window's tab at `index`. One tab always stays; the next of the
+/// `visible` tabs is selected, else the previous one.
+fn close_tab(window: &mut layout::Window, index: usize, visible: &[bool]) {
     if index >= window.tabs.len() {
         return;
     }
+    let next = nb::selection_after_remove(visible, index).unwrap_or(0);
     let was_selected = tab_groups::remove_tab(&mut window.tabs, index).selected;
     if window.tabs.is_empty() {
         window.tabs.push(Tab::new(SplitTree::default()));
     }
     if was_selected || !window.tabs.iter().any(|tab| tab.selected) {
-        let next = index.min(window.tabs.len() - 1);
         for (i, tab) in window.tabs.iter_mut().enumerate() {
             tab.selected = i == next;
         }
@@ -333,8 +333,15 @@ impl ChatWindow {
         }
     }
 
+    /// Takes a tab out of the current window. `layout_changed` comes after
+    /// the last one.
+    pub(super) fn remove_tab(&mut self, index: usize) {
+        let visible = self.visible_tabs();
+        close_tab(self.window_mut(), index, &visible);
+    }
+
     pub(super) fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        close_tab(self.window_mut(), index);
+        self.remove_tab(index);
         self.layout_changed(cx);
     }
 
@@ -583,10 +590,10 @@ mod tests {
     #[test]
     fn closing_the_selected_tab_selects_its_neighbour() {
         let (mut layout, _) = layout();
-        close_tab(layout.main_window_mut(), 0);
+        close_tab(layout.main_window_mut(), 0, &[true; 2]);
         assert_eq!(titles(&mut layout), [("two".to_owned(), true)]);
         // The last tab is replaced by an empty one.
-        close_tab(layout.main_window_mut(), 0);
+        close_tab(layout.main_window_mut(), 0, &[true]);
         let tabs = &layout.main_window_mut().tabs;
         assert_eq!(tabs.len(), 1);
         assert!(tabs[0].selected);
@@ -596,10 +603,25 @@ mod tests {
     #[test]
     fn closing_another_tab_keeps_the_selection() {
         let (mut layout, _) = layout();
-        close_tab(layout.main_window_mut(), 1);
+        close_tab(layout.main_window_mut(), 1, &[true; 2]);
         assert_eq!(titles(&mut layout), [("one".to_owned(), true)]);
-        close_tab(layout.main_window_mut(), 5);
+        close_tab(layout.main_window_mut(), 5, &[true]);
         assert_eq!(layout.main_window_mut().tabs.len(), 1);
+    }
+
+    #[test]
+    fn closing_the_selected_tab_skips_hidden_ones() {
+        let (mut layout, mut ids) = layout();
+        add_tab(layout.main_window_mut(), ids.next_id(), "three");
+        let window = layout.main_window_mut();
+        window.tabs[2].selected = false;
+        window.tabs[0].selected = true;
+        // "two" is offline and only live tabs show.
+        close_tab(window, 0, &[true, false, true]);
+        assert_eq!(
+            titles(&mut layout),
+            [("two".to_owned(), false), ("three".to_owned(), true)]
+        );
     }
 
     #[test]
@@ -607,7 +629,7 @@ mod tests {
         let (mut layout, _) = layout();
         let window = layout.main_window_mut();
         window.tabs[0].group = Some("new".to_owned());
-        close_tab(window, 1);
+        close_tab(window, 1, &[true; 2]);
         assert_eq!(window.tabs[0].group.as_deref(), Some("new"));
     }
 }

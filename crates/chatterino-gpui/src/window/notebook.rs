@@ -254,15 +254,19 @@ impl ChatWindow {
             .collect()
     }
 
+    /// Which tabs the `tabVisibilityFilter_` lets through.
+    pub(super) fn filter_passes(&self) -> Vec<bool> {
+        let visibility = self.filter_visibility();
+        self.tab_infos()
+            .iter()
+            .map(|t| nb::passes_filter(visibility, t.always_show, t.live.live))
+            .collect()
+    }
+
     /// `selectNextTab` / `selectPreviousTab`, skipping tabs the filter
     /// hides.
     pub(super) fn select_neighbor_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let visibility = self.filter_visibility();
-        let passes: Vec<bool> = self
-            .tab_infos()
-            .iter()
-            .map(|t| nb::passes_filter(visibility, t.always_show, t.live.live))
-            .collect();
+        let passes = self.filter_passes();
         if let Some(i) = nb::neighbor(&passes, self.selected_tab(), forward) {
             self.select_tab(i, cx);
         }

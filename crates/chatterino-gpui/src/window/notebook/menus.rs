@@ -10,7 +10,7 @@ use chatterino_settings::keys;
 use gpui::{Context, Pixels, Point};
 
 use super::super::confirm::{button, cancel};
-use super::super::manage::{PromptKind, close_tab};
+use super::super::manage::PromptKind;
 use super::super::menu::MenuEntry;
 use super::{ChatWindow, group_name_of, group_uid_of, tab_location};
 
@@ -35,7 +35,7 @@ impl ChatWindow {
 
     /// Which of the current window's tabs the strip shows (the selected
     /// one always).
-    fn visible_tabs(&self) -> Vec<bool> {
+    pub(in crate::window) fn visible_tabs(&self) -> Vec<bool> {
         let visibility = self.filter_visibility();
         self.tab_infos()
             .iter()
@@ -434,7 +434,7 @@ impl ChatWindow {
                     let visible = this.visible_tabs();
                     // Highest index first, so the others keep their places.
                     for i in nb::tabs_to_close(&visible, index, scope) {
-                        close_tab(this.window_mut(), i);
+                        this.remove_tab(i);
                     }
                     this.layout_changed(cx);
                 }),
@@ -446,7 +446,7 @@ impl ChatWindow {
 
     fn close_group(&mut self, name: &str, cx: &mut Context<Self>) {
         for i in tab_groups::members_descending(&self.window().tabs, name) {
-            close_tab(self.window_mut(), i);
+            self.remove_tab(i);
         }
         self.layout_changed(cx);
     }
