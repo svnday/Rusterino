@@ -74,7 +74,8 @@ pub enum Event {
     /// joined.
     Chat { actions: Vec<Action>, history: bool },
     /// YouTube can't be reached or read. Said once; [`Event::Joined`] or
-    /// [`Event::Waiting`] follows when it works again.
+    /// [`Event::Waiting`] follows when it works again, for a chat that was
+    /// open before once it has worked for a while.
     Trouble(String),
     /// There is no such channel or stream. The last event.
     NotFound,
@@ -129,10 +130,13 @@ impl Drop for Chat {
 #[derive(Debug, Clone, PartialEq)]
 enum Told {
     Waiting(Stream),
-    /// The chat of this video, before the stream started or since.
-    Joined(String, Status),
-    Trouble,
+    Joined(Joined),
+    /// And the chat that was open before, if one was.
+    Trouble(Option<Joined>),
 }
+
+/// The chat of this video, before the stream started or since.
+type Joined = (String, Status);
 
 struct Follower {
     client: Client,
@@ -220,19 +224,29 @@ impl Follower {
             _ => wait,
         };
         // One hiccup isn't worth a line in the chat, a long wait is.
-        if (self.failures > 1 || wait >= self.pace.slow_down) && self.told != Some(Told::Trouble) {
-            self.told = Some(Told::Trouble);
+        let told = matches!(self.told, Some(Told::Trouble(_)));
+        if (self.failures > 1 || wait >= self.pace.slow_down) && !told {
+            self.told = Some(Told::Trouble(match self.told.take() {
+                Some(Told::Joined(chat)) => Some(chat),
+                _ => None,
+            }));
             (self.on_event)(Event::Trouble(err.to_string()));
         }
         wait
     }
 
     /// Says that the chat of `video_id` is open, and says so again once the
-    /// stream has started.
-    fn joined(&mut self, video_id: &str, stream: &Stream) {
-        let joined = Told::Joined(video_id.to_owned(), stream.status);
-        if self.told.as_ref() != Some(&joined) {
-            self.told = Some(joined);
+    /// stream has started. After trouble a chat that was open before is only
+    /// back once it is `stable`: it may break again after every first answer.
+    fn joined(&mut self, video_id: &str, stream: &Stream, stable: bool) {
+        let chat = (video_id.to_owned(), stream.status);
+        let known = match &self.told {
+            Some(Told::Joined(before)) => *before == chat,
+            Some(Told::Trouble(Some(before))) => *before == chat && !stable,
+            _ => false,
+        };
+        if !known {
+            self.told = Some(Told::Joined(chat));
             (self.on_event)(Event::Joined(stream.clone()));
         }
     }
@@ -258,7 +272,7 @@ impl Follower {
                     && now.video_id.as_deref() == Some(video_id)
                 {
                     stream = now;
-                    self.joined(video_id, &stream);
+                    self.joined(video_id, &stream, answers >= STABLE);
                 }
             }
             let batch = match self.client.messages(video_id, &page, &continuation).await {
@@ -281,7 +295,7 @@ impl Follower {
             } else if answers == STABLE {
                 self.failures = 0;
             }
-            self.joined(video_id, &stream);
+            self.joined(video_id, &stream, answers >= STABLE);
             let actions = if answers == 1 {
                 without_old_timeouts(batch.actions)
             } else {
@@ -848,6 +862,107 @@ mod tests {
         .await;
         let (_chat, mut events) = follow(&base, &format!("youtu.be/{VIDEO}"));
         for expected in ["joined jfKfPfyJRdk", "history a", "trouble"] {
+            assert_eq!(next(&mut events).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_keeps_breaking_is_one_trouble() {
+        // Six times only the first question is answered, then all are.
+        let (opened, answers) = (Mutex::new(0), Mutex::new(0));
+        let base = serve(move |path, body| {
+            if path.starts_with("/live/") {
+                return (200, stream_page(true));
+            }
+            if path.starts_with("/live_chat?") {
+                *opened.lock().unwrap() += 1;
+                return (200, popup());
+            }
+            if body.contains("\"continuation\":\"0\"") {
+                return (200, answer(&["a"], Some("1")));
+            }
+            if *opened.lock().unwrap() <= 6 {
+                return (403, String::new());
+            }
+            let mut answers = answers.lock().unwrap();
+            *answers += 1;
+            let new: &[&str] = if *answers > 15 { &["b"] } else { &[] };
+            (200, answer(new, Some("1")))
+        })
+        .await;
+        let (_chat, mut events) = follow(&base, &format!("youtu.be/{VIDEO}"));
+        for expected in [
+            "joined jfKfPfyJRdk",
+            "history a",
+            "trouble",
+            "joined jfKfPfyJRdk",
+            "b",
+        ] {
+            assert_eq!(next(&mut events).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_starts_while_there_is_trouble_is_said_at_once() {
+        // The chat breaks after every first answer.
+        let looks = Mutex::new(0);
+        let base = serve(move |path, body| {
+            if path.starts_with("/live/") {
+                let mut looks = looks.lock().unwrap();
+                *looks += 1;
+                let mut page = stream_page(*looks > 4);
+                if *looks <= 4 {
+                    page = page.replace("\"isLive\":false", "\"isUpcoming\":true");
+                }
+                return (200, page);
+            }
+            if path.starts_with("/live_chat?") {
+                return (200, popup());
+            }
+            if body.contains("\"continuation\":\"0\"") {
+                (200, answer(&["a"], Some("1")))
+            } else {
+                (403, String::new())
+            }
+        })
+        .await;
+        let (_chat, mut events) = follow(&base, &format!("youtu.be/{VIDEO}"));
+        for expected in [
+            "joined jfKfPfyJRdk",
+            "history a",
+            "trouble",
+            "joined jfKfPfyJRdk",
+            "trouble",
+        ] {
+            assert_eq!(next(&mut events).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_join_after_trouble_is_said_at_once() {
+        // Nothing works for two looks, and the chat never answers twice.
+        let looks = Mutex::new(0);
+        let base = serve(move |path, body| {
+            if path.starts_with("/live/") {
+                let mut looks = looks.lock().unwrap();
+                *looks += 1;
+                return match *looks {
+                    1..=2 => (500, String::new()),
+                    _ => (200, stream_page(true)),
+                };
+            }
+            if path.starts_with("/live_chat?") {
+                return (200, popup());
+            }
+            if body.contains("\"continuation\":\"0\"") {
+                (200, answer(&["a"], Some("1")))
+            } else {
+                (403, String::new())
+            }
+        })
+        .await;
+        let (_chat, mut events) = follow(&base, &format!("youtu.be/{VIDEO}"));
+        for expected in ["trouble", "joined jfKfPfyJRdk", "history a", "trouble"] {
             assert_eq!(next(&mut events).await, expected);
         }
     }
