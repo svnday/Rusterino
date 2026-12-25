@@ -9,6 +9,24 @@ use gpui::{Context, ListOffset, px};
 use super::ChatWindow;
 
 impl ChatWindow {
+    /// The split [`Self::go_to_message`] goes to.
+    pub(super) fn split_with_message(
+        &self,
+        from: SplitId,
+        message_id: &str,
+        own_link: bool,
+    ) -> Option<SplitId> {
+        let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
+        let splits = tabs.flat_map(|tab| tab.splits.splits());
+        let state = &self.session.state;
+        if own_link {
+            self.merged.split_of_link(from, splits, state, message_id)
+        } else {
+            self.merged
+                .split_with_message(from, splits, state, message_id)
+        }
+    }
+
     /// Scrolls the split `from` when it shows the message, else the first
     /// split in any window that does, selecting its tab, so the message is
     /// at the top. Nothing when no chat's split shows it (any more). A link
@@ -20,15 +38,7 @@ impl ChatWindow {
         own_link: bool,
         cx: &mut Context<Self>,
     ) {
-        let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
-        let splits = tabs.flat_map(|tab| tab.splits.splits());
-        let state = &self.session.state;
-        let target = if own_link {
-            self.merged.split_of_link(from, splits, state, message_id)
-        } else {
-            self.merged
-                .split_with_message(from, splits, state, message_id)
-        };
+        let target = self.split_with_message(from, message_id, own_link);
         let found = self.session.layout.windows.iter().find_map(|window| {
             window.tabs.iter().enumerate().find_map(|(index, tab)| {
                 tab.splits

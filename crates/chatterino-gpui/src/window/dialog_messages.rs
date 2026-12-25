@@ -42,6 +42,12 @@ impl Dialog {
         }
     }
 
+    /// Whether its messages can be answered: not in a search or a reply
+    /// thread (`ChannelView::canReplyToMessages`).
+    pub(super) fn can_reply(&self) -> bool {
+        matches!(self, Self::UserCard(_))
+    }
+
     pub(super) fn selection_mut(&mut self) -> Option<&mut LocalSelection> {
         match self {
             Self::Thread(thread) => Some(thread.selection_mut()),
