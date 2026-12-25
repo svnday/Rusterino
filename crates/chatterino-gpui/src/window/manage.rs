@@ -116,6 +116,11 @@ fn close_tab(window: &mut layout::Window, index: usize, visible: &[bool]) {
 
 impl ChatWindow {
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        // One docked over a browser shows its one split and no tabs.
+        let adds = matches!(kind, PromptKind::NewTab | PromptKind::AddSplit(_));
+        if adds && self.window().docked.is_some() {
+            return;
+        }
         self.menu = None;
         // Splits get the full channel picker.
         match kind {
@@ -295,10 +300,9 @@ impl ChatWindow {
 
     pub(super) fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
         match kind {
-            PromptKind::NewTab => {
-                let id = self.session.ids.next_id();
-                add_tab(self.window_mut(), id, channel);
-            }
+            PromptKind::NewTab => self.add_channel_tab(channel),
+            // An `AttachedWindow` holds one split.
+            PromptKind::AddSplit(_) if self.window().docked.is_some() => {}
             PromptKind::AddSplit(relative) => {
                 let id = self.session.ids.next_id();
                 // Typing goes to the new split.
@@ -333,6 +337,17 @@ impl ChatWindow {
         }
     }
 
+    /// A new tab showing `channel` in the current window. One docked over a
+    /// browser has no tabs: the main window gets it.
+    pub(super) fn add_channel_tab(&mut self, channel: &str) {
+        let id = self.session.ids.next_id();
+        let window = match self.window().docked {
+            Some(_) => self.session.layout.main_window_mut(),
+            None => self.window_mut(),
+        };
+        add_tab(window, id, channel);
+    }
+
     /// Takes a tab out of the current window. `layout_changed` comes after
     /// the last one.
     pub(super) fn remove_tab(&mut self, index: usize) {
@@ -341,16 +356,16 @@ impl ChatWindow {
     }
 
     pub(super) fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        // One docked over a browser keeps its split.
+        if self.window().docked.is_some() {
+            return;
+        }
         self.remove_tab(index);
         self.layout_changed(cx);
     }
 
     pub(super) fn close_split(&mut self, id: SplitId, cx: &mut Context<Self>) {
-        for window in &mut self.session.layout.windows {
-            for tab in &mut window.tabs {
-                tab.splits.remove(id);
-            }
-        }
+        self.session.layout.close_split(id);
         self.layout_changed(cx);
     }
 

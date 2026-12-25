@@ -1220,10 +1220,19 @@ impl ChatterinoApp {
             None,
             Direction::Right,
         );
-        let window = self.window_mut();
-        window.tabs.push(Tab::new(tree));
-        let index = window.tabs.len() - 1;
-        self.select_tab(index);
+        let mut tab = Tab::new(tree);
+        if self.window().docked.is_some() {
+            // One docked over a browser has no tabs: the main window gets it.
+            let tabs = &mut self.session.layout.main_window_mut().tabs;
+            tabs.iter_mut().for_each(|t| t.selected = false);
+            tab.selected = true;
+            tabs.push(tab);
+        } else {
+            let window = self.window_mut();
+            window.tabs.push(tab);
+            let index = window.tabs.len() - 1;
+            self.select_tab(index);
+        }
         self.sync_channels();
     }
 
@@ -1283,6 +1292,10 @@ impl ChatterinoApp {
     /// `insertSplitRequested`: a new split next to another one (or added
     /// to the tab), with the channel picker open.
     fn insert_new_split(&mut self, relative: Option<(SplitId, Direction)>) {
+        // One docked over a browser holds one split.
+        if self.window().docked.is_some() {
+            return;
+        }
         let id = self.session.ids.next_id();
         let (relative, direction) =
             relative.map_or((None, Direction::Right), |(r, d)| (Some(r), d));
@@ -1306,11 +1319,7 @@ impl ChatterinoApp {
     }
 
     fn close_split(&mut self, id: SplitId) {
-        for window in &mut self.session.layout.windows {
-            for tab in &mut window.tabs {
-                tab.splits.remove(id);
-            }
-        }
+        self.session.layout.close_split(id);
         if self.focused == Some(id) {
             // SplitContainer::releaseSplit focuses the first split left.
             let i = self.selected_tab_index();
@@ -1320,6 +1329,10 @@ impl ChatterinoApp {
     }
 
     fn new_tab(&mut self) {
+        // One docked over a browser shows no tabs.
+        if self.window().docked.is_some() {
+            return;
+        }
         let window = self.window_mut();
         window.tabs.push(Tab::new(SplitTree::default()));
         let index = window.tabs.len() - 1;
@@ -2058,6 +2071,12 @@ impl ChatterinoApp {
             ChatAction::Whisper(user) => {
                 let input = self.inputs.entry(split).or_default();
                 input.append(&self.ctx, &format!("/w {user} "));
+            }
+            // One docked over a browser has no tabs, nor a second split.
+            ChatAction::OpenChannel { name, new_tab } if self.window().docked.is_some() => {
+                if new_tab {
+                    self.new_tab_with_channel(&name);
+                }
             }
             // Split::openSplitRequested: SplitContainer::appendNewSplit.
             ChatAction::OpenChannel {

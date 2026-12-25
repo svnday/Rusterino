@@ -91,6 +91,16 @@ impl WindowLayout {
             .position(|w| w.docked.as_ref().is_some_and(|d| d.key == key))
     }
 
+    /// Closes a split, in whichever window it is. One docked over a browser
+    /// stays: an `AttachedWindow` has no `SplitContainer` to delete it, and
+    /// the browser goes on choosing its channel.
+    pub fn close_split(&mut self, id: SplitId) {
+        let windows = self.windows.iter_mut().filter(|w| w.docked.is_none());
+        for tab in windows.flat_map(|w| &mut w.tabs) {
+            tab.splits.remove(id);
+        }
+    }
+
     /// The index of a window, by its uid.
     pub fn index_of(&self, uid: WindowUid) -> Option<usize> {
         self.windows.iter().position(|w| w.uid.0 == uid.0)
@@ -251,5 +261,14 @@ mod tests {
         assert_eq!(show_in_docked(window, "xqc"), Some(id));
         let split = window.tabs[0].splits.splits()[0];
         assert_eq!((split.id, split.channel.as_str()), (id, "xqc"));
+
+        // It can't be closed, so the browser's next channel has a place.
+        layout.close_split(id);
+        let window = &mut layout.windows[1];
+        assert_eq!(show_in_docked(window, "nymn"), Some(id));
+        // Another popup's split closes.
+        layout.windows[1].docked = None;
+        layout.close_split(id);
+        assert!(!layout.has_split(id));
     }
 }

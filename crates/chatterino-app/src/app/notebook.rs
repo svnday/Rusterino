@@ -1467,7 +1467,8 @@ impl ChatterinoApp {
     /// `Notebook::removePage`: picks the tab to select first, like a web
     /// browser (the next visible tab, else the previous one).
     pub(super) fn close_tab(&mut self, index: usize) {
-        if index >= self.window().tabs.len() {
+        // One docked over a browser keeps its split.
+        if index >= self.window().tabs.len() || self.window().docked.is_some() {
             return;
         }
         let visible = self.visible_tabs();
