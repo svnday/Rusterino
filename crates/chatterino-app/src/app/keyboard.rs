@@ -142,18 +142,31 @@ impl ChatterinoApp {
     pub(super) fn focus_selected_tab(&mut self) {
         let tab = self.window().tabs.get(self.selected_tab_index());
         let splits = tab.map(|t| t.splits.splits()).unwrap_or_default();
-        self.focus_split(self.keys.split_among(splits.iter().map(|s| s.id)));
+        let ids: Vec<SplitId> = splits.iter().map(|s| s.id).collect();
+        let split = self.window_keys().split_among(ids.into_iter());
+        self.focus_split(split);
     }
 
-    /// Focuses a split of the window being drawn. Its box gets the keys as
+    /// The keys of [`Self::window`], which a card, search or thread also
+    /// acts on while the main window is drawn.
+    fn window_keys(&mut self) -> &mut Keys {
+        let uid = self.window().uid.0;
+        match self.window_uis.get_mut(&uid) {
+            Some(ui) => &mut ui.keys,
+            None => &mut self.keys,
+        }
+    }
+
+    /// Focuses a split of [`Self::window`]. Its box gets the keys as
     /// soon as it is drawn; while an egui window has them, once that closes.
     pub(super) fn focus_split(&mut self, split: Option<SplitId>) {
-        let with_splits = self.keys.with_splits();
+        let keys = self.window_keys();
+        let with_splits = keys.with_splits();
         // The wheel also changes the tab of a window that isn't in use. Its
         // split is the focused one once the window is.
         if self.window().uid.0 != self.selected_window {
             if let Some(id) = split {
-                self.keys.note_split(id);
+                self.window_keys().note_split(id);
             }
             self.focus_input.extend(split.filter(|_| with_splits));
             return;

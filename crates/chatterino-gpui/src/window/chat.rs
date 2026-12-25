@@ -339,7 +339,10 @@ impl ChatWindow {
                         let text = add_mention(input.text(), &user);
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
-                    self.focus_split_input(split, window, cx);
+                    // The keys stay in a reply that is being written.
+                    if !self.writing_reply_in(window, cx) {
+                        self.focus_split_input(split, window, cx);
+                    }
                     self.update_popup(split, cx);
                 }
             }

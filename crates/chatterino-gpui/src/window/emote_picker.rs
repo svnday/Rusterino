@@ -509,10 +509,12 @@ impl ChatWindow {
             .child(self.floating(panel, ("emote-picker-panel", split)))
             .into_any_element();
         let raised = Rc::clone(&picker.raised);
+        // A completion list, which Enter takes a row of, isn't covered.
+        let list_open = self.inputs.keys().any(|split| self.popup_open(*split));
         Some(
             canvas(
                 move |mut chat, window, cx| {
-                    if chat.size.height < px(MIN_ROOM) {
+                    if chat.size.height < px(MIN_ROOM) && !list_open {
                         // What is above the chat can push it out of a low
                         // split, which cuts it off there.
                         let end = window.content_mask().bounds.bottom();

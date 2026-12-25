@@ -187,6 +187,9 @@ impl ChatWindow {
                             tab.splits.insert(split, relative, Direction::Right);
                         }
                     });
+                    // Another tab may be shown by now, and would get what
+                    // is typed for the new chat.
+                    self.show_split(id, cx);
                 }
             }
             Target::Change(id) => {

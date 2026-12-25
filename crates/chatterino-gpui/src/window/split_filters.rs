@@ -101,6 +101,9 @@ impl ChatWindow {
         };
         if ok && let Some(split) = self.split_mut(picker.split) {
             split.filters = picker.selection;
+            // It shows other messages now.
+            self.selection
+                .take_if(|selection| selection.split == picker.split);
             self.session.save_layout();
             self.sync_views(cx);
         }

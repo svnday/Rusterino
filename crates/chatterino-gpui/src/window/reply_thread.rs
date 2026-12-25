@@ -12,8 +12,8 @@ use chatterino_core::platform;
 use chatterino_session::commands;
 use chatterino_settings::keys;
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FollowMode, ListAlignment, ListState, SharedString,
-    Subscription, Window, div, list, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FollowMode, ListAlignment, ListState,
+    SharedString, Subscription, Window, div, list, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -68,6 +68,11 @@ impl ThreadDialog {
 
     pub(super) fn input(&self) -> Entity<ChatInput> {
         self.input.clone()
+    }
+
+    /// Whether a reply is being written in its box.
+    pub(super) fn is_writing(&self, cx: &App) -> bool {
+        !self.input.read(cx).text().trim().is_empty()
     }
 
     pub(super) fn toggle_pinned(&mut self) {
@@ -279,7 +284,8 @@ impl ChatWindow {
             thread.list.reset(messages.len());
         }
         let selection = &mut thread.selection;
-        selection.follow(&thread.shown, &messages, Some(channel));
+        // The start of the thread is always there.
+        selection.follow(&thread.shown, &messages, Some(channel), 1);
         // The rows show the latest copies (deletions, edits).
         thread.shown = messages;
         if std::mem::take(&mut thread.focus) && writable {

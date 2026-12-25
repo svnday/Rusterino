@@ -8,10 +8,11 @@ use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_session::commands;
 use gpui::{
-    Context, Div, Entity, Focusable, ListOffset, ScrollEvent, SharedString, Subscription, Window,
-    div, img, prelude::*, px,
+    App, Context, Div, Entity, Focusable, ListOffset, ScrollEvent, SharedString, Subscription,
+    Window, div, img, prelude::*, px,
 };
 
+use super::dialogs::Dialog;
 use super::{ChatWindow, merged, split_channel_name};
 use crate::images::{Loaded, Lookup};
 use crate::input::{ChatInput, InputEvent};
@@ -580,6 +581,16 @@ impl ChatWindow {
             return;
         }
         self.focus_split_window(split, cx);
+    }
+
+    /// Whether `window` is a reply window with a reply in its box.
+    pub(super) fn writing_reply_in(&self, window: &Window, cx: &App) -> bool {
+        let here = Some(window.window_handle());
+        let open = self.dialogs.open.values().find(|open| open.window == here);
+        open.is_some_and(|open| match &open.dialog {
+            Dialog::Thread(thread) => thread.is_writing(cx),
+            _ => false,
+        })
     }
 
     /// Puts the keys in `split`'s input from a dialog's window: the window

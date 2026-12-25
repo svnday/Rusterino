@@ -169,6 +169,7 @@ impl SearchPopups {
                     }
                     if input.changed() {
                         popup.predicates = search::parse_predicates(&popup.query);
+                        popup.view.clear_selection(VIEW_ID_BASE - popup.id);
                     }
                     // The "delete" popup hotkey (Escape) closes it.
                     if input.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {

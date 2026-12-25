@@ -210,6 +210,7 @@ impl Session {
                 } else if let Ok(paths) = Paths::new(None) {
                     crate::import::on_first_start(&paths, &mut settings);
                 }
+                crate::import::update_imported(&mut settings);
                 settings
             }
             None => Settings::in_memory(),

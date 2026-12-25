@@ -270,17 +270,19 @@ impl MergedChats {
     /// The split that a link to message `id` in the lines of `from` leads to
     /// (`ChannelView::scrollToMessageId`): `from` itself, if it shows the
     /// message. Only lists of messages from every chat lead to other ones.
+    /// `seq` is as in [`Self::split_with_message`].
     pub fn split_of_link<'a>(
         &self,
         from: SplitId,
         splits: impl IntoIterator<Item = &'a Split>,
         state: &ChatState,
         id: &str,
+        seq: Option<u64>,
     ) -> Option<SplitId> {
         let splits: Vec<&Split> = splits.into_iter().collect();
         let stays = splits.iter().any(|s| s.id == from && shows_chats(s));
         let splits = splits.into_iter().filter(|s| !stays || s.id == from);
-        self.split_with_message(from, splits, state, id, None)
+        self.split_with_message(from, splits, state, id, seq)
     }
 
     /// What passed the filters of `split`, if it has some. Its messages can
@@ -439,6 +441,13 @@ impl MergedChats {
                     add(split.id, name, channel);
                 }
             }
+        }
+        // Of a message in two of them the first one's copy is searched. The
+        // mentions have copies of their own, which no chat knows by number.
+        if let Some(searched) = &mut searched {
+            searched
+                .channels
+                .sort_by_key(|channel| channel.is_special());
         }
         searched
     }
@@ -754,7 +763,7 @@ mod tests {
         assert_eq!(go(&merged, &state, 2, "hi"), Some(3));
         assert_eq!(go(&merged, &state, 1, "hello"), Some(4));
         // A link in a chat stays in that chat's split.
-        let link = |from, id| merged.split_of_link(from, all, &state, id);
+        let link = |from, id| merged.split_of_link(from, all, &state, id, None);
         assert_eq!(link(2, "keep 1"), Some(2));
         assert_eq!(link(2, "hi"), None);
         assert_eq!(link(4, "hello"), Some(4));

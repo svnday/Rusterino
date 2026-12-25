@@ -96,7 +96,7 @@ impl Selection {
         let (anchor, head) = (&mut self.anchor, &mut self.head);
         let mut ends = [anchor.seq, head.seq];
         let row = |seq| index.find(seq);
-        let Some(rows) = follow_ends(&mut ends, self.rows, row, Some(channel)) else {
+        let Some(rows) = follow_ends(&mut ends, self.rows, row, Some(channel), 0) else {
             return false;
         };
         [anchor.seq, head.seq] = ends;
@@ -293,19 +293,22 @@ impl LocalSelection {
         }
     }
 
-    /// The list goes from `shown` to `now`, messages of `channel`.
+    /// The list goes from `shown` to `now`, messages of `channel`. The
+    /// first `fixed` rows never leave it.
     pub(super) fn follow(
         &mut self,
         shown: &[Arc<Message>],
         now: &[Arc<Message>],
         channel: Option<&Channel>,
+        fixed: usize,
     ) {
         let Some((a, b)) = &mut self.ends else {
             return;
         };
         let mut ends = [a.seq, b.seq];
         let before = ends.map(|seq| row_of(shown, seq));
-        if follow_ends(&mut ends, before, |seq| row_of(now, seq), channel).is_some() {
+        let row = |seq| row_of(now, seq);
+        if follow_ends(&mut ends, before, row, channel, fixed).is_some() {
             [a.seq, b.seq] = ends;
         } else {
             self.ends = None;
@@ -726,12 +729,12 @@ mod tests {
         ] {
             time_out(&mut channel);
             let now = list(&channel, from);
-            selection.follow(&shown, &now, Some(&channel));
+            selection.follow(&shown, &now, Some(&channel), 0);
             shown = now;
             let items = [0, 1, 2, 3].map(|row| selection.items(&shown, row));
             assert_eq!(items, rows);
         }
-        selection.follow(&shown, &list(&channel, 3), Some(&channel));
+        selection.follow(&shown, &list(&channel, 3), Some(&channel), 0);
         assert!(selection.is_empty());
     }
 

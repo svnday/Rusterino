@@ -94,7 +94,15 @@ static UNOPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// that one may be shared with another app or computer.
 pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) -> Loaded<T> {
     let asked = path;
-    let path = &behind_link(path);
+    let path = match behind_link(path) {
+        Ok(path) => &{ path },
+        Err(err) => {
+            tracing::warn!("{}: {err}", asked.display());
+            mark_unopened(asked, true);
+            report_unreadable(asked, Instead::Nothing, None);
+            return Loaded::Damaged(LoadError::Io(err));
+        }
+    };
     let error = match read_patiently(path).and_then(|text| parse_text(&text, &mut parse)) {
         Ok(value) => {
             mark_unopened(path, false);
@@ -119,7 +127,9 @@ pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) ->
         let put_in_place = if copy == temporary(path) {
             finish_save(path, missing)
         } else {
+            // A copy left there would pass for a newer one next time.
             replace_judged(path, &text, |_| Old::KeepAside)
+                .inspect_err(|_| drop(fs::remove_file(temporary(path))))
         };
         match put_in_place {
             // There was no file, or by now it is the same as the copy.
@@ -177,7 +187,13 @@ pub enum Old {
 
 /// [`save`], where `judge` looks at the old file's text.
 pub fn save_over(path: &Path, text: &str, judge: impl Fn(&str) -> Old) -> io::Result<()> {
-    replace_judged(&behind_link(path), text, judge).map(|_| ())
+    let file = behind_link(path)?;
+    if file != path && was_unopened(path) {
+        // It can be reached again, and nobody has seen what is in it.
+        mark_unopened(path, false);
+        mark_unopened(&file, true);
+    }
+    replace_judged(&file, text, judge).map(|_| ())
 }
 
 /// Returns where the old file was kept aside, if it was.
@@ -240,11 +256,24 @@ fn finish_save(path: &Path, missing: bool) -> io::Result<Option<PathBuf>> {
 }
 
 /// The file that `path` leads to when it is a link, else `path` itself.
-fn behind_link(path: &Path) -> PathBuf {
-    if !fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink()) {
-        return path.to_owned();
+/// That file may not be there yet. An error means that it can't be reached
+/// now, as on a drive that isn't connected: nobody knows what is in it, and
+/// a file in the link's place would cut the connection for good.
+fn behind_link(path: &Path) -> io::Result<PathBuf> {
+    let is_link = |path: &Path| fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink());
+    if !is_link(path) {
+        return Ok(path.to_owned());
     }
-    fs::canonicalize(path).map_or_else(|_| path.to_owned(), without_prefix)
+    if let Ok(file) = fs::canonicalize(path) {
+        return Ok(without_prefix(file));
+    }
+    let target = fs::read_link(path)?;
+    let target = path.parent().map_or(target.clone(), |dir| dir.join(target));
+    if target.parent().is_some_and(Path::is_dir) && !is_link(&target) {
+        return Ok(target);
+    }
+    let gone = format!("{} can't be reached", target.display());
+    Err(io::Error::new(io::ErrorKind::NotFound, gone))
 }
 
 /// `fs::canonicalize` answers `\\?\C:\file` on Windows, which not every
@@ -594,6 +623,30 @@ mod tests {
         assert_eq!(told(), None);
     }
 
+    /// The settings are read several times at the start.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_stays_locked_tells_the_date_of_its_copy() {
+        let dir = Folder::new("stays-locked");
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        // Neither read nor moved aside, like a locked file: a folder, with
+        // no room for "unreadable" in its name.
+        let path = dir.0.join(format!("{}.json", "x".repeat(240)));
+        fs::create_dir(&path).unwrap();
+        fs::write(backup(&path, 1), "1").unwrap();
+        let copy = fs::File::options().write(true).open(backup(&path, 1));
+        copy.unwrap().set_modified(long_ago).unwrap();
+        for _ in 0..3 {
+            let loaded = load(&path, |text| text.parse::<u32>().map_err(|e| e.to_string()));
+            assert!(matches!(loaded, Loaded::Found(1)));
+            let mut told = unreadable();
+            let at = told.iter().position(|file| file.path == path);
+            let file = told.remove(at.unwrap());
+            assert_eq!(file.instead, Instead::Copy(Some(long_ago)));
+            assert_eq!(file.kept, None);
+        }
+    }
+
     #[test]
     fn a_save_that_was_cut_off_is_finished() {
         let dir = Folder::new("cut-off");
@@ -751,9 +804,25 @@ mod tests {
         assert_eq!(read("mine.json"), "1");
         assert_eq!(dir.names(), ["file.json", "shared"]);
 
-        // One that leads nowhere is no file.
+        // A folder that isn't there now, like on a drive that isn't
+        // connected: the link stays for when it is.
         fs::remove_dir_all(&shared).unwrap();
+        assert!(matches!(dir.load(), Loaded::Damaged(LoadError::Io(_))));
+        save(&dir.path(), "3", |_| true).unwrap_err();
+        assert!(is_link());
+        assert_eq!(dir.names(), ["file.json"]);
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("mine.json"), "7").unwrap();
+        dir.save(4);
+        assert!(is_link());
+        assert_eq!(read("mine.json"), "4");
+        assert_eq!(read("mine.unreadable.json"), "7", "nobody saw it");
+        // Only the file is missing.
+        fs::remove_file(shared.join("mine.json")).unwrap();
         assert!(matches!(dir.load(), Loaded::Missing));
+        dir.save(5);
+        assert!(is_link());
+        assert_eq!(read("mine.json"), "5");
     }
 
     #[test]

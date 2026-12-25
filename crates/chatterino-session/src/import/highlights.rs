@@ -51,7 +51,7 @@ pub(super) fn read(source: &Source) -> Highlights {
         for group in [&mut found.phrases, &mut found.users, &mut found.badges] {
             group.retain(Highlight::can_match);
         }
-        rewrite_chats(&mut found.phrases, |_| true);
+        rewrite_chats(&mut found.phrases);
         return found;
     }
     found.builtins = builtins(source);
@@ -179,12 +179,6 @@ impl Highlights {
                 merged.kept += usize::from(differs);
             }
         }
-        // Those an older version brought over.
-        let theirs = || self.phrases.iter().chain(&self.users);
-        let is_theirs = |chats: &str| {
-            theirs().any(|h| filter_text_of(h).is_some_and(|text| text.starts_with(chats)))
-        };
-        merged.filled += rewrite_chats(&mut here.highlights, is_theirs);
         // Where Chatterino puts each kind in the list; the first highlight
         // that matches a message colors it. Never before the user's own.
         for (group, place) in [
@@ -216,25 +210,27 @@ impl Highlights {
     }
 }
 
-fn filter_text_of(highlight: &Highlight) -> Option<&str> {
-    match &highlight.kind {
-        Kind::Filter { filter_text } => Some(filter_text),
-        _ => None,
+/// Changes the highlights that version 0.4.1 or older brought over for some
+/// chats only, for [`rewrite_chats`].
+pub fn update_imported(settings: &mut Settings) {
+    let saved = settings.get_raw(HighlightSettings::HIGHLIGHTS_PATH);
+    let mut here = HighlightSettings::from_values(saved, None);
+    if rewrite_chats(&mut here.highlights) > 0 {
+        let value = here.highlights_value();
+        settings.set_raw(HighlightSettings::HIGHLIGHTS_PATH, value);
     }
 }
 
 /// Makes highlights that [`Channels::filter`] wrote up to version 0.4.1 say
-/// what it writes now, if `these` is true for the part about their chats.
-/// Returns how many.
-fn rewrite_chats(highlights: &mut [Highlight], these: impl Fn(&str) -> bool) -> usize {
+/// what it writes now, or they would go off in the Kick chat of that name
+/// too. Returns how many.
+fn rewrite_chats(highlights: &mut [Highlight]) -> usize {
     let mut count = 0;
     for highlight in highlights {
         let Kind::Filter { filter_text } = &mut highlight.kind else {
             continue;
         };
-        if let Some((chats, condition)) = chats_now(filter_text)
-            && these(&chats)
-        {
+        if let Some((chats, condition)) = chats_now(filter_text) {
             *filter_text = format!("{chats}{condition}");
             count += 1;
         }
@@ -887,7 +883,7 @@ mod tests {
     /// The texts are those of version 0.4.1, when a name without a site was
     /// only the chat on Twitch.
     #[test]
-    fn highlights_of_an_older_import_are_known_again() {
+    fn highlights_of_an_older_import_stay_in_their_chat() {
         let list = HighlightSettings::HIGHLIGHTS_PATH;
         let text = r#"!author.self && message.content match ri"(?:\b|\s|^)(?:give)(?:\b|\s|$)""#;
         let user = r#"author.login match ri"^a$""#;
@@ -901,9 +897,8 @@ mod tests {
                 r#"({{"forsen"}} contains channel.name) && {}"#,
                 text.replace("give", "x")
             ),
-            // The user's own, and one for a chat that isn't there any more.
+            // The user's own.
             own.to_owned(),
-            format!(r#"({{"nymn"}} contains channel.name) && {text}"#),
         ];
         let mut settings = Settings::in_memory();
         let saved: Vec<_> = (0..old.len())
@@ -929,17 +924,17 @@ mod tests {
             dir,
             settings: theirs,
         });
-        let merged = theirs.merge(&mut settings);
-        assert_eq!((merged.added, merged.filled, merged.kept), (0, 4, 0));
+        update_imported(&mut settings);
         let here = HighlightSettings::from_values(settings.get_raw(list), None).highlights;
-        let here: Vec<_> = here
-            .iter()
-            .filter(|h| filter_text_of(h).is_some())
-            .collect();
-        let texts: Vec<_> = here.iter().filter_map(|h| filter_text_of(h)).collect();
-        assert_eq!(texts[0], filter_text_of(&theirs.phrases[0]).unwrap());
-        assert_eq!(texts[1], filter_text_of(&theirs.phrases[1]).unwrap());
-        assert_eq!(texts[2], filter_text_of(&theirs.users[0]).unwrap());
+        let text_of = |h: &Highlight| match &h.kind {
+            Kind::Filter { filter_text } => Some(filter_text.clone()),
+            _ => None,
+        };
+        let here: Vec<_> = here.iter().filter(|h| text_of(h).is_some()).collect();
+        let texts: Vec<_> = here.iter().filter_map(|h| text_of(h)).collect();
+        assert_eq!(texts[0], text_of(&theirs.phrases[0]).unwrap());
+        assert_eq!(texts[1], text_of(&theirs.phrases[1]).unwrap());
+        assert_eq!(texts[2], text_of(&theirs.users[0]).unwrap());
         assert_eq!(texts[4..], old[4..]);
         for (i, chat, text, expected) in [
             (0, "forsen", "give", true),
@@ -954,9 +949,12 @@ mod tests {
         ] {
             assert_eq!(matches(here[i], chat, "a", text), expected, "{i} {chat}");
         }
-        // Once is enough.
-        let again = theirs.merge(&mut settings);
-        assert_eq!((again.added, again.filled), (0, 0));
+        // Once is enough, and the import knows them.
+        let now = settings.get_raw(list).cloned();
+        update_imported(&mut settings);
+        assert_eq!(settings.get_raw(list), now.as_ref());
+        let merged = theirs.merge(&mut settings);
+        assert_eq!((merged.added, merged.filled, merged.kept), (0, 0, 0));
 
         // From another copy of this app that is still at that version.
         let mut other = Settings::in_memory();

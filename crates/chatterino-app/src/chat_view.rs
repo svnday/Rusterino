@@ -752,8 +752,8 @@ struct SelectState {
 
 impl SelectState {
     /// Finds the selection again after the list changed. One that is over
-    /// ends the drag that made it, too.
-    fn follow(&mut self, channel: &Channel, index: &MessageIndex) {
+    /// ends the drag that made it, too. The first `fixed` rows never leave.
+    fn follow(&mut self, channel: &Channel, index: &MessageIndex, fixed: usize) {
         let dragging = self.left_down || self.double_click;
         if self.selection.is_empty() && !dragging {
             return;
@@ -761,7 +761,7 @@ impl SelectState {
         let Selection { start, end } = &mut self.selection;
         let mut ends = [start.seq, end.seq];
         let row = |seq| index.find(seq);
-        match follow_ends(&mut ends, self.rows, row, Some(channel)) {
+        match follow_ends(&mut ends, self.rows, row, Some(channel), fixed) {
             Some(rows) => {
                 [start.seq, end.seq] = ends;
                 self.rows = rows;
@@ -866,6 +866,9 @@ pub struct ChatView {
     menu: Option<MenuTarget>,
     /// Per split, the text selection and the mouse state making it.
     selections: HashMap<u64, SelectState>,
+    /// The rows at the top that stay when messages leave there: the start
+    /// of a reply thread.
+    pub fixed_rows: usize,
     /// `fadeMessageHistory`: draw history from recent-messages faded.
     pub fade_history: bool,
     pub paint: PaintOptions,
@@ -968,6 +971,7 @@ impl Default for ChatView {
             badge_options: BadgeOptions::default(),
             menu: None,
             selections: HashMap::new(),
+            fixed_rows: 0,
             fade_history: false,
             paint: PaintOptions::default(),
             color_usernames: true,
@@ -1217,6 +1221,11 @@ impl ChatView {
         self.selections
             .get_mut(&split)
             .is_some_and(|s| std::mem::take(&mut s.renewed))
+    }
+
+    /// Ends the selection in `split`, which shows other messages now.
+    pub fn clear_selection(&mut self, split: u64) {
+        self.selections.remove(&split);
     }
 
     /// Hides the messages a split shows now; new ones still appear
@@ -1592,7 +1601,7 @@ impl ChatView {
                 // egui only draws the bar when the messages don't fit.
                 let scrollbar =
                     !self.overlay && !self.paint.hide_scrollbar && total > viewport.height();
-                select.follow(channel, index);
+                select.follow(channel, index, self.fixed_rows);
                 let copy =
                     handle_selection(ctx.ui, rect, &order, index, cache, select, split, scrollbar);
                 let double_clicked = std::mem::take(&mut select.double_clicked);

@@ -365,7 +365,7 @@ impl ChatWindow {
         } else {
             card.list.reset(messages.len());
         }
-        card.selection.follow(&card.shown, &messages, source);
+        card.selection.follow(&card.shown, &messages, source, 0);
         card.shown = messages;
         let focus_notes = card.notes.as_mut().and_then(|notes| {
             std::mem::take(&mut notes.focus).then(|| notes.input.focus_handle(cx))

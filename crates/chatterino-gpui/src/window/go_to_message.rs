@@ -22,7 +22,8 @@ impl ChatWindow {
         let splits = tabs.flat_map(|tab| tab.splits.splits());
         let state = &self.session.state;
         if own_link {
-            self.merged.split_of_link(from, splits, state, message_id)
+            self.merged
+                .split_of_link(from, splits, state, message_id, seq)
         } else {
             self.merged
                 .split_with_message(from, splits, state, message_id, seq)

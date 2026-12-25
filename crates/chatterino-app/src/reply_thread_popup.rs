@@ -42,7 +42,12 @@ struct Popup {
 /// What a popup asks the app to do.
 pub enum PopupEvent {
     /// A click in the thread, for the split it came from.
-    Chat { split: u64, action: ChatAction },
+    /// `writing`: its box holds text.
+    Chat {
+        split: u64,
+        action: ChatAction,
+        writing: bool,
+    },
     /// Send what the popup's box holds as a reply to the thread.
     Send { popup: u64, keep_input: bool },
     /// The "Subscribe to thread" checkbox.
@@ -224,6 +229,7 @@ impl ReplyThreadPopups {
                 continue;
             };
             popup.view.set_reply_options(replies);
+            popup.view.fixed_rows = 1;
             let thread = channel.threads.get(&popup.root_id);
             let root = thread.map_or(&popup.root, |t| &t.root);
             let messages = messages(popup.split, channel, root, &popup.root_id);
@@ -302,9 +308,11 @@ impl ReplyThreadPopups {
                             badge_generation,
                             hide_similar.then_some((&include, 1)),
                         );
+                        let writing = !popup.input.text.trim().is_empty();
                         events.extend(actions.into_iter().map(|action| PopupEvent::Chat {
                             split: popup.split,
                             action,
+                            writing,
                         }));
                     });
                     if !writable {

@@ -32,7 +32,7 @@ use super::{ChatterinoApp, SplitDrag};
 #[derive(Default)]
 pub(super) struct WindowUi {
     notebook: NotebookUi,
-    keys: Keys,
+    pub(super) keys: Keys,
     /// The keys of its hotkeys pressed so far.
     hotkey_sequence: Sequence,
     /// The divider being dragged.
@@ -125,6 +125,7 @@ impl ChatterinoApp {
         };
         self.window_uis.insert(uid, ui);
         self.focused = window.tabs[0].splits.splits().first().map(|s| s.id);
+        self.focus_input = self.focused.into_iter().collect();
         self.session.layout.windows.push(window);
         self.selected_window = uid;
         self.sync_channels();

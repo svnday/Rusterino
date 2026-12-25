@@ -15,7 +15,8 @@ pub type EndRows = [Option<usize>; 2];
 /// Finds the ends of a selection after the list changed: `ends` are the
 /// numbers of their messages, and `before` the rows they had. `row` finds a
 /// message in the list as it is now, and `channel` is the one the messages
-/// are from. An end whose message was replaced goes on to the new one.
+/// are from. An end whose message was replaced goes on to the new one. The
+/// first `fixed` rows never leave, like the start of a thread.
 ///
 /// Returns `None` if the selection is over: nothing of it is left, or an end
 /// is gone from between messages that stay. It was removed or is hidden now,
@@ -25,6 +26,7 @@ pub fn follow_ends(
     before: EndRows,
     row: impl Fn(u64) -> Option<usize>,
     channel: Option<&Channel>,
+    fixed: usize,
 ) -> Option<EndRows> {
     let rows = ends.each_mut().map(|seq| {
         row(*seq).or_else(|| {
@@ -42,7 +44,7 @@ pub fn follow_ends(
         (None, _) => true,
         // Whatever left at the top took all above it along: only what was
         // between the ends can be above the other one now.
-        (Some(end), Some(other)) => rest < other.saturating_sub(end),
+        (Some(end), Some(other)) => end >= fixed && rest < fixed + other.saturating_sub(end),
         (Some(_), None) => false,
     };
     at_the_top.then_some(rows)
@@ -56,7 +58,7 @@ mod tests {
     fn follow(mut ends: [u64; 2], from: &[u64], to: &[u64], channel: &Channel) -> Option<EndRows> {
         let find = |list: &[u64], seq| list.iter().position(|s| *s == seq);
         let before = ends.map(|seq| find(from, seq));
-        let rows = follow_ends(&mut ends, before, |seq| find(to, seq), Some(channel))?;
+        let rows = follow_ends(&mut ends, before, |seq| find(to, seq), Some(channel), 0)?;
         // Where they are now is where they were, for the next change.
         let again = ends.map(|seq| find(to, seq));
         assert_eq!(rows, again);
@@ -92,6 +94,21 @@ mod tests {
         let now = [0, 3, 4, 5, 6];
         assert_eq!(follow([2, 4], &[4, 5], &now, &c), Some([None, Some(2)]));
         assert_eq!(follow([2, 4], &list, &[5, 6], &c), None);
+    }
+
+    #[test]
+    fn a_thread_loses_its_replies_but_not_its_start() {
+        let c = Channel::new("c");
+        let follow = |before, now: &[u64]| {
+            let find = |seq| now.iter().position(|s| *s == seq);
+            follow_ends(&mut [2, 4], before, find, Some(&c), 1)
+        };
+        // The start is 1, and the replies are 2 to 5.
+        let before = [Some(1), Some(3)];
+        assert_eq!(follow(before, &[1, 3, 4, 5]), Some([None, Some(2)]));
+        assert_eq!(follow(before, &[1, 4, 5]), Some([None, Some(1)]));
+        assert_eq!(follow(before, &[1, 5]), None);
+        assert_eq!(follow(before, &[1, 2, 3, 5]), None);
     }
 
     #[test]

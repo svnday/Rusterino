@@ -606,6 +606,7 @@ impl Render for SettingsWindow {
         self.selected = tabs::select_visible(self.selected, self.last_selected_by_user, &visible);
         let search_empty = self.query.is_empty();
         let page = self.page(&page_ctx, window, cx);
+        let zoom_wheel = chat.update(cx, |_, cx| ChatWindow::zoom_wheel(None, cx));
         div()
             .size_full()
             .relative()
@@ -630,6 +631,7 @@ impl Render for SettingsWindow {
                     this.escape(window, cx);
                 }
             }))
+            .child(zoom_wheel)
             // TOP: the search box.
             .child(
                 div().p(px(9.0)).child(

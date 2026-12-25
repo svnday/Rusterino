@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use crate::commands::Commands;
+pub use highlights::update_imported;
 use lists::List;
 pub use source::OpenError;
 use source::{Entry, Source, as_list};

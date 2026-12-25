@@ -451,6 +451,9 @@ impl ChatterinoApp {
             account: saved.account,
             settings_dir: old_settings_dir(),
         };
+        // It reads the settings too. After the session that could be a newer
+        // file than the session has, which would be overwritten unnoticed.
+        let disk_cache = chatterino_session::disk_cache(&runtime);
         let mut session = Session::new(
             runtime.clone(),
             repaint,
@@ -471,7 +474,7 @@ impl ChatterinoApp {
             runtime.clone(),
             http.clone(),
             cc.egui_ctx.clone(),
-            chatterino_session::disk_cache(&runtime),
+            disk_cache,
         );
         let helix = session.helix.clone();
         let active_window = session.layout.main_index().unwrap_or(0);
@@ -1202,7 +1205,8 @@ impl ChatterinoApp {
         let splits = tabs.flat_map(|tab| tab.splits.splits());
         let state = &self.session.state;
         let target = if own_link {
-            self.multi.split_of_link(from, splits, state, message_id)
+            self.multi
+                .split_of_link(from, splits, state, message_id, seq)
         } else {
             self.multi
                 .split_with_message(from, splits, state, message_id, seq)
@@ -1212,6 +1216,23 @@ impl ChatterinoApp {
         {
             self.chat_view.scroll_to_message(split, message_id, seq);
         }
+    }
+
+    /// Adds `@user` to what `split`'s box holds: `formatUserMention` with
+    /// `mentionUsersWithComma` (on by default), so with a comma when the
+    /// mention is the first word.
+    fn mention(&mut self, split: SplitId, user: &str) {
+        let input = self.inputs.entry(split).or_default();
+        let first_word = input.text.trim().is_empty();
+        let space = !input.text.is_empty() && !input.text.ends_with(' ');
+        let mention = format!(
+            "{}@{}{} ",
+            if space { " " } else { "" },
+            // YouTube's names can start with one.
+            user.trim_start_matches('@'),
+            if first_word { "," } else { "" },
+        );
+        input.append(&self.ctx, &mention);
     }
 
     /// Gives the keys to `split`'s box: its tab is selected, or the split
@@ -1421,6 +1442,7 @@ impl ChatterinoApp {
         self.select_filters = None;
         if ok && let Some(split) = self.split_mut(id) {
             split.filters = selection;
+            self.chat_view.clear_selection(id);
         }
     }
 
@@ -1999,7 +2021,13 @@ impl ChatterinoApp {
         );
         for event in events {
             match event {
-                PopupEvent::Chat { split, action } => self.chat_action(split, action),
+                // The keys stay in a reply that is being written.
+                PopupEvent::Chat {
+                    split,
+                    action: ChatAction::Mention(user),
+                    writing: true,
+                } => self.mention(split, &user),
+                PopupEvent::Chat { split, action, .. } => self.chat_action(split, action),
                 PopupEvent::Send { popup, keep_input } => {
                     self.handle_thread_popup_send(popup, keep_input);
                 }
@@ -2109,22 +2137,9 @@ impl ChatterinoApp {
                 self.run_command(split, &channel, &value);
             }
             ChatAction::Mention(user) => {
-                if !self.raise_split(split) {
-                    return;
+                if self.raise_split(split) {
+                    self.mention(split, &user);
                 }
-                // formatUserMention with mentionUsersWithComma (on by
-                // default): a comma when the mention is the first word.
-                let input = self.inputs.entry(split).or_default();
-                let first_word = input.text.trim().is_empty();
-                let space = !input.text.is_empty() && !input.text.ends_with(' ');
-                let mention = format!(
-                    "{}@{}{} ",
-                    if space { " " } else { "" },
-                    // YouTube's names can start with one.
-                    user.trim_start_matches('@'),
-                    if first_word { "," } else { "" },
-                );
-                input.append(&self.ctx, &mention);
             }
             ChatAction::Whisper(user) => {
                 if !self.raise_split(split) {
