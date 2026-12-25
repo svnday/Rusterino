@@ -129,7 +129,8 @@ impl Drop for Chat {
 #[derive(Debug, Clone, PartialEq)]
 enum Told {
     Waiting(Stream),
-    Joined(String),
+    /// The chat of this video, before the stream started or since.
+    Joined(String, Status),
     Trouble,
 }
 
@@ -169,7 +170,7 @@ impl Follower {
         let Some(video_id) = self.readable(&stream) else {
             return Ok(self.wait_for(stream));
         };
-        match self.read(&video_id, &stream).await {
+        match self.read(&video_id, stream.clone()).await {
             // That it ended is said once it turns out not to be back on.
             Ok(()) => Ok(self.pace.after_end),
             // Live, but with the chat turned off.
@@ -226,26 +227,38 @@ impl Follower {
         wait
     }
 
+    /// Says that the chat of `video_id` is open, and says so again once the
+    /// stream has started.
+    fn joined(&mut self, video_id: &str, stream: &Stream) {
+        let joined = Told::Joined(video_id.to_owned(), stream.status);
+        if self.told.as_ref() != Some(&joined) {
+            self.told = Some(joined);
+            (self.on_event)(Event::Joined(stream.clone()));
+        }
+    }
+
     /// Reads a chat until it is over.
-    async fn read(&mut self, video_id: &str, stream: &Stream) -> Result<(), Error> {
+    async fn read(&mut self, video_id: &str, mut stream: Stream) -> Result<(), Error> {
         let page = self.client.chat_page(video_id).await?;
         let mut continuation = page.continuation.clone();
         let mut history = !self.seen.is_of(video_id);
         let mut pause = self.pace.busy;
         let mut tries = 0;
         let mut answers = 0;
-        let mut scheduled = stream.status == Status::Upcoming;
         let mut checked = Instant::now();
         loop {
-            if scheduled && answers > 0 && checked.elapsed() >= self.pace.started {
+            if stream.status == Status::Upcoming
+                && answers > 0
+                && checked.elapsed() >= self.pace.started
+            {
                 checked = Instant::now();
                 // Only a detail: the chat goes on if this fails.
                 if let Ok(now) = self.client.look_up(&self.source).await
                     && now.status == Status::Live
                     && now.video_id.as_deref() == Some(video_id)
                 {
-                    scheduled = false;
-                    (self.on_event)(Event::Joined(now));
+                    stream = now;
+                    self.joined(video_id, &stream);
                 }
             }
             let batch = match self.client.messages(video_id, &page, &continuation).await {
@@ -268,11 +281,7 @@ impl Follower {
             } else if answers == STABLE {
                 self.failures = 0;
             }
-            let joined = Told::Joined(video_id.to_owned());
-            if self.told.as_ref() != Some(&joined) {
-                self.told = Some(joined);
-                (self.on_event)(Event::Joined(stream.clone()));
-            }
+            self.joined(video_id, &stream);
             let actions = if answers == 1 {
                 without_old_timeouts(batch.actions)
             } else {
@@ -505,13 +514,17 @@ mod tests {
     }
 
     fn follow(base: &str, source: &str) -> (Chat, mpsc::UnboundedReceiver<Event>) {
+        follow_at(base, source, FAST)
+    }
+
+    fn follow_at(base: &str, source: &str, pace: Pace) -> (Chat, mpsc::UnboundedReceiver<Event>) {
         let client = Client::with_base(chatterino_providers::http_client(), base);
         let (tx, rx) = mpsc::unbounded_channel();
         let chat = Chat::start_with(
             &Handle::current(),
             client,
             Source::parse(source).unwrap(),
-            FAST,
+            pace,
             move |event| {
                 let _ = tx.send(event);
             },
@@ -609,6 +622,41 @@ mod tests {
         .await;
         let (_chat, mut events) = follow(&base, &format!("youtu.be/{VIDEO}"));
         for expected in ["joined jfKfPfyJRdk", "history a", "joined jfKfPfyJRdk"] {
+            assert_eq!(next(&mut events).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_stream_that_starts_during_a_hiccup_is_noticed() {
+        let (looks, answers) = (Mutex::new(0), Mutex::new(0));
+        let base = serve(move |path, _| {
+            if path.starts_with("/live/") {
+                let mut looks = looks.lock().unwrap();
+                *looks += 1;
+                let mut page = stream_page(*looks > 1);
+                if *looks == 1 {
+                    page = page.replace("\"isLive\":false", "\"isUpcoming\":true");
+                }
+                return (200, page);
+            }
+            if path.starts_with("/live_chat?") {
+                return (200, popup());
+            }
+            let mut answers = answers.lock().unwrap();
+            *answers += 1;
+            match *answers {
+                2 => (403, String::new()),
+                10 => (200, answer(&["b"], Some("1"))),
+                _ => (200, answer(&["a"], Some("1"))),
+            }
+        })
+        .await;
+        let pace = Pace {
+            started: Duration::from_secs(600),
+            ..FAST
+        };
+        let (_chat, mut events) = follow_at(&base, &format!("youtu.be/{VIDEO}"), pace);
+        for expected in ["joined jfKfPfyJRdk", "history a", "joined jfKfPfyJRdk", "b"] {
             assert_eq!(next(&mut events).await, expected);
         }
     }
