@@ -446,18 +446,34 @@ impl Channels {
             return None;
         }
         let condition = format!("{what} match {}", regex_literal(pattern, case_sensitive));
-        let list = |names: &[String]| {
-            let names: Vec<_> = names.iter().map(|name| format!("\"{name}\"")).collect();
-            format!("{{{}}} contains channel.name", names.join(", "))
-        };
         let filter_text = match self {
             Self::All => condition,
             Self::Only(names) if names.is_empty() => return None,
-            Self::Only(names) => format!("({}) && {condition}", list(names)),
-            Self::Except(names) => format!("!({}) && {condition}", list(names)),
+            Self::Only(names) => format!("({}) && {condition}", in_chats(names)),
+            Self::Except(names) => format!("!({}) && {condition}", in_chats(names)),
         };
         Some(Kind::Filter { filter_text })
     }
+}
+
+/// Whether a message is in one of these chats. A name without a site means
+/// the one on Twitch, but in a filter it also is that name on Kick.
+fn in_chats(names: &[String]) -> String {
+    let list = |names: &[&String]| {
+        let names: Vec<_> = names.iter().map(|name| format!("\"{name}\"")).collect();
+        format!("{{{}}} contains channel.name", names.join(", "))
+    };
+    let (twitch_only, others): (Vec<_>, Vec<_>) = names
+        .iter()
+        .partition(|name| !name.contains(':') && !names.contains(&format!("kick:{name}")));
+    if twitch_only.is_empty() {
+        return list(&others);
+    }
+    let twitch_only = format!("{} && !(channel.name contains \":\")", list(&twitch_only));
+    if others.is_empty() {
+        return twitch_only;
+    }
+    format!("({twitch_only}) || ({})", list(&others))
 }
 
 /// The text of messages that aren't the user's own: phrases and word lists
@@ -777,6 +793,23 @@ mod tests {
         assert!(!matches(only, "forsen", "a", "a giveXaway"));
         assert!(!matches(only, "nymn", "a", "give.away"));
         assert!(!matches(only, "forsen", "me", "give.away"), "ours");
+        assert!(!matches(only, "kick:forsen", "a", "give.away"));
+        let targets = ["twitch:forsen", "kick:xqc", "any:nymn"];
+        for scope in ["only", "except"] {
+            let some = phrase(json!({ "channelScope": scope, "channelTargets": targets }));
+            for (chat, listed) in [
+                ("forsen", true),
+                ("kick:forsen", false),
+                ("xqc", false),
+                ("kick:xqc", true),
+                ("nymn", true),
+                ("kick:nymn", true),
+                ("youtube:@nymn", true),
+            ] {
+                let sets_off = matches(&some.phrases[0], chat, "a", "give.away");
+                assert_eq!(sets_off, listed == (scope == "only"), "{scope} {chat}");
+            }
+        }
         let except =
             phrase(json!({ "channelScope": "except", "channelTargets": ["youtube:some.one"] }));
         let except = &except.phrases[0];

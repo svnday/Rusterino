@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
 use crate::message::{Message, MessageKind};
+use crate::platform::short_name;
 
 static PREDICATE: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
     fancy_regex::Regex::new(
@@ -174,7 +175,15 @@ impl Predicate {
                 .split(' ')
                 .filter(|w| !w.is_empty())
                 .any(|w| crate::links::parse(w).is_some()),
-            Kind::Channel(channels) => contains_ci(channels, &m.channel),
+            // A chat of another site is found by its name there as well as by
+            // its key.
+            Kind::Channel(channels) => {
+                let name = short_name(&m.channel);
+                contains_ci(channels, &m.channel)
+                    || (name != &*m.channel
+                        && (contains_ci(channels, name)
+                            || contains_ci(channels, name.trim_start_matches('@'))))
+            }
             Kind::Flags(flags) => {
                 let have = message_flags(m);
                 // Timeouts are system messages too, but `is:system` leaves
@@ -314,6 +323,27 @@ mod tests {
 
     fn find(query: &str, m: &Message) -> bool {
         matches(&parse_predicates(query), m, None)
+    }
+
+    /// Chats of other sites are found by the name they are shown with, and by
+    /// their key.
+    #[test]
+    fn finds_chats_of_other_sites_by_name() {
+        let mut m = msg("someone", "hi");
+        m.channel = "kick:xqc".into();
+        assert!(find("in:xqc", &m));
+        assert!(find("in:forsen,XQC", &m));
+        assert!(find("in:kick:xqc", &m));
+        assert!(!find("in:forsen", &m));
+        assert!(!find("in:youtube:xqc", &m));
+        assert!(!find("-in:xqc", &m));
+        m.channel = "youtube:@some.one".into();
+        for name in ["some.one", "@some.one", "youtube:@some.one"] {
+            assert!(find(&format!("in:{name}"), &m), "{name}");
+        }
+        m.channel = "xqc".into();
+        assert!(find("in:xqc", &m));
+        assert!(!find("in:kick:xqc", &m));
     }
 
     /// A sender is found by the nickname that chat shows, and still by the
