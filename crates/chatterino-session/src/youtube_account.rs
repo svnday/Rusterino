@@ -613,7 +613,11 @@ impl YouTubeAccount {
                 }
             }
         }
-        let quota = self.lock_quota().clone();
+        let quota = {
+            let mut running = self.lock_quota();
+            running.drop_future(Utc::now());
+            running.clone()
+        };
         if quota != self.file.quota {
             self.file.quota = quota;
             self.save_file();
@@ -739,7 +743,7 @@ impl YouTubeAccount {
         let Some(path) = &self.path else {
             return;
         };
-        let (mine, before) = (&self.file, &self.saved);
+        let (mine, before, now) = (&self.file, &self.saved, Utc::now());
         let counted = if before.project == mine.project {
             before.quota.clone()
         } else {
@@ -759,7 +763,7 @@ impl YouTubeAccount {
                     leftovers: newer(theirs.leftovers, &mine.leftovers, &before.leftovers),
                     // Both windows use up the same project's quota.
                     quota: if theirs.project == mine.project {
-                        mine.quota.merged(&counted, &theirs.quota)
+                        mine.quota.merged(&counted, &theirs.quota, now)
                     } else if mine.project == before.project {
                         theirs.quota
                     } else {
@@ -782,7 +786,7 @@ impl YouTubeAccount {
                 if file.project == self.file.project {
                     let mut running = self.lock_quota();
                     // Calls may have ended since `mine` was taken from it.
-                    *running = running.merged(&self.file.quota, &file.quota);
+                    *running = running.merged(&self.file.quota, &file.quota, now);
                     drop(running);
                     self.file.quota = file.quota;
                 }
@@ -1486,6 +1490,31 @@ mod tests {
         assert_eq!(used(&a), 20);
         assert_eq!(used(&b), 1002);
         assert_eq!(used(&app.start("a.json")), 20);
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_does_not_stop_the_count() {
+        let app = App::new("ahead", Some(ONE));
+        // It is set right by now.
+        let start = || {
+            let file = r#"{"quota":{"day":"2999-01-01","used":200}}"#;
+            std::fs::write(app.dir.join("a.json"), file).unwrap();
+            app.start("a.json")
+        };
+        let used = |account: &YouTubeAccount| account.quota(Utc::now(), 10_000).used;
+        let mut account = start();
+        account.lock_quota().spend(Utc::now(), Call::Send);
+        account.poll();
+        assert_eq!(used(&account), 20);
+        assert_eq!(used(&app.start("a.json")), 20);
+
+        // Google's refusals count too, also before anything else does.
+        let mut account = start();
+        account.poll();
+        // Late enough on any day for a refusal to be about it.
+        let late = resets_at(Utc::now()) - chrono::TimeDelta::minutes(1);
+        account.lock_quota().refused(late, Call::Send);
+        assert!(account.lock_quota().is_refused(late));
     }
 
     #[test]
