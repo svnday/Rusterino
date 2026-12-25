@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use super::source::{Source, without_bom};
 use super::values::{Group, Values};
 
+/// Where Moltorino keeps the chosen theme.
+pub(super) const MOLTORINO_THEME: &str = "/appearance/theme/moltorinoSelection";
+
 /// Moltorino's own themes. They are part of the app, so there is no file
 /// that could be copied. The first is what everyone gets who doesn't choose.
 const MOLTORINO_DEFAULT: &str = "Moltorino Midnight";
@@ -70,7 +73,7 @@ pub(super) fn read(source: &Source, own: Option<&Path>) -> Themes {
         }
     }
     let chosen = source
-        .text("/appearance/theme/moltorinoSelection")
+        .text(MOLTORINO_THEME)
         .or_else(|| source.text(keys::THEME_NAME.path));
     for (path, theme) in [
         (keys::THEME_NAME.path, chosen),
