@@ -244,16 +244,22 @@ impl MergedChats {
     /// The split to show message `id` in (`WindowManager::scrollToMessage`):
     /// `from`, where that was asked for, or else the first of `splits` that
     /// has it. Lists of messages from every chat, like the mentions, don't
-    /// count.
+    /// count. `seq` is the message's number, if known: it finds one that is
+    /// only on disk, which takes a read there.
     pub fn split_with_message<'a>(
         &self,
         from: SplitId,
         splits: impl IntoIterator<Item = &'a Split>,
         state: &ChatState,
         id: &str,
+        seq: Option<u64>,
     ) -> Option<SplitId> {
         let has_it = |split: &&Split| {
-            let shown = || self.shown(split, state)?.find_message(id);
+            let shown = || {
+                let channel = self.shown(split, state)?;
+                let on_disk = || channel.message_by_seq(seq?);
+                channel.find_message(id).or_else(on_disk)
+            };
             shows_chats(split) && shown().is_some()
         };
         let mut found = splits.into_iter().filter(has_it).peekable();
@@ -274,7 +280,7 @@ impl MergedChats {
         let splits: Vec<&Split> = splits.into_iter().collect();
         let stays = splits.iter().any(|s| s.id == from && shows_chats(s));
         let splits = splits.into_iter().filter(|s| !stays || s.id == from);
-        self.split_with_message(from, splits, state, id)
+        self.split_with_message(from, splits, state, id, None)
     }
 
     /// What passed the filters of `split`, if it has some. Its messages can
@@ -737,7 +743,7 @@ mod tests {
         );
 
         let go = |merged: &MergedChats, state: &ChatState, from, id| {
-            merged.split_with_message(from, all, state, id)
+            merged.split_with_message(from, all, state, id, None)
         };
         // The mentions are where one comes from, not where one goes.
         assert_eq!(go(&merged, &state, 1, "keep 1"), Some(2));
@@ -791,6 +797,48 @@ mod tests {
         let of = merged.message_channel(&both, &state, &id);
         assert_eq!(of.as_deref(), Some("youtube:@early"));
         assert!(merged.message(&both, &state, &id).is_some());
+    }
+
+    #[test]
+    fn a_message_on_disk_is_gone_to_by_its_number() {
+        let mut state = ChatState::default();
+        state.set_scrollback_limit(5000);
+        let all = [split(1, &["a", "b"], 0), Split::chat(2, "a")];
+        let all = [&all[0], &all[1], &Split::chat(3, "b")];
+        let mut merged = MergedChats::default();
+        for channel in ["a", "b"] {
+            state.open(channel);
+            let chat = state.channel_mut(channel).unwrap();
+            chat.use_cold_storage(None, 2);
+        }
+        merged.sync(all, &state, NO_RULES);
+        let shown = merged.chats.values_mut().next().unwrap();
+        shown.channel.use_cold_storage(None, 2);
+        let padding = "x".repeat(200);
+        for i in 0..1000 {
+            say(&mut state, "a", &format!("a{i} {padding}"));
+            say(&mut state, "b", &format!("b{i} {padding}"));
+            merged.sync(all, &state, NO_RULES);
+        }
+        // A search of both chats, as they have them on disk too.
+        let searched = merged.searched([all[1], all[2]], &state).unwrap();
+        let results = searched.snapshot();
+        let found = results.iter().find(|m| m.text.starts_with("b0 ")).unwrap();
+        let id = found.id.as_ref().unwrap().to_string();
+        let go = |from, seq| merged.split_with_message(from, all, &state, &id, seq);
+        assert_eq!(go(2, None), None, "its ID is only on disk");
+        assert_eq!(go(2, Some(found.seq)), Some(1));
+        assert_eq!(go(3, Some(found.seq)), Some(3));
+        // Where the split's list has it, without reading any of it.
+        let mut index = chatterino_core::message_view::MessageIndex::default();
+        index.sync(state.channel("b").unwrap(), None, &mut |_| 10.0);
+        assert_eq!(index.find(found.seq), Some(0));
+        let chat = state.channel_mut("b").unwrap();
+        chat.set_limit(500);
+        assert_eq!(
+            merged.split_with_message(3, [all[2]], &state, &id, Some(found.seq)),
+            None
+        );
     }
 
     #[test]

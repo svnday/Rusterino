@@ -51,6 +51,7 @@ pub(super) fn read(source: &Source) -> Highlights {
         for group in [&mut found.phrases, &mut found.users, &mut found.badges] {
             group.retain(Highlight::can_match);
         }
+        rewrite_chats(&mut found.phrases, |_| true);
         return found;
     }
     found.builtins = builtins(source);
@@ -102,7 +103,7 @@ pub(super) fn read(source: &Source) -> Highlights {
                     format!("^{}$", regex::escape(name))
                 };
                 let case_sensitive = regex && entry.flag("case").unwrap_or(false);
-                channels.filter("author.login", &pattern, case_sensitive)
+                channels.filter(AUTHOR, &pattern, case_sensitive)
             }
         };
         let outcome = outcome(entry, &sounds, true);
@@ -133,9 +134,9 @@ fn skipped(pattern: &str) -> bool {
 pub(super) struct Merged {
     /// How many highlights are new.
     pub added: usize,
-    /// How many of the app's own got something set.
+    /// How many that were here got something set.
     pub filled: usize,
-    /// How many of those are set differently here.
+    /// How many of the app's own are set differently here.
     pub kept: usize,
 }
 
@@ -178,6 +179,12 @@ impl Highlights {
                 merged.kept += usize::from(differs);
             }
         }
+        // Those an older version brought over.
+        let theirs = || self.phrases.iter().chain(&self.users);
+        let is_theirs = |chats: &str| {
+            theirs().any(|h| filter_text_of(h).is_some_and(|text| text.starts_with(chats)))
+        };
+        merged.filled += rewrite_chats(&mut here.highlights, is_theirs);
         // Where Chatterino puts each kind in the list; the first highlight
         // that matches a message colors it. Never before the user's own.
         for (group, place) in [
@@ -207,6 +214,50 @@ impl Highlights {
         }
         merged
     }
+}
+
+fn filter_text_of(highlight: &Highlight) -> Option<&str> {
+    match &highlight.kind {
+        Kind::Filter { filter_text } => Some(filter_text),
+        _ => None,
+    }
+}
+
+/// Makes highlights that [`Channels::filter`] wrote up to version 0.4.1 say
+/// what it writes now, if `these` is true for the part about their chats.
+/// Returns how many.
+fn rewrite_chats(highlights: &mut [Highlight], these: impl Fn(&str) -> bool) -> usize {
+    let mut count = 0;
+    for highlight in highlights {
+        let Kind::Filter { filter_text } = &mut highlight.kind else {
+            continue;
+        };
+        if let Some((chats, condition)) = chats_now(filter_text)
+            && these(&chats)
+        {
+            *filter_text = format!("{chats}{condition}");
+            count += 1;
+        }
+    }
+    count
+}
+
+/// The two parts of a filter that [`Channels::filter`] wrote up to version
+/// 0.4.1, the one about its chats as it is written now. A name without a
+/// site was only the chat on Twitch then.
+fn chats_now(filter_text: &str) -> Option<(String, &str)> {
+    static WRITTEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)^(!?)\(\{"([^{}]+)"\} contains channel\.name\) && (.+)$"#)
+            .expect("valid regex")
+    });
+    let (_, [not, names, condition]) = WRITTEN.captures(filter_text)?.extract();
+    let is_ours = [OTHERS_TEXT, AUTHOR].iter().any(|what| {
+        let rest = condition.strip_prefix(what);
+        rest.is_some_and(|rest| rest.starts_with(" match r"))
+    });
+    let names: Vec<_> = names.split("\", \"").map(str::to_owned).collect();
+    let chats = format!("{not}({}) && ", in_chats(&names));
+    (is_ours && !filter_text.starts_with(&chats)).then_some((chats, condition))
 }
 
 /// What makes two highlights the same one.
@@ -479,6 +530,9 @@ fn in_chats(names: &[String]) -> String {
 /// The text of messages that aren't the user's own: phrases and word lists
 /// never match those, but filters do.
 const OTHERS_TEXT: &str = "!author.self && message.content";
+
+/// Who wrote a message.
+const AUTHOR: &str = "author.login";
 
 /// Whether `pattern` works as a regex here. In a filter one that doesn't
 /// just never matches.
@@ -828,6 +882,92 @@ mod tests {
         let user = json!({ "pattern": "^forsen$", "regex": true });
         let user = &read_one("/highlighting/users", user).users[0];
         assert!(matches(user, "nymn", "forsen", "hi") && !matches(user, "nymn", "a", "hi"));
+    }
+
+    /// The texts are those of version 0.4.1, when a name without a site was
+    /// only the chat on Twitch.
+    #[test]
+    fn highlights_of_an_older_import_are_known_again() {
+        let list = HighlightSettings::HIGHLIGHTS_PATH;
+        let text = r#"!author.self && message.content match ri"(?:\b|\s|^)(?:give)(?:\b|\s|$)""#;
+        let user = r#"author.login match ri"^a$""#;
+        let own = r#"({"forsen"} contains channel.name) && message.content contains "x""#;
+        let old = [
+            format!(r#"({{"forsen"}} contains channel.name) && {text}"#),
+            format!(r#"!({{"kick:xqc", "forsen"}} contains channel.name) && {text}"#),
+            format!(r#"({{"forsen"}} contains channel.name) && {user}"#),
+            // No longer there, but in the same chat.
+            format!(
+                r#"({{"forsen"}} contains channel.name) && {}"#,
+                text.replace("give", "x")
+            ),
+            // The user's own, and one for a chat that isn't there any more.
+            own.to_owned(),
+            format!(r#"({{"nymn"}} contains channel.name) && {text}"#),
+        ];
+        let mut settings = Settings::in_memory();
+        let saved: Vec<_> = (0..old.len())
+            .map(|i| json!({ "id": i.to_string(), "type": "filter", "filterText": old[i] }))
+            .collect();
+        settings.set_raw(list, json!(saved));
+
+        let mut theirs = Settings::in_memory();
+        let of = |pattern: &str, scope: &str, targets: &[&str]| json!({ "pattern": pattern, "channelScope": scope, "channelTargets": targets });
+        theirs.set_raw(
+            "/highlighting/highlights",
+            json!([
+                of("give", "only", &["twitch:forsen"]),
+                of("give", "except", &["kick:xqc", "twitch:forsen"]),
+            ]),
+        );
+        theirs.set_raw(
+            "/highlighting/users",
+            json!([of("a", "only", &["twitch:forsen"])]),
+        );
+        let dir = std::path::PathBuf::new();
+        let theirs = read(&Source {
+            dir,
+            settings: theirs,
+        });
+        let merged = theirs.merge(&mut settings);
+        assert_eq!((merged.added, merged.filled, merged.kept), (0, 4, 0));
+        let here = HighlightSettings::from_values(settings.get_raw(list), None).highlights;
+        let here: Vec<_> = here
+            .iter()
+            .filter(|h| filter_text_of(h).is_some())
+            .collect();
+        let texts: Vec<_> = here.iter().filter_map(|h| filter_text_of(h)).collect();
+        assert_eq!(texts[0], filter_text_of(&theirs.phrases[0]).unwrap());
+        assert_eq!(texts[1], filter_text_of(&theirs.phrases[1]).unwrap());
+        assert_eq!(texts[2], filter_text_of(&theirs.users[0]).unwrap());
+        assert_eq!(texts[4..], old[4..]);
+        for (i, chat, text, expected) in [
+            (0, "forsen", "give", true),
+            (0, "kick:forsen", "give", false),
+            (1, "forsen", "give", false),
+            (1, "kick:forsen", "give", true),
+            (1, "kick:xqc", "give", false),
+            (2, "forsen", "hi", true),
+            (2, "kick:forsen", "hi", false),
+            (3, "forsen", "x", true),
+            (3, "kick:forsen", "x", false),
+        ] {
+            assert_eq!(matches(here[i], chat, "a", text), expected, "{i} {chat}");
+        }
+        // Once is enough.
+        let again = theirs.merge(&mut settings);
+        assert_eq!((again.added, again.filled), (0, 0));
+
+        // From another copy of this app that is still at that version.
+        let mut other = Settings::in_memory();
+        other.set_raw(list, json!(saved[..1]));
+        let dir = std::path::PathBuf::new();
+        let other = read(&Source {
+            dir,
+            settings: other,
+        });
+        assert_eq!(other.merge(&mut settings).added, 0);
+        assert!(!matches(&other.phrases[0], "kick:forsen", "a", "give"));
     }
 
     #[test]

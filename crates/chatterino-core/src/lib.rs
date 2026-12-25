@@ -58,6 +58,7 @@ pub mod quick_switcher;
 pub mod recent_messages;
 pub mod search;
 pub mod seen_names;
+pub mod selection;
 pub mod send;
 pub mod shared_chat;
 pub mod similarity;
@@ -624,22 +625,19 @@ impl Channel {
             let replaced: HashMap<u64, u64> =
                 replaced.filter_map(|&(old, by)| Some((by?, old))).collect();
             messages.retain(|m| {
-                // One in place of another belongs where that one was.
-                let mut seq = m.seq;
-                while !here.contains(&seq)
-                    && let Some(&old) = replaced.get(&seq)
-                {
-                    seq = old;
-                }
-                if here.contains(&seq) {
+                // One in place of another belongs where that one was: its
+                // own number, then those it had before.
+                let older = |seq: &u64| replaced.get(seq).copied();
+                let numbers = std::iter::successors(Some(m.seq), older);
+                if numbers.clone().any(|seq| here.contains(&seq)) {
                     return true;
                 }
-                let arrived = Some(seq) > highest && !m.history;
+                let arrived = numbers.clone().last() > highest && !m.history;
                 if !arrived && m.time <= last.time {
                     return false;
                 }
-                let on_disk = self.cold.find_seq(seq);
-                on_disk.is_none_or(|old| seq != m.seq && m.time > old.time)
+                let on_disk = numbers.clone().find_map(|seq| self.cold.find_seq(seq));
+                on_disk.is_none_or(|old| old.seq != m.seq && m.time > old.time)
             });
         }
         let skip = messages.len().saturating_sub(self.limit);
@@ -826,6 +824,25 @@ impl Channel {
         let known = self.removed.len();
         let new = usize::try_from(new).unwrap_or(known).min(known);
         self.removed.range(known - new..).copied()
+    }
+
+    /// The number of the message that is in place of the one numbered `seq`
+    /// now, if that was replaced and not long ago.
+    pub fn replacement_of(&self, seq: u64) -> Option<u64> {
+        let mut now = seq;
+        for (old, by) in &self.removed {
+            if *old == now {
+                now = (*by)?;
+            }
+        }
+        (now != seq).then_some(now)
+    }
+
+    /// Takes over which messages of `source` were replaced, for a view of
+    /// some of them ([`Self::replacement_of`]).
+    pub fn share_replacements_of(&mut self, source: &Channel) {
+        self.removed.clone_from(&source.removed);
+        self.log.removed = source.log.removed;
     }
 
     /// How the message list changed; see [`MessageLog`].

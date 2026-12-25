@@ -709,6 +709,66 @@ mod tests {
         }
     }
 
+    /// The line in place of another has gone to disk itself, and a late
+    /// message after it, so by its time it could still belong in memory.
+    #[test]
+    fn a_remerge_adds_no_replaced_line_that_is_on_disk() {
+        let mut late = Late::new();
+        late.replace(0, "a11", "line", 110);
+        late.sync();
+        late.push(1, "b", 95);
+        late.sync();
+        late.more(10);
+        assert_eq!(late.newest_on_disk(), "b");
+        for i in 0..3 {
+            let of = |i| format!("other {i}");
+            let old = if i == 0 { "a21".to_owned() } else { of(i - 1) };
+            late.replace(0, &old, &of(i), 210);
+            late.sync();
+            let mut expected = and(21, &["b", "line", &of(i)]);
+            expected.retain(|m| m != "a11");
+            assert_eq!(late.sorted(), expected);
+        }
+        // Nor what takes its place now, sent at the same time.
+        let line = late.chats[0]
+            .messages
+            .iter()
+            .position(|m| *m.text == *"line");
+        let line = line.unwrap();
+        let mut edited = Message::clone(&late.chats[0].messages[line]);
+        edited.text = "edited".into();
+        late.chats[0].replace_at(line, edited);
+        late.sync();
+        let mut expected = and(21, &["b", "line", "other 2"]);
+        expected.retain(|m| m != "a11");
+        assert_eq!(late.sorted(), expected);
+    }
+
+    /// A line stacks onto one that is on disk and follows it there.
+    #[test]
+    fn a_remerge_adds_a_stacked_line_once() {
+        let mut late = Late::new();
+        late.more(10);
+        assert_eq!(late.newest_on_disk(), "a11");
+        late.replace(0, "a11", "a11 (2 times)", 115);
+        late.sync();
+        assert_eq!(late.sorted(), and(22, &["a11 (2 times)"]));
+        late.push(1, "b", 95);
+        late.sync();
+        for i in 22..32 {
+            late.push(0, &format!("a{i}"), i * 10);
+            late.sync();
+        }
+        assert_eq!(late.newest_on_disk(), "b");
+        for i in 0..3 {
+            let of = |i| format!("line {i}");
+            let old = if i == 0 { "a31".to_owned() } else { of(i - 1) };
+            late.replace(0, &old, &of(i), 310);
+            late.sync();
+            assert_eq!(late.sorted(), and(31, &["a11 (2 times)", "b", &of(i)]));
+        }
+    }
+
     #[test]
     fn a_late_message_that_comes_with_a_remerge_is_kept() {
         let mut late = Late::new();

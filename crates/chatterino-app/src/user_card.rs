@@ -660,6 +660,9 @@ fn card_ui(
         return;
     }
     let mut messages = Channel::new(&card.channel);
+    if let Some(channel) = channel {
+        messages.share_replacements_of(channel);
+    }
     let mut list = card.info.messages(channel, env.hide_similar);
     // `ChannelView`'s message limit: the newest ones stay.
     list.drain(..list.len().saturating_sub(env.scrollback_limit));

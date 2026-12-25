@@ -1207,8 +1207,9 @@ impl ChatterinoApp {
     /// the view belongs to when it shows the message, else the first split
     /// in any window that does (`WindowManager::scrollToMessage` skips
     /// mentions and AutoMod splits), selecting its tab and window. A link in
-    /// the split's own lines (`own_link`) doesn't lead out of a chat.
-    fn go_to_message(&mut self, from: SplitId, message_id: &str, own_link: bool) {
+    /// the split's own lines (`own_link`) doesn't lead out of a chat. `seq`
+    /// is the message's number, if known.
+    fn go_to_message(&mut self, from: SplitId, message_id: &str, seq: Option<u64>, own_link: bool) {
         let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
         let splits = tabs.flat_map(|tab| tab.splits.splits());
         let state = &self.session.state;
@@ -1216,7 +1217,7 @@ impl ChatterinoApp {
             self.multi.split_of_link(from, splits, state, message_id)
         } else {
             self.multi
-                .split_with_message(from, splits, state, message_id)
+                .split_with_message(from, splits, state, message_id, seq)
         };
         let found = self
             .session
@@ -1239,7 +1240,7 @@ impl ChatterinoApp {
         self.active_window = w;
         self.select_tab_uid(tab, Some(split));
         self.active_window = before;
-        self.chat_view.scroll_to_message(split, message_id);
+        self.chat_view.scroll_to_message(split, message_id, seq);
         self.selected_window = window;
         let viewport = self.viewport_of(window);
         self.ctx
@@ -2088,7 +2089,9 @@ impl ChatterinoApp {
             ChatAction::JumpToChannel(name) => {
                 self.in_main_window(|app| app.jump_to_channel(&name))
             }
-            ChatAction::GoToMessage { message_id } => self.go_to_message(split, &message_id, false),
+            ChatAction::GoToMessage { message_id, seq } => {
+                self.go_to_message(split, &message_id, seq, false);
+            }
             ChatAction::ExecuteCommand {
                 name,
                 channel,
@@ -2466,8 +2469,8 @@ impl ChatterinoApp {
                 SplitAction::AddSibling(id) => self.append_new_split(Some(id)),
                 SplitAction::Insert(id, direction) => self.insert_new_split(Some((id, direction))),
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
-                SplitAction::Chat(id, ChatAction::GoToMessage { message_id }) => {
-                    self.go_to_message(id, &message_id, true);
+                SplitAction::Chat(id, ChatAction::GoToMessage { message_id, seq }) => {
+                    self.go_to_message(id, &message_id, seq, true);
                 }
                 SplitAction::Chat(id, chat) => self.chat_action(id, chat),
             }

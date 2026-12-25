@@ -50,7 +50,8 @@ enum Item {
         new_tab: bool,
     },
     Streamlink(String),
-    GoToMessage(String),
+    /// To the message with this ID and number.
+    GoToMessage(String, u64),
     ViewThread(String),
     /// "Hide alerts from …" or "Hide all …" on an activity feed line.
     HideActivity(chatterino_session::activity::Hide),
@@ -260,7 +261,7 @@ impl ChatWindow {
             return;
         }
         if let ChatAction::GoToMessage { message_id } = &action {
-            self.go_to_message(split, message_id, true, cx);
+            self.go_to_message(split, message_id, None, true, cx);
             return;
         }
         self.run_chat_action(split, action, window, cx);
@@ -328,7 +329,7 @@ impl ChatWindow {
             }
             ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::GoToMessage { message_id } => {
-                self.go_to_message(split, &message_id, false, cx);
+                self.go_to_message(split, &message_id, None, false, cx);
             }
             ChatAction::Mention(user) => {
                 if let Some(entry) = self.inputs.get(&split) {
@@ -521,8 +522,9 @@ impl ChatWindow {
                 || channel_name == chatterino_core::ACTIVITY_CHANNEL;
             if go_to && let Some(id) = msg.id.as_ref().map(ToString::to_string) {
                 // Greyed out where no split shows the message any more.
-                let shown = self.split_with_message(split, &id, false).is_some();
-                items.push(("Go to message".into(), Item::GoToMessage(id), shown));
+                let to = self.split_with_message(split, &id, Some(msg.seq), false);
+                let item = Item::GoToMessage(id, msg.seq);
+                items.push(("Go to message".into(), item, to.is_some()));
             }
             if let Some(channel) = self.shown_channel(split).filter(|_| dialog.is_none()) {
                 for (label, hide) in chatterino_session::activity::menu_entries(channel, seq, msg) {
@@ -742,9 +744,9 @@ impl ChatWindow {
                                 Item::Streamlink(name) => {
                                     chatterino_session::streamlink::request(name);
                                 }
-                                Item::GoToMessage(id) => {
+                                Item::GoToMessage(id, seq) => {
                                     if let Some(split) = split {
-                                        this.go_to_message(split, id, false, cx);
+                                        this.go_to_message(split, id, Some(*seq), false, cx);
                                     }
                                 }
                                 Item::ViewThread(root) => {
