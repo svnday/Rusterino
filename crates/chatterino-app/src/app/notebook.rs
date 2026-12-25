@@ -1648,11 +1648,10 @@ impl ChatterinoApp {
                             // Only the tabs the group shows, like "Close
                             // Multiple Tabs". Highest index first, so the
                             // others keep their places.
-                            let visible = self.visible_tabs();
-                            for i in tab_groups::members_descending(&self.window().tabs, &name) {
-                                if visible[i] {
-                                    self.close_tab(i);
-                                }
+                            let shown = self.visible_tabs();
+                            let tabs = &self.window().tabs;
+                            for i in tab_groups::shown_members_descending(tabs, &name, &shown) {
+                                self.close_tab(i);
                             }
                         }
                     }

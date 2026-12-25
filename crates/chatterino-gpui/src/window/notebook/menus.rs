@@ -443,8 +443,10 @@ impl ChatWindow {
         );
     }
 
+    /// Only the tabs the group shows, like "Close Multiple Tabs".
     fn close_group(&mut self, name: &str, cx: &mut Context<Self>) {
-        for i in tab_groups::members_descending(&self.window().tabs, name) {
+        let shown = self.visible_tabs();
+        for i in tab_groups::shown_members_descending(&self.window().tabs, name, &shown) {
             self.remove_tab(i);
         }
         self.layout_changed(cx);

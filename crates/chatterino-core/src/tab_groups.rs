@@ -621,11 +621,11 @@ pub fn ungroup(tabs: &mut [Tab], name: &str) {
     }
 }
 
-/// The indexes of a group's tabs, highest first so they can be removed in
-/// order.
-pub fn members_descending(tabs: &[Tab], name: &str) -> Vec<usize> {
+/// The indexes of a group's tabs that are `shown`, highest first so they
+/// can be removed in order.
+pub fn shown_members_descending(tabs: &[Tab], name: &str, shown: &[bool]) -> Vec<usize> {
     let mut out: Vec<usize> = (0..tabs.len())
-        .filter(|&i| tabs[i].group.as_deref() == Some(name))
+        .filter(|&i| shown[i] && tabs[i].group.as_deref() == Some(name))
         .collect();
     out.reverse();
     out
@@ -994,7 +994,9 @@ mod tests {
         assert!(!rename_group(&mut t, "a", " "));
         assert!(rename_group(&mut t, "a", "c"));
         assert_eq!(group_names(&t), ["c", "b"]);
-        assert_eq!(members_descending(&t, "c"), [2, 0]);
+        assert_eq!(shown_members_descending(&t, "c", &[true; 3]), [2, 0]);
+        // Closing a group leaves the tabs the bar hides.
+        assert_eq!(shown_members_descending(&t, "c", &[true, true, false]), [0]);
         // A taken name merges the groups.
         assert!(rename_group(&mut t, "b", "c"));
         assert_eq!(group_names(&t), ["c"]);
