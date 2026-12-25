@@ -84,6 +84,23 @@ pub fn set_clamped_ui_scale(settings: &mut Settings, value: f32) {
     settings.set(&keys::UI_SCALE, value.clamp(0.2, 10.0));
 }
 
+/// How much a zoom key or a notch of Ctrl+wheel changes a scale.
+pub const ZOOM_STEP: f32 = 0.1;
+
+/// Zooming with the keys or Ctrl+wheel (`Settings::setClampedUiScale`).
+/// It isn't an edit in the settings dialog: Cancel keeps it.
+pub fn zoom_ui(settings: &mut Settings, scale: f32) {
+    // In floats, steps of 0.1 add up to numbers like 1.3000001.
+    let scale = (scale * 1000.0).round() / 1000.0;
+    settings.change_for_good(|settings| set_clamped_ui_scale(settings, scale));
+}
+
+/// `BaseWindow::wheelEvent`: how a Ctrl+wheel event moved `x` and `y`
+/// changes a scale. One step however far it turned, none sideways.
+pub fn wheel_zoom_step(x: f32, y: f32) -> Option<f32> {
+    (x == 0.0 && y != 0.0).then(|| ZOOM_STEP.copysign(y))
+}
+
 /// `Settings::getClampedOverlayScale`.
 pub fn clamped_overlay_scale(settings: &Settings) -> f32 {
     settings.get(&keys::OVERLAY_SCALE_FACTOR).clamp(0.2, 10.0)

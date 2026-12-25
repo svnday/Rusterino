@@ -10,8 +10,8 @@ use std::sync::Arc;
 use chatterino_core::Message;
 use chatterino_core::layout::SplitId;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Stateful,
-    Window, prelude::*,
+    AnyElement, ClipboardItem, Context, Div, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Stateful, Window, prelude::*,
 };
 
 use super::ChatWindow;
@@ -23,6 +23,7 @@ use crate::message::{Assets, ChatAction, OnAction, message_row};
 /// they belong to, and its selection.
 pub(super) struct Messages<'a> {
     pub(super) selection: &'a LocalSelection,
+    pub(super) list: &'a ListState,
     pub(super) shown: &'a [Arc<Message>],
     /// The split clicks act in.
     pub(super) split: Option<SplitId>,
@@ -103,6 +104,15 @@ impl ChatWindow {
             self.style.reply_context = reply_context;
         }
         row
+    }
+
+    /// The rows' heights changed.
+    pub(super) fn remeasure_dialogs(&self) {
+        for open in self.dialogs.open.values() {
+            if let Some(messages) = open.dialog.messages() {
+                messages.list.remeasure();
+            }
+        }
     }
 
     /// Wraps a dialog's message list: dragging over it selects.

@@ -603,6 +603,12 @@ impl ChatterinoApp {
         });
     }
 
+    /// Changes the `uiScale` setting and applies it at once.
+    fn zoom_ui(&mut self, scale: f32) {
+        chatterino_settings::zoom_ui(&mut self.session.settings, scale);
+        self.load_appearance();
+    }
+
     /// Re-applies theme and appearance after the settings changed.
     fn apply_appearance_settings(&mut self) {
         let generation = self.session.settings.generation();
@@ -1022,8 +1028,9 @@ impl ChatterinoApp {
     /// filter dialogs and the quick switcher, and its hotkeys. Drawn in
     /// that window's pass, so they open in it.
     fn window_dialogs_ui(&mut self, ctx: &egui::Context) {
-        if let Some(zoom) = fonts::zoom_hotkeys(ctx, ctx.zoom_factor()) {
-            ctx.set_zoom_factor(zoom);
+        let scale = chatterino_settings::clamped_ui_scale(&self.session.settings);
+        if let Some(scale) = fonts::zoom_hotkeys(ctx, scale) {
+            self.zoom_ui(scale);
         }
         self.channel_dialog_window();
         self.room_mode_prompt_window(ctx);

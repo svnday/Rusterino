@@ -161,6 +161,7 @@ impl ChatWindow {
                     this.pause_modifiers_changed(event.modifiers, cx);
                 },
             ))
+            .child(Self::zoom_wheel(Some(id), cx))
             .child(contents)
             // Over the contents' top, which the notebook leaves free.
             .children(title_bar.map(|bar| bar.absolute().top_0().left_0()))

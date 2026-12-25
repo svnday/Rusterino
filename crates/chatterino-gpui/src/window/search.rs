@@ -46,6 +46,7 @@ impl SearchDialog {
     pub(super) fn messages(&self) -> super::dialog_messages::Messages<'_> {
         super::dialog_messages::Messages {
             selection: &self.selection,
+            list: &self.list,
             shown: &self.results,
             split: self.split,
             channel: None,

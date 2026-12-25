@@ -263,20 +263,20 @@ impl ChatWindow {
         if !event.modifiers.control {
             return;
         }
-        let delta = event.delta.pixel_delta(px(1.0)).y.as_f32();
-        if delta == 0.0 {
+        let Some(step) = super::zoom::wheel_step(event) else {
             return;
-        }
+        };
         let scale = chatterino_settings::clamped_overlay_scale(&self.session.settings);
-        chatterino_settings::set_clamped_overlay_scale(
-            &mut self.session.settings,
-            scale + 0.1 * delta.signum(),
-        );
-        // The rows' heights change with the zoom.
+        chatterino_settings::set_clamped_overlay_scale(&mut self.session.settings, scale + step);
+        self.remeasure_overlays();
+        cx.notify();
+    }
+
+    /// The rows' heights changed.
+    pub(super) fn remeasure_overlays(&self) {
         for overlay in &self.overlays.open {
             overlay.view.list.remeasure();
         }
-        cx.notify();
     }
 
     /// What the overlay window shows.

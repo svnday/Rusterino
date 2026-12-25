@@ -218,6 +218,14 @@ impl ChatWindow {
             .unwrap_or_else(|| point(px(0.0), px(tab_height(self.style.zoom))))
     }
 
+    /// Whether `at` is on the tab strip of the window `uid`.
+    pub(super) fn over_tab_strip(&self, uid: u64, at: Point<Pixels>) -> bool {
+        self.notebook
+            .bars
+            .get(&uid)
+            .is_some_and(|(strip, _)| contains(strip, (at.x.into(), at.y.into())))
+    }
+
     /// The current window's tabs, as the strip shows them.
     fn tab_infos(&self) -> Vec<TabInfo> {
         let logos = self.session.settings.get(&keys::SHOW_TAB_PLATFORM_LOGO);

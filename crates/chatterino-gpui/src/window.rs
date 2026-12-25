@@ -318,7 +318,6 @@ pub struct ChatWindow {
     pause_modifier_held: bool,
     input_live: input_live::InputLive,
     thumbnail: stream_thumbnail::Thumbnail,
-    zoom: zoom::Zoom,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
@@ -458,7 +457,6 @@ impl ChatWindow {
             pause_modifier_held: false,
             input_live: Default::default(),
             thumbnail: Default::default(),
-            zoom: Default::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
@@ -494,6 +492,7 @@ impl ChatWindow {
             self.session.apply_chat_settings();
             self.load_appearance(cx);
             self.load_split_filters();
+            self.remeasure_messages();
         }
         self.session.apply_frame_settings();
         let pumped = self.session.pump();
@@ -525,6 +524,17 @@ impl ChatWindow {
         self.update_tab_highlights();
         self.perf_tick(pumped.events, cx);
         cx.notify();
+    }
+
+    /// Measures all messages again after a setting changed: the lists
+    /// keep the height a row had, and many settings change it (the zoom,
+    /// the font, the density, what is shown).
+    fn remeasure_messages(&self) {
+        for view in self.splits.values() {
+            view.list.remeasure();
+        }
+        self.remeasure_overlays();
+        self.remeasure_dialogs();
     }
 
     /// The look, theme before custom colors, theme and chat font family:
@@ -588,8 +598,7 @@ impl ChatWindow {
         chatterino_core::color::set_light_theme(self.theme.is_light);
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
-        let zoom = self.zoom_factor();
-        let s = &self.session.settings;
+        let zoom = chatterino_settings::clamped_ui_scale(s);
         self.style = Style::new(&self.theme, &family, size as f32 * zoom);
         self.style.zoom = zoom;
         let colors = self.input_colors();
