@@ -3485,6 +3485,12 @@ impl ChatterinoApp {
         self.browser_extension_events();
         self.popup_windows_ui(&ctx);
         self.overlays_ui(&ctx);
+        // Ctrl+wheel over the dialogs and the settings.
+        let change = crate::popup_viewport::take_zoom(&ctx);
+        if change != 0.0 {
+            let scale = chatterino_settings::clamped_ui_scale(&self.session.settings);
+            self.zoom_ui(scale + change);
+        }
         self.end_split_drag();
     }
 }

@@ -21,6 +21,27 @@ pub fn set_top_most(ctx: &egui::Context, top_most: bool) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(TOP_MOST), top_most));
 }
 
+/// Where the zoom asked for with Ctrl+wheel over the dialog windows waits
+/// for the app.
+const ZOOM: &str = "chatterino.dialogs-zoom";
+
+/// `BaseWindow::wheelEvent`: Ctrl+wheel anywhere in a dialog window zooms
+/// the app. For [`take_zoom`]; `ui` is the window's.
+pub fn add_wheel_zoom(ui: &egui::Ui) {
+    let change = ui.input(|i| crate::fonts::wheel_zoom(&i.events, i.modifiers));
+    if change != 0.0 {
+        let id = egui::Id::unique(ZOOM);
+        ui.data_mut(|d| *d.get_temp_mut_or_default::<f32>(id) += change);
+    }
+}
+
+/// How much the wheel over dialog windows changed the zoom since the last
+/// call. The app takes it after it drew them all.
+pub fn take_zoom(ctx: &egui::Context) -> f32 {
+    ctx.data_mut(|d| d.remove_temp(egui::Id::unique(ZOOM)))
+        .unwrap_or_default()
+}
+
 /// What a dialog window keeps between frames.
 #[derive(Debug, Default, Clone)]
 pub struct DialogWindow {
@@ -176,6 +197,7 @@ pub fn show(
             add(ui);
             return Shown::default();
         }
+        add_wheel_zoom(ui);
         egui::CentralPanel::default().show(ui, |ui| add(ui));
         let menu_open = ui.ctx().any_popup_open();
         let (close_requested, escape, focused, size) = ui.input(|i| {
@@ -218,4 +240,78 @@ fn cursor(ctx: &egui::Context) -> Option<(egui::Pos2, f32)> {
             Some((i.viewport().inner_rect?.min + local.to_vec2(), scale))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wheel(modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -3.0),
+            phase: egui::TouchPhase::Move,
+            modifiers,
+            source: egui::MouseWheelSource::Unknown,
+        }
+    }
+
+    /// The zoom that is asked for in each of a few frames with one turn of
+    /// the wheel over a dialog window, and whether lists in it scroll.
+    fn turned_over_dialog(modifiers: egui::Modifiers) -> (Vec<f32>, bool) {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        // Another window has events of its own.
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let id = viewport.ids.this;
+            let input = egui::RawInput {
+                viewport_id: id,
+                viewports: std::iter::once((id, Default::default())).collect(),
+                events: vec![wheel(modifiers)],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui))
+                .drop_without_applying_deltas();
+        });
+        let size = egui::vec2(200.0, 200.0);
+        let mut state = DialogWindow::default();
+        let mut scrolls = false;
+        let mut zoom = Vec::new();
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                show(ui.ctx(), "test", "Test", size, size, &mut state, |ui| {
+                    // What every scroll area goes by.
+                    scrolls |= ui.input(|i| i.smooth_scroll_delta() != egui::Vec2::ZERO);
+                });
+            })
+            .drop_without_applying_deltas();
+            zoom.push(take_zoom(&ctx));
+        }
+        (zoom, scrolls)
+    }
+
+    #[test]
+    fn ctrl_wheel_over_a_dialog_window_zooms_and_scrolls_nothing() {
+        let step = -chatterino_settings::ZOOM_STEP;
+        let turned = turned_over_dialog(egui::Modifiers::CTRL);
+        assert_eq!(turned, (vec![step; 3], false));
+        let turned = turned_over_dialog(egui::Modifiers::NONE);
+        assert_eq!(turned, (vec![0.0; 3], true));
+    }
+
+    #[test]
+    fn a_dialog_inside_the_main_window_leaves_the_wheel_to_it() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![wheel(egui::Modifiers::CTRL)],
+            ..Default::default()
+        };
+        let size = egui::vec2(200.0, 200.0);
+        ctx.run_ui(input, |ui| {
+            let mut state = DialogWindow::default();
+            show(ui.ctx(), "test", "Test", size, size, &mut state, |_| {});
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(take_zoom(&ctx), 0.0);
+    }
 }

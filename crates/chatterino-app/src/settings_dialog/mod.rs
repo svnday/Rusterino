@@ -316,6 +316,7 @@ impl SettingsDialog {
                             closed = self.contents(ui, settings, youtube, kick, images, page_ctx)
                         });
                 } else {
+                    crate::popup_viewport::add_wheel_zoom(ctx);
                     egui::CentralPanel::default()
                         .frame(
                             egui::Frame::central_panel(ctx.style())

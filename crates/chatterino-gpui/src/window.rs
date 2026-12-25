@@ -488,13 +488,22 @@ impl ChatWindow {
         window
     }
 
+    /// Which settings [`Self::tick`] would apply now.
+    fn settings_generation(&self) -> u64 {
+        self.session.settings.generation() << 1
+            | u64::from(streamer_mode::is_active(&self.session.settings))
+    }
+
+    /// Whether the settings changed since [`Self::tick`] applied them.
+    fn settings_changed(&self) -> bool {
+        self.applied != Some(self.settings_generation())
+    }
+
     /// Applies what arrived since the last call, like one egui frame's
     /// worth of bookkeeping.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let generation = self.session.settings.generation() << 1
-            | u64::from(streamer_mode::is_active(&self.session.settings));
-        if self.applied != Some(generation) {
-            self.applied = Some(generation);
+        if self.settings_changed() {
+            self.applied = Some(self.settings_generation());
             self.session.apply_chat_settings();
             self.load_appearance(cx);
             self.load_split_filters();
@@ -1113,7 +1122,7 @@ impl ChatWindow {
         };
         let reply_bar = self.reply_bar(split.id, cx);
         // The emote picker lies over the bottom of the chat, above the
-        // reply line and the input however tall they are.
+        // reply line and the input, while the chat has the room.
         let picker = self.emote_picker(split.id, cx);
         let chat = div()
             .relative()
@@ -1269,7 +1278,9 @@ impl ChatWindow {
                 );
             }
         }
-        let body = body.child(self.split_overlay(&placement, targets, area, window, cx));
+        let body = body
+            .child(self.split_overlay(&placement, targets, area, window, cx))
+            .children(self.raised_emote_picker());
         div()
             .size_full()
             // Tooltips that show their image only with Shift follow the key.
