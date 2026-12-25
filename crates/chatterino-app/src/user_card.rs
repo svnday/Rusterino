@@ -168,7 +168,7 @@ impl UserCards {
         self.view.set_badge_options(options);
     }
 
-    pub fn set_element_options(&mut self, options: crate::chat_view::ElementOptions) {
+    pub fn set_element_options(&mut self, options: &crate::chat_view::ElementOptions) {
         self.view.set_element_options(options);
     }
 

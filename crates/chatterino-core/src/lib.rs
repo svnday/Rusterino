@@ -75,7 +75,7 @@ pub mod user_data;
 pub mod usernotice;
 pub mod words;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 pub use chatterino_providers::badges::{ExternalBadge, FfzChannelBadges, SharedBadges};
@@ -587,12 +587,21 @@ impl Channel {
     }
 
     fn append(&mut self, message: Arc<Message>) {
+        self.ask_for_tab(&message);
+        self.put_last(message);
+    }
+
+    /// Notes that a message came in that may mark the tab showing this.
+    pub(crate) fn ask_for_tab(&mut self, message: &Message) {
         // `highlightMentions` is asked when the tabs are marked.
-        match tab_highlight::request_for(&message, &self.name, true) {
+        match tab_highlight::request_for(message, &self.name, true) {
             Some(HighlightState::Highlighted) => self.log.asked_highlight += 1,
             Some(HighlightState::NewMessage) => self.log.asked_new += 1,
             Some(HighlightState::None) | None => {}
         }
+    }
+
+    fn put_last(&mut self, message: Arc<Message>) {
         self.make_room();
         self.messages.push_back(message);
         self.log.pushed += 1;
@@ -601,15 +610,36 @@ impl Channel {
     /// Replaces every message with ones other channels hold, keeping the
     /// newest `limit`.
     ///
-    /// Messages this channel already moved to disk stay as they are:
-    /// only what is newer than them is replaced, since the channels the
-    /// messages come from may no longer have the older ones at hand.
+    /// Messages this channel already moved to disk stay as they are, since
+    /// the channels the messages come from may no longer have them at hand.
+    /// What isn't there goes on after them: what this channel had in memory,
+    /// what arrived since, and anything else that is newer. Messages go to
+    /// disk in the order they arrived, which is not always that of their
+    /// times: YouTube's come late.
     pub fn set_shared(&mut self, mut messages: Vec<Arc<Message>>) {
         if let Some(last) = self.cold.newest() {
-            // Messages sent at the same moment as the newest cold one may
-            // be cold already, in any block: those are looked up.
+            let here: HashSet<u64> = self.messages.iter().map(|m| m.seq).collect();
+            let highest = here.iter().copied().max().max(self.cold.max_seq());
+            let replaced = self.removed.iter();
+            let replaced: HashMap<u64, u64> =
+                replaced.filter_map(|&(old, by)| Some((by?, old))).collect();
             messages.retain(|m| {
-                m.time > last.time || (m.time == last.time && self.cold.find_seq(m.seq).is_none())
+                // One in place of another belongs where that one was.
+                let mut seq = m.seq;
+                while !here.contains(&seq)
+                    && let Some(&old) = replaced.get(&seq)
+                {
+                    seq = old;
+                }
+                if here.contains(&seq) {
+                    return true;
+                }
+                let arrived = Some(seq) > highest && !m.history;
+                if !arrived && m.time <= last.time {
+                    return false;
+                }
+                let on_disk = self.cold.find_seq(seq);
+                on_disk.is_none_or(|old| seq != m.seq && m.time > old.time)
             });
         }
         let skip = messages.len().saturating_sub(self.limit);
@@ -620,6 +650,7 @@ impl Channel {
 
     /// Replaces the messages in memory with ones another channel holds.
     /// Those at the start that stay as they are don't count as a change.
+    /// [`Self::ask_for_tab`] is for those that are new.
     pub(crate) fn replace_shared(&mut self, messages: Vec<Arc<Message>>) {
         let same = self
             .messages
@@ -635,7 +666,7 @@ impl Channel {
             self.trim();
             self.structure_changed();
         } else {
-            new.for_each(|m| self.push_shared(m));
+            new.for_each(|m| self.put_last(m));
         }
     }
 
@@ -704,6 +735,13 @@ impl Channel {
             .find(|m| m.has_id(id))
             .cloned()
             .or_else(|| self.cold.find_id_at_hand(id))
+    }
+
+    /// Like [`Self::find_message`], but reads what is on disk too: for
+    /// something the user does with one message, which a merged split may
+    /// show while this channel hasn't read it.
+    pub fn look_up_message(&self, id: &str) -> Option<Arc<Message>> {
+        self.find_message(id).or_else(|| self.cold.find_id(id))
     }
 
     /// Shows what `source` shows: the same hot messages and a snapshot

@@ -795,6 +795,19 @@ impl ColdLog {
         })
     }
 
+    /// The cold message with this id, reading block after block from the
+    /// newest one on.
+    pub fn find_id(&self, id: &str) -> Option<Arc<Message>> {
+        let mut memo = Memo::default();
+        self.find_id_at_hand(id).or_else(|| {
+            self.blocks.iter().rev().find_map(|block| {
+                let from = self.first.saturating_sub(block.first) as usize;
+                let messages = self.decoded(block, false, &mut memo);
+                messages.iter().skip(from).find(|m| m.has_id(id)).cloned()
+            })
+        })
+    }
+
     /// Bytes of memory the log itself takes, without the decoded blocks
     /// a view is looking at: block records, the unwritten tail's
     /// encoding, and the overlay.
@@ -1079,6 +1092,10 @@ pub(crate) mod tests {
         let log = c.message_log();
         assert_eq!((log.cold_first, log.cold_end), (500, 1400));
         assert_eq!(log.popped, 1400);
+
+        assert!(c.find_message("id505").is_none(), "only on disk");
+        assert_eq!(&*c.look_up_message("id505").unwrap().text, "message 505");
+        assert!(c.look_up_message("id495").is_none(), "forgotten");
 
         let old = c.cold().get(600).unwrap();
         assert_eq!(&*old.text, "message 600");

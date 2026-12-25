@@ -5,7 +5,7 @@
 //! splits gets a message, and "highlighted" when the message is a highlight
 //! that shows in mentions (`ChannelView::messageAddedAtEnd`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{Channel, MENTIONS_CHANNEL, Message, MessageLog, WHISPERS_CHANNEL};
 
@@ -43,23 +43,80 @@ pub fn request_for(
     })
 }
 
-/// Remembers how far each channel was scanned and the state of each tab.
+/// A tab, as [`TabHighlights::update`] looks at it.
+pub struct Tab<'a> {
+    pub id: u64,
+    pub selected: bool,
+    /// `highlightsEnabled`: whether messages that are no highlights mark it.
+    pub highlights_enabled: bool,
+    /// What its splits show.
+    pub sources: Vec<Source<'a>>,
+}
+
+/// Something that splits show, in any number of tabs.
+pub struct Source<'a> {
+    /// The same for splits that show the same (`ChannelView::getID`).
+    pub name: String,
+    /// The messages, where there are some.
+    pub channel: Option<&'a Channel>,
+}
+
+/// Remembers how far each source was scanned and the state of each tab.
 #[derive(Debug, Default)]
 pub struct TabHighlights {
-    /// Per channel: its message log at the last scan.
+    /// Per source: its message log at the last scan.
     seen: HashMap<String, MessageLog>,
-    /// Per tab, the channels that asked it to highlight
+    /// Per tab, the sources that asked it to highlight
     /// (`highlightSources_`).
     states: HashMap<u64, HashMap<String, HighlightState>>,
 }
 
 impl TabHighlights {
-    /// The strongest request among messages added to `channel` since the
-    /// last scan, also of those that were replaced or removed by now. The
-    /// first scan only notes the position.
-    pub fn scan(&mut self, channel: &Channel, highlight_mentions: bool) -> HighlightState {
+    /// Marks the tabs for what came in since the last time. `tabs` are those
+    /// of every window.
+    pub fn update(&mut self, tabs: &[Tab<'_>], highlight_mentions: bool) {
+        // What a selected tab shows never highlights another one
+        // (`shouldMessageHighlight`).
+        let visible: HashSet<&str> = tabs
+            .iter()
+            .filter(|tab| tab.selected)
+            .flat_map(|tab| &tab.sources)
+            .map(|source| &*source.name)
+            .collect();
+        let mut scanned: HashMap<&str, HighlightState> = HashMap::new();
+        for source in tabs.iter().flat_map(|tab| &tab.sources) {
+            scanned
+                .entry(&source.name)
+                .or_insert_with(|| match source.channel {
+                    Some(channel) => self.scan(&source.name, channel, highlight_mentions),
+                    None => HighlightState::None,
+                });
+        }
+        for tab in tabs {
+            if tab.selected {
+                self.select(tab.id, tab.sources.iter().map(|source| &*source.name));
+                continue;
+            }
+            for Source { name, .. } in &tab.sources {
+                if !visible.contains(&**name)
+                    && let Some(state) = scanned.get(&**name)
+                {
+                    self.raise(tab.id, tab.highlights_enabled, name, *state);
+                }
+            }
+        }
+        // Tabs that no longer exist, and what no tab shows any more.
+        self.states
+            .retain(|id, _| tabs.iter().any(|tab| tab.id == *id));
+        self.seen.retain(|name, _| scanned.contains_key(&**name));
+    }
+
+    /// The strongest request among messages added to `channel`, which the
+    /// source `name` has, since the last scan, also of those that were
+    /// replaced or removed by now. The first scan only notes the position.
+    fn scan(&mut self, name: &str, channel: &Channel, highlight_mentions: bool) -> HighlightState {
         let log = channel.message_log();
-        let Some(seen) = self.seen.insert(channel.name.clone(), log) else {
+        let Some(seen) = self.seen.insert(name.to_owned(), log) else {
             return HighlightState::None;
         };
         if seen.channel != log.channel {
@@ -75,10 +132,10 @@ impl TabHighlights {
         }
     }
 
-    /// `NotebookTab::updateHighlightState`: `channel` raises a tab that
+    /// `NotebookTab::updateHighlightState`: `source` raises a tab that
     /// isn't selected; `NewMessage` does nothing when the tab's highlights
     /// are off.
-    pub fn raise(&mut self, tab: u64, highlights_enabled: bool, channel: &str, to: HighlightState) {
+    fn raise(&mut self, tab: u64, highlights_enabled: bool, source: &str, to: HighlightState) {
         if to == HighlightState::None || (to == HighlightState::NewMessage && !highlights_enabled) {
             return;
         }
@@ -86,17 +143,19 @@ impl TabHighlights {
             .states
             .entry(tab)
             .or_default()
-            .entry(channel.to_owned())
+            .entry(source.to_owned())
             .or_default();
         *state = (*state).max(to);
     }
 
     /// `NotebookTab::setSelected`: the selected tab is cleared, and other
-    /// tabs forget what its channels asked for.
-    pub fn select(&mut self, tab: u64, channels: &[String]) {
+    /// tabs forget what its sources asked for.
+    fn select<'a>(&mut self, tab: u64, sources: impl Iterator<Item = &'a str>) {
         self.states.remove(&tab);
-        for sources in self.states.values_mut() {
-            sources.retain(|c, _| !channels.contains(c));
+        for source in sources {
+            for others in self.states.values_mut() {
+                others.remove(source);
+            }
         }
         self.states.retain(|_, sources| !sources.is_empty());
     }
@@ -114,16 +173,6 @@ impl TabHighlights {
         if let Some(sources) = self.states.get(&from).cloned() {
             self.states.insert(to, sources);
         }
-    }
-
-    /// Drops the state of tabs that no longer exist.
-    pub fn retain_tabs(&mut self, alive: impl Fn(u64) -> bool) {
-        self.states.retain(|tab, _| alive(*tab));
-    }
-
-    /// Forgets a closed channel's position.
-    pub fn retain_channels(&mut self, alive: impl Fn(&str) -> bool) {
-        self.seen.retain(|name, _| alive(name));
     }
 }
 
@@ -147,38 +196,38 @@ mod tests {
         let mut tabs = TabHighlights::default();
         let mut channel = Channel::new("a");
         channel.push(msg(false, false));
-        assert_eq!(tabs.scan(&channel, true), HighlightState::None);
-        assert_eq!(tabs.scan(&channel, true), HighlightState::None);
+        assert_eq!(tabs.scan("", &channel, true), HighlightState::None);
+        assert_eq!(tabs.scan("", &channel, true), HighlightState::None);
         channel.push(msg(false, false));
-        assert_eq!(tabs.scan(&channel, true), HighlightState::NewMessage);
+        assert_eq!(tabs.scan("", &channel, true), HighlightState::NewMessage);
         channel.push(msg(false, false));
         channel.push(msg(true, false));
-        assert_eq!(tabs.scan(&channel, true), HighlightState::Highlighted);
+        assert_eq!(tabs.scan("", &channel, true), HighlightState::Highlighted);
     }
 
     #[test]
     fn history_does_not_trigger() {
         let mut tabs = TabHighlights::default();
         let mut channel = Channel::new("a");
-        tabs.scan(&channel, true);
+        tabs.scan("", &channel, true);
         channel.push(msg(true, true));
-        assert_eq!(tabs.scan(&channel, true), HighlightState::None);
+        assert_eq!(tabs.scan("", &channel, true), HighlightState::None);
     }
 
     #[test]
     fn a_new_line_counts_whatever_happens_to_it() {
         let mut tabs = TabHighlights::default();
         let mut channel = Channel::new("a");
-        tabs.scan(&channel, true);
+        tabs.scan("", &channel, true);
         // Replaced before anyone looked, by one that is no highlight.
         channel.push(msg(true, false));
         channel.replace_at(0, msg(false, false));
-        assert_eq!(tabs.scan(&channel, true), HighlightState::Highlighted);
+        assert_eq!(tabs.scan("", &channel, true), HighlightState::Highlighted);
         // Older chat was loaded in the same moment.
         channel.push(msg(false, false));
         channel.add_messages_at_start(vec![msg(true, true)]);
-        assert_eq!(tabs.scan(&channel, true), HighlightState::NewMessage);
-        assert_eq!(tabs.scan(&channel, true), HighlightState::None);
+        assert_eq!(tabs.scan("", &channel, true), HighlightState::NewMessage);
+        assert_eq!(tabs.scan("", &channel, true), HighlightState::None);
     }
 
     #[test]
@@ -189,11 +238,15 @@ mod tests {
             channel.name = name.to_owned();
             channel.push(msg(false, false));
             channel.push(msg(true, false));
-            tabs.scan(&channel, true);
+            tabs.scan("", &channel, true);
             channel.replace_at(0, msg(true, false));
             channel.replace_at(1, msg(true, false));
             channel.update_message(1, |m| m.highlighted = false);
-            assert_eq!(tabs.scan(&channel, true), HighlightState::None, "{name}");
+            assert_eq!(
+                tabs.scan("", &channel, true),
+                HighlightState::None,
+                "{name}"
+            );
         }
     }
 
@@ -202,11 +255,11 @@ mod tests {
         let mut tabs = TabHighlights::default();
         let mut mentions = Channel::new(MENTIONS_CHANNEL);
         mentions.name = MENTIONS_CHANNEL.to_owned();
-        tabs.scan(&mentions, false);
+        tabs.scan("", &mentions, false);
         mentions.push(msg(true, false));
-        assert_eq!(tabs.scan(&mentions, false), HighlightState::NewMessage);
+        assert_eq!(tabs.scan("", &mentions, false), HighlightState::NewMessage);
         mentions.push(msg(true, false));
-        assert_eq!(tabs.scan(&mentions, true), HighlightState::Highlighted);
+        assert_eq!(tabs.scan("", &mentions, true), HighlightState::Highlighted);
     }
 
     #[test]
@@ -218,7 +271,7 @@ mod tests {
         assert_eq!(tabs.state(1), HighlightState::Highlighted);
         tabs.raise(1, true, "a", HighlightState::NewMessage);
         assert_eq!(tabs.state(1), HighlightState::Highlighted, "stays");
-        tabs.select(1, &[]);
+        tabs.select(1, [].into_iter());
         assert_eq!(tabs.state(1), HighlightState::None, "selected clears");
     }
 
@@ -228,10 +281,10 @@ mod tests {
         tabs.raise(2, true, "x", HighlightState::NewMessage);
         tabs.raise(3, true, "x", HighlightState::NewMessage);
         tabs.raise(3, true, "y", HighlightState::NewMessage);
-        tabs.select(2, &["x".to_owned()]);
+        tabs.select(2, ["x"].into_iter());
         assert_eq!(tabs.state(2), HighlightState::None);
         assert_eq!(tabs.state(3), HighlightState::NewMessage, "y remains");
-        tabs.select(4, &["y".to_owned()]);
+        tabs.select(4, ["y"].into_iter());
         assert_eq!(tabs.state(3), HighlightState::None);
     }
 

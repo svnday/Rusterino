@@ -594,6 +594,12 @@ impl EmoteLoader {
         }
     }
 
+    /// Call when `channel` is opened: one that was open before starts
+    /// without the emotes it had, so they load again.
+    pub fn channel_opened(&mut self, channel: &str) {
+        self.rooms.remove(channel);
+    }
+
     /// Loads the emotes of the Kick chat `key`, whose streamer has this
     /// user ID, each time the chat is opened
     /// (`KickChannel::reloadSeventvEmotes`).
@@ -782,6 +788,31 @@ mod tests {
             home_page: None,
         };
         EmoteMap::from([(name.to_owned(), Arc::new(emote))])
+    }
+
+    #[test]
+    fn a_channel_that_is_opened_again_loads_again() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut loader = EmoteLoader::new(
+            runtime.handle().clone(),
+            chatterino_providers::http_client(),
+            crate::Repaint::new(|_| {}),
+        );
+        // The runtime never runs, so what is asked for stays waiting.
+        let waiting = || runtime.metrics().num_alive_tasks();
+        let before = waiting();
+        loader.channel_opened("forsen");
+        loader.load_channel("forsen", "1");
+        let asked = waiting() - before;
+        assert!(asked > 0);
+        // Twitch says the room's ID again with every room mode change.
+        loader.load_channel("forsen", "1");
+        assert_eq!(waiting() - before, asked);
+        loader.channel_opened("forsen");
+        loader.load_channel("forsen", "1");
+        assert_eq!(waiting() - before, 2 * asked);
     }
 
     #[test]

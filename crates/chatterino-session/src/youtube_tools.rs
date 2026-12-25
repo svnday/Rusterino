@@ -123,7 +123,7 @@ impl Session {
         if text.trim().is_empty() {
             return;
         }
-        let to = reply_to.and_then(|id| self.state.channel(key)?.find_message(id));
+        let to = reply_to.and_then(|id| self.state.channel(key)?.look_up_message(id));
         let name = to.as_ref().map(|to| to.display_name());
         let ready = sendable(name, text).and_then(|text| {
             let youtube = self.youtube_api()?;
@@ -200,7 +200,7 @@ impl Session {
                 .ban(&youtube, &chat, person)
                 .map_err(|Busy| busy(person)),
             Ask::Delete(id) => {
-                let message = self.state.channel(key).and_then(|c| c.find_message(id));
+                let message = self.state.channel(key).and_then(|c| c.look_up_message(id));
                 // The same words again would look like it now.
                 if youtube_message::is_gone(&self.state, key, id) {
                     return Err("That message is gone already, so nothing was done.".to_owned());

@@ -229,8 +229,18 @@ impl FilteredChannel {
             self.verdicts.push_back((msg.seq, shown));
         }
         self.channel.replace_shared(messages);
+        // One in place of a line that was here is no new one.
+        let mut changed: HashSet<u64> = HashSet::new();
+        for (old, by) in source.removed_since(seen.removed) {
+            if known.contains_key(&old) || changed.contains(&old) {
+                changed.extend(by);
+            }
+        }
         for msg in &new {
             self.keep_details(msg, source, rules);
+            if !changed.contains(&msg.seq) {
+                self.channel.ask_for_tab(msg);
+            }
         }
     }
 
@@ -398,6 +408,41 @@ mod tests {
         assert_eq!(filter.asked(), ["two"]);
         assert_eq!(texts(&filtered.channel), ["one"]);
         assert!(filtered.channel.messages[0].deleted);
+    }
+
+    /// What marks the tab: each message that passes, once, whatever else
+    /// changes in the same moment.
+    #[test]
+    fn counts_what_came_in() {
+        let mut source = Channel::with_limit("x", 100);
+        let mut filtered = FilteredChannel::default();
+        let filter = Filter::by("mod");
+        let mut asked = |source: &Channel| {
+            filter.sync(&mut filtered, source);
+            filtered.channel.message_log().asked_new
+        };
+        say(&mut source, "viewer", "hi");
+        say(&mut source, "mod", "one");
+        assert_eq!(asked(&source), 1);
+        say(&mut source, "viewer", "hidden");
+        assert_eq!(asked(&source), 1);
+        say(&mut source, "mod", "two");
+        source.update_message(0, |m| m.deleted = true);
+        assert_eq!(asked(&source), 2);
+        // Lines that changed, also into one that passes.
+        source.replace_at(0, chat("mod", "hi", "hi"));
+        source.replace_at(3, chat("mod", "two", "2"));
+        source.replace_at(3, chat("mod", "two", "two!"));
+        assert_eq!(asked(&source), 2);
+        // One that changed before anyone looked is new all the same.
+        say(&mut source, "mod", "three");
+        source.replace_at(4, chat("mod", "three", "3"));
+        assert_eq!(asked(&source), 3);
+        let mut old = chat("mod", "old", "old");
+        old.history = true;
+        source.add_messages_at_start(vec![old]);
+        assert_eq!(asked(&source), 3);
+        assert_eq!(texts(&filtered.channel), ["old", "hi", "one", "two!", "3"]);
     }
 
     #[test]

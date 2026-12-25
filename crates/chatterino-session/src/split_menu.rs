@@ -71,6 +71,13 @@ pub fn split_channel_name(split: &Split) -> Option<String> {
     }
 }
 
+/// Whether `now` sends to another chat than `before`, the same split
+/// earlier. A reply that was started in it ends then: the message being
+/// answered is in the chat it sent to before.
+pub fn sends_elsewhere(before: &Split, now: &Split) -> bool {
+    split_channel_name(before) != split_channel_name(now)
+}
+
 /// The Twitch channel a split's menu acts on: its own, or a
 /// multi-channel split's context channel.
 fn twitch_name(split: &Split) -> Option<String> {
@@ -425,6 +432,9 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use chatterino_core::layout::MultiSpec;
+    use chatterino_core::multi_channel::IndicatorMode;
+
     use super::*;
 
     #[test]
@@ -438,6 +448,25 @@ mod tests {
             Some(MENTIONS_CHANNEL)
         );
         assert_eq!(twitch_name(&split), None);
+    }
+
+    #[test]
+    fn a_split_sends_elsewhere_with_another_chat() {
+        let before = Split::chat(1, "Forsen");
+        let mut now = before.clone();
+        now.filters.push("one".to_owned());
+        assert!(!sends_elsewhere(&before, &now));
+        now.set_chat("kick:forsen");
+        assert!(sends_elsewhere(&before, &now));
+        let spec = MultiSpec {
+            children: vec!["other".to_owned(), "forsen".to_owned()],
+            indicator: IndicatorMode::default(),
+            active: 1,
+        };
+        let mut now = Split::multi(1, spec);
+        assert!(!sends_elsewhere(&before, &now));
+        now.multi.as_mut().unwrap().active = 0;
+        assert!(sends_elsewhere(&before, &now));
     }
 
     #[test]

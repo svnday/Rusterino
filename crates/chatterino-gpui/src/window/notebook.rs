@@ -1658,7 +1658,7 @@ fn tab_location(location: NotebookTabLocation) -> TabLocation {
 }
 
 /// Every channel a split shows, for its tab's live indicator.
-pub(super) fn split_channels(split: &Split) -> Vec<String> {
+fn split_channels(split: &Split) -> Vec<String> {
     match (&split.multi, split.kind.as_str()) {
         (Some(m), "multi") => m.children.clone(),
         _ => super::split_channel_name(split).into_iter().collect(),

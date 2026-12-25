@@ -442,19 +442,20 @@ fn nicknames_match_like_cpp() {
             {"name": "abc", "replace": "second", "isRegex": false, "isCaseSensitive": false}
         ]),
     );
-    let mut cache = Nicknames::default();
-    assert_eq!(
-        cache.match_nickname(&settings, "abc").as_deref(),
-        Some("firstbc")
-    );
     let mut list = load(&settings);
+    let nicknames = Nicknames::new(list.clone());
+    // The second time, the answer is a remembered one.
+    for _ in 0..2 {
+        assert_eq!(nicknames.match_nickname("abc").as_deref(), Some("firstbc"));
+        assert_eq!(nicknames.match_nickname("xyz"), None);
+    }
+    assert!(nicknames.is_of(&list));
     assert!(list[0].is_regex);
     list.remove(0);
     store(&mut settings, &list);
-    assert_eq!(
-        cache.match_nickname(&settings, "ABC").as_deref(),
-        Some("second")
-    );
+    assert!(!nicknames.is_of(&list));
+    let nicknames = Nicknames::new(load(&settings));
+    assert_eq!(nicknames.match_nickname("ABC").as_deref(), Some("second"));
     assert_eq!(
         settings.get_raw(keys::NICKNAMES).unwrap(),
         &json!([{"name": "abc", "replace": "second", "isRegex": false, "isCaseSensitive": false}])

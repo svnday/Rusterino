@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 
 use chatterino_core::{Channel, Message, search};
 use chatterino_session::merged::Searched;
+use chatterino_session::names::Names;
 use eframe::egui;
 
 use crate::chat_view::{ChatAction, ChatView};
@@ -37,6 +38,8 @@ pub struct SearchPopups {
     next_id: u64,
     /// `/appearance/messages/hideSimilar`.
     hide_similar: bool,
+    /// The nicknames messages are found by.
+    names: Names,
 }
 
 impl SearchPopups {
@@ -113,7 +116,8 @@ impl SearchPopups {
         }
     }
 
-    pub fn set_element_options(&mut self, options: crate::chat_view::ElementOptions) {
+    pub fn set_element_options(&mut self, options: &crate::chat_view::ElementOptions) {
+        self.names = options.names.clone();
         for p in &mut self.popups {
             p.view.set_element_options(options);
         }
@@ -142,6 +146,7 @@ impl SearchPopups {
     ) -> Vec<(u64, ChatAction)> {
         let mut actions = Vec::new();
         let hide_similar = self.hide_similar;
+        let names = &self.names;
         for popup in &mut self.popups {
             let mut window = std::mem::take(&mut popup.window);
             let title = popup.title.clone();
@@ -178,7 +183,9 @@ impl SearchPopups {
                     };
                     let predicates = &popup.predicates;
                     let include = |m: &Message| {
-                        !(hide_similar && m.similar) && search::matches(predicates, m)
+                        let nickname = names.nickname(m);
+                        !(hide_similar && m.similar)
+                            && search::matches(predicates, m, nickname.as_deref())
                     };
                     let size = ui.available_size().max(egui::vec2(300.0, 200.0));
                     ui.allocate_ui(size, |ui| {

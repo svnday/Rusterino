@@ -122,6 +122,8 @@ pub struct Session {
     pub emotes: EmoteLoader,
     /// Every setting, saved in `settings.json` next to the layout.
     pub settings: Settings,
+    /// How chat names its people, from the settings.
+    pub names: crate::names::Names,
     /// The Helix API as the current account (`getHelix()`).
     pub helix: chatterino_helix::Helix,
     /// Live status, message history and live emote updates.
@@ -312,6 +314,7 @@ impl Session {
             youtube_actions,
             kick_account,
             kick_actions,
+            names: Default::default(),
         }
     }
 
@@ -377,6 +380,7 @@ impl Session {
         for name in &wanted {
             if self.state.channel(name).is_none() {
                 let opened = self.state.open(name);
+                self.emotes.channel_opened(name);
                 if self.state.channels[opened].is_twitch() {
                     let _ = self.client.join(name);
                 }
@@ -578,6 +582,7 @@ impl Session {
         );
         self.state.set_markdown(s.get(&keys::MARKDOWN_PARSING));
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
+        self.names.update(s);
         self.state.activity_options = crate::activity::options(s);
         self.state
             .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);

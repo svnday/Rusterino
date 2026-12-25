@@ -300,6 +300,7 @@ impl ChatterinoApp {
                             && let Some(split) = popup_window::show_in_docked(window, &channel)
                         {
                             self.chat_view.start_over(split);
+                            self.end_reply(split);
                             self.sync_channels();
                         }
                         continue;

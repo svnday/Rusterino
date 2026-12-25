@@ -130,10 +130,15 @@ impl ChatWindow {
         if dialog.searched.as_deref() != Some(query.as_str()) {
             let predicates = search::parse_predicates(&query);
             let multi = dialog.multi;
+            let names = &self.session.names;
+            let found = |m: &Message| {
+                let nickname = names.nickname(m);
+                search::matches(&predicates, m, nickname.as_deref())
+            };
             dialog.results = dialog
                 .snapshot
                 .iter()
-                .filter(|m| !(hide_similar && m.similar) && search::matches(&predicates, m))
+                .filter(|m| !(hide_similar && m.similar) && found(m))
                 .enumerate()
                 .map(|(n, m)| {
                     // Several channels' messages share numbers: number

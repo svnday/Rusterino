@@ -125,8 +125,8 @@ pub struct Style {
     /// `colorUsernames` and `boldUsernames`, for @mentions.
     pub color_usernames: bool,
     pub bold_usernames: bool,
-    /// `usernameDisplayMode`: how chat names show.
-    pub name_mode: chatterino_core::pinned::NameMode,
+    /// `usernameDisplayMode` and the nicknames: how chat names show.
+    pub names: chatterino_session::names::Names,
 }
 
 /// The moderation buttons of a split in moderation mode
@@ -500,7 +500,7 @@ impl Style {
             gigantified_scale: 4.0,
             color_usernames: true,
             bold_usernames: true,
-            name_mode: Default::default(),
+            names: Default::default(),
         }
     }
 
@@ -1448,7 +1448,7 @@ impl Row<'_, '_> {
 
     /// The "Replying to @name: text" line above a reply
     /// (`MessageBuilder::parseThread`), on one line of its own.
-    fn reply_context(&mut self, reply: &Reply) {
+    fn reply_context(&mut self, msg: &Message, reply: &Reply) {
         let style = self.style;
         let small = style.font_size * 0.85;
         let mut line = div()
@@ -1471,7 +1471,8 @@ impl Row<'_, '_> {
             None => line.child(lead),
         };
         if !reply.name.is_empty() {
-            let name = format!("@{}{}", reply.name, if reply.is_action { "" } else { ":" });
+            let name = style.names.replied_to(msg, reply);
+            let name = format!("@{name}{}", if reply.is_action { "" } else { ":" });
             let color = reply.color.map_or(style.text, rgb);
             let word = div()
                 .flex_none()
@@ -2016,7 +2017,7 @@ fn build<'a, 'b>(
         }
     }
     if let Some(reply) = reply {
-        out.reply_context(reply);
+        out.reply_context(msg, reply);
         out.origin(msg);
     }
     if !msg.is_redemption_line() && style.timestamps {
@@ -2041,7 +2042,7 @@ fn build<'a, 'b>(
         out.badges(msg);
         let name_color = rgb(msg.name_color);
         let user = &msg.card_user();
-        let shown = msg.shown_name(style.name_mode);
+        let shown = style.names.shown(msg);
         let mention = out.sender_right_click(msg, msg.name_to_mention());
         if let Some(to) = &msg.rare.whisper_to {
             let whisper =

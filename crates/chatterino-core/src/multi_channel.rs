@@ -258,6 +258,15 @@ impl MultiChannel {
                 _ => remerge = true,
             }
         }
+        for (child, seen) in children.iter().zip(&self.seen) {
+            if let (Some(child), Some(seen)) = (child, seen)
+                && child.message_log().channel == seen.channel
+            {
+                for (seq, by) in child.removed_since(seen.removed) {
+                    self.channel.message_removed(seq, by);
+                }
+            }
+        }
         if remerge {
             // Cheap: only the pointers are copied.
             let sources: Vec<Vec<Arc<Message>>> = children
@@ -280,13 +289,7 @@ impl MultiChannel {
                 continue;
             };
             let log = child.message_log();
-            if log.channel != seen.channel {
-                continue;
-            }
-            for (seq, by) in child.removed_since(seen.removed) {
-                self.channel.message_removed(seq, by);
-            }
-            if log.greyed_out == seen.greyed_out {
+            if log.channel != seen.channel || log.greyed_out == seen.greyed_out {
                 continue;
             }
             if !remerge {
@@ -599,5 +602,126 @@ mod tests {
         c.for_each_message(&mut |m| after.push(m.seq));
         let expected: Vec<u64> = all.iter().map(|m| m.seq).collect();
         assert_eq!(after, expected);
+    }
+
+    /// Two chats merged with only 10 messages in memory. Those of the
+    /// second one arrive later than they were sent, as from YouTube.
+    struct Late {
+        chats: [Channel; 2],
+        multi: MultiChannel,
+    }
+
+    impl Late {
+        fn new() -> Self {
+            let names = ["a", "youtube:@b"];
+            let children = names.iter().map(|&n| n.to_owned()).collect();
+            let mut multi = MultiChannel::new(children, IndicatorMode::default(), 0);
+            multi.channel.set_limit(1000);
+            let pool = crate::cold::tests::test_pool("late");
+            multi.channel.use_cold_storage(Some(pool), 10);
+            let chats = names.map(|n| Channel::with_limit(n, 1000));
+            let mut late = Self { chats, multi };
+            for i in 0..12 {
+                late.push(0, &format!("a{i}"), i * 10);
+                late.sync();
+            }
+            late
+        }
+
+        fn push(&mut self, chat: usize, text: &str, sent: i64) {
+            self.chats[chat].push(msg("", text, sent));
+        }
+
+        /// `n` more messages of the first chat.
+        fn more(&mut self, n: i64) {
+            for i in 12..12 + n {
+                self.push(0, &format!("a{i}"), i * 10);
+                self.sync();
+            }
+        }
+
+        fn sync(&mut self) {
+            let chats = &self.chats;
+            self.multi.sync(|n| chats.iter().find(|c| c.name == n));
+        }
+
+        /// Replaces a line of `chat`, which merges the chats again.
+        fn replace(&mut self, chat: usize, old: &str, new: &str, sent: i64) {
+            let chat = &mut self.chats[chat];
+            let at = chat.messages.iter().position(|m| *m.text == *old);
+            chat.replace_at(at.unwrap(), msg("", new, sent));
+        }
+
+        fn newest_on_disk(&self) -> String {
+            self.multi.channel.cold().newest().unwrap().text.to_string()
+        }
+
+        fn sorted(&self) -> Vec<String> {
+            let mut all = Vec::new();
+            let channel = &self.multi.channel;
+            channel.for_each_message(&mut |m| all.push(m.text.to_string()));
+            all.sort();
+            all
+        }
+    }
+
+    /// `a0` to `a<n - 1>` and `more`, sorted.
+    fn and(n: i64, more: &[&str]) -> Vec<String> {
+        let mut all: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        all.extend(more.iter().map(|&m| m.to_owned()));
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_remerge_keeps_a_late_message_that_is_older_than_the_disk() {
+        let mut late = Late::new();
+        late.push(1, "b", 95);
+        late.more(9);
+        // The late one is the oldest in memory.
+        assert_eq!(late.newest_on_disk(), "a11");
+        assert_eq!(texts(&late.multi.channel)[0], "b");
+        for i in 0..3 {
+            let of = |i| format!("line {i}");
+            let old = if i == 0 { "a20".to_owned() } else { of(i - 1) };
+            late.replace(0, &old, &of(i), 200);
+            late.sync();
+            assert_eq!(late.sorted(), and(20, &["b", &of(i)]));
+        }
+        // It may itself be replaced: allowed after being held.
+        late.replace(1, "b", "allowed", 95);
+        late.sync();
+        assert_eq!(late.sorted(), and(20, &["allowed", "line 2"]));
+    }
+
+    #[test]
+    fn a_remerge_adds_nothing_twice_behind_a_late_message() {
+        let mut late = Late::new();
+        late.push(1, "b", 95);
+        late.more(10);
+        assert_eq!(late.newest_on_disk(), "b");
+        for i in 0..3 {
+            let of = |i| format!("line {i}");
+            let old = if i == 0 { "a21".to_owned() } else { of(i - 1) };
+            late.replace(0, &old, &of(i), 210);
+            late.sync();
+            assert_eq!(late.sorted(), and(21, &["b", &of(i)]));
+        }
+    }
+
+    #[test]
+    fn a_late_message_that_comes_with_a_remerge_is_kept() {
+        let mut late = Late::new();
+        late.more(10);
+        late.push(1, "b", 95);
+        late.push(1, "held", 96);
+        late.replace(1, "held", "allowed", 96);
+        late.replace(0, "a21", "line", 210);
+        late.sync();
+        assert_eq!(late.sorted(), and(21, &["allowed", "b", "line"]));
+        // One that is on disk stays as it was there.
+        late.replace(0, "a3", "edited", 30);
+        late.sync();
+        assert_eq!(late.sorted(), and(21, &["allowed", "b", "line"]));
     }
 }

@@ -173,7 +173,7 @@ impl ReplyThreadPopups {
         }
     }
 
-    pub fn set_element_options(&mut self, options: crate::chat_view::ElementOptions) {
+    pub fn set_element_options(&mut self, options: &crate::chat_view::ElementOptions) {
         for p in &mut self.popups {
             p.view.set_element_options(options);
         }
