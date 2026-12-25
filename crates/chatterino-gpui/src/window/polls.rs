@@ -6,7 +6,7 @@
 
 use chatterino_core::layout::{Split, SplitId};
 use chatterino_session::polls::PollBanner;
-use chatterino_session::split_menu::split_channel_name;
+use chatterino_session::split_menu::twitch_name;
 use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, relative};
 
 use super::ChatWindow;
@@ -32,8 +32,7 @@ impl ChatWindow {
                 tabs.iter().find(|t| t.selected).or(tabs.first())
             })
             .flat_map(|tab| tab.splits.splits())
-            .filter(|split| split.kind == "twitch")
-            .filter_map(split_channel_name)
+            .filter_map(twitch_name)
             .collect();
         channels.sort();
         channels.dedup();
@@ -58,10 +57,7 @@ impl ChatWindow {
 
     /// The split's banners, while any shows.
     pub(super) fn poll_banners(&self, split: &Split, cx: &mut Context<Self>) -> Vec<Div> {
-        if split.kind != "twitch" {
-            return Vec::new();
-        }
-        let Some(channel) = split_channel_name(split) else {
+        let Some(channel) = twitch_name(split) else {
             return Vec::new();
         };
         let Some(banners) = self.poll_banners.get(&channel) else {

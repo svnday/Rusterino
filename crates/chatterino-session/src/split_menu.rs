@@ -71,9 +71,9 @@ pub fn split_channel_name(split: &Split) -> Option<String> {
     }
 }
 
-/// The Twitch channel a split's menu acts on: its own, or a
+/// The Twitch channel a split's menu and banners are about: its own, or a
 /// multi-channel split's context channel.
-fn twitch_name(split: &Split) -> Option<String> {
+pub fn twitch_name(split: &Split) -> Option<String> {
     match split.kind.as_str() {
         "twitch" | "multi" => {
             split_channel_name(split).filter(|c| Platform::of(c) == Platform::Twitch)
@@ -431,6 +431,19 @@ mod tests {
             Some(MENTIONS_CHANNEL)
         );
         assert_eq!(twitch_name(&split), None);
+    }
+
+    #[test]
+    fn a_merged_split_is_about_its_context_on_twitch_only() {
+        let spec = chatterino_core::layout::MultiSpec {
+            children: vec!["forsen".to_owned(), "kick:forsen".to_owned()],
+            indicator: Default::default(),
+            active: 0,
+        };
+        let mut merged = Split::multi(1, spec);
+        assert_eq!(twitch_name(&merged).as_deref(), Some("forsen"));
+        merged.multi.as_mut().unwrap().active = 1;
+        assert_eq!(twitch_name(&merged), None);
     }
 
     #[test]
