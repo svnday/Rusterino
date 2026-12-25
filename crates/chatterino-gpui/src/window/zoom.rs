@@ -59,7 +59,7 @@ impl ChatWindow {
         canvas(
             |_, _, _| {},
             move |_, (), window, _| {
-                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || !event.modifiers.control {
                         return;
                     }
@@ -69,7 +69,18 @@ impl ChatWindow {
                     }
                     cx.stop_propagation();
                     if let Some(step) = wheel_step(event) {
-                        this.update(cx, |this, cx| this.zoom_by(Some(step), cx));
+                        this.update(cx, |this, _| this.change_zoom(Some(step)));
+                        // Applying the settings is slow, and a touchpad
+                        // sends several events a frame: once for all.
+                        let this = this.downgrade();
+                        window.on_next_frame(move |_, cx| {
+                            this.update(cx, |this, cx| {
+                                if this.settings_changed() {
+                                    this.tick(cx);
+                                }
+                            })
+                            .ok();
+                        });
                     }
                 });
             },
@@ -78,12 +89,17 @@ impl ChatWindow {
         .size_0()
     }
 
-    /// Changes the zoom by `change`, or back to 1 with `None`. Like every
-    /// setting a hotkey changes, it is written when the app closes.
+    /// Zooms by `change`, or back to 1 with `None`, and shows it.
     fn zoom_by(&mut self, change: Option<f32>, cx: &mut Context<Self>) {
+        self.change_zoom(change);
+        self.tick(cx);
+    }
+
+    /// Changes the setting. Like every setting a hotkey changes, it is
+    /// written when the app closes.
+    fn change_zoom(&mut self, change: Option<f32>) {
         let settings = &mut self.session.settings;
         let scale = change.map_or(1.0, |change| clamped_ui_scale(settings) + change);
         zoom_ui(settings, scale);
-        self.tick(cx);
     }
 }

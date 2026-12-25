@@ -486,13 +486,22 @@ impl ChatWindow {
         window
     }
 
+    /// Which settings [`Self::tick`] would apply now.
+    fn settings_generation(&self) -> u64 {
+        self.session.settings.generation() << 1
+            | u64::from(streamer_mode::is_active(&self.session.settings))
+    }
+
+    /// Whether the settings changed since [`Self::tick`] applied them.
+    fn settings_changed(&self) -> bool {
+        self.applied != Some(self.settings_generation())
+    }
+
     /// Applies what arrived since the last call, like one egui frame's
     /// worth of bookkeeping.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let generation = self.session.settings.generation() << 1
-            | u64::from(streamer_mode::is_active(&self.session.settings));
-        if self.applied != Some(generation) {
-            self.applied = Some(generation);
+        if self.settings_changed() {
+            self.applied = Some(self.settings_generation());
             self.session.apply_chat_settings();
             self.load_appearance(cx);
             self.load_split_filters();
