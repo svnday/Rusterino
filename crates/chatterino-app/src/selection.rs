@@ -12,6 +12,8 @@
 
 use std::ops::RangeInclusive;
 
+use chatterino_core::selection::EndRows;
+
 /// What a laid-out element is, for the copy modes (its `MessageElementFlag`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Part {
@@ -187,17 +189,21 @@ impl Selection {
         self.start == self.end
     }
 
+    /// The rows of its ends. `row` finds the row of a message.
+    pub fn rows(&self, row: impl Fn(u64) -> Option<usize>) -> EndRows {
+        [self.start.seq, self.end.seq].map(row)
+    }
+
     /// The selection in the rows of a view, if it selects any of them.
-    /// `row` finds the row of a message. One that isn't there any more has
-    /// left the top.
-    pub fn span(&self, row: impl Fn(u64) -> Option<usize>) -> Option<Span> {
-        if self.is_empty() {
+    /// `rows` are those of its ends.
+    pub fn span(&self, rows: EndRows) -> Option<Span> {
+        if self.is_empty() || rows == [None, None] {
             return None;
         }
-        let place = |item: SelectionItem| row(item.seq).map(|row| (row, item.index));
-        let (start, end) = (place(self.start), place(self.end));
-        start.or(end)?;
-        let (start, end) = (start.unwrap_or_default(), end.unwrap_or_default());
+        let place = |row: Option<usize>, item: SelectionItem| {
+            row.map(|row| (row, item.index)).unwrap_or_default()
+        };
+        let (start, end) = (place(rows[0], self.start), place(rows[1], self.end));
         Some(Span {
             from: start.min(end),
             to: start.max(end),
@@ -205,7 +211,7 @@ impl Selection {
     }
 
     /// `Selection::operator|`: from the first end to the last one, in the
-    /// rows that `row` finds as in [`Self::span`].
+    /// rows that `row` finds as in [`Self::rows`].
     pub fn union(&self, other: &Selection, row: impl Fn(u64) -> Option<usize>) -> Selection {
         let place = |item: &SelectionItem| (row(item.seq), item.index);
         let ends = [self.start, self.end, other.start, other.end];
@@ -344,8 +350,8 @@ mod tests {
         let row = |seq| [5, 9, 2, 7].iter().position(|s| *s == seq);
         let up = Selection::new(SelectionItem::new(2, 3), SelectionItem::new(9, 7));
         let down = Selection::new(up.end, up.start);
-        let span = up.span(row).unwrap();
-        assert_eq!(down.span(row), Some(span));
+        let span = up.span(up.rows(row)).unwrap();
+        assert_eq!(down.span(down.rows(row)), Some(span));
         assert_eq!(span.rows(), 1..=2);
         assert_eq!(span.range_in(0, 10), None);
         assert_eq!(span.range_in(1, 10), Some((7, 11)));
@@ -353,10 +359,11 @@ mod tests {
         assert_eq!(span.range_in(3, 10), None);
         // The message it began at is gone: everything down to the other.
         let gone = Selection::new(SelectionItem::new(1, 4), SelectionItem::new(9, 7));
-        assert_eq!(gone.span(row).unwrap().range_in(0, 10), Some((0, 11)));
-        assert_eq!(gone.span(|_| None), None);
+        let span = gone.span(gone.rows(row)).unwrap();
+        assert_eq!(span.range_in(0, 10), Some((0, 11)));
+        assert_eq!(gone.span([None, None]), None);
         let nothing = Selection::new(up.start, up.start);
-        assert_eq!(nothing.span(row), None);
+        assert_eq!(nothing.span(nothing.rows(row)), None);
     }
 
     #[test]

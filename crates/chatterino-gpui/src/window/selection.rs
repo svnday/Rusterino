@@ -10,8 +10,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chatterino_core::layout::SplitId;
+use chatterino_core::message_view::MessageIndex;
+use chatterino_core::selection::{EndRows, follow_ends};
+use chatterino_core::{Channel, Message};
 use gpui::{Bounds, ClipboardItem, Context, Pixels, Point};
 
 use super::{ChatWindow, shown_channel_name};
@@ -37,6 +41,8 @@ pub(super) struct Selection {
     /// A double or triple click picked a word or a message: dragging
     /// leaves it as it is.
     multi: bool,
+    /// The rows of its ends in the split's list.
+    rows: EndRows,
     /// Its ends as places in the split's list, found once per frame.
     span: Option<Span>,
 }
@@ -52,9 +58,8 @@ struct Span {
 impl Span {
     /// The ends, given where their messages are in the list. Messages
     /// are ordered by their row, not their number: one replaced in
-    /// place has a newer number than its neighbours. A selection whose
-    /// older end has left the list starts at the top; one whose newer
-    /// end is gone is over.
+    /// place has a newer number than its neighbours. A selection one end
+    /// of which has left the list starts at the top.
     fn new(a: (Option<usize>, usize), b: (Option<usize>, usize)) -> Option<Self> {
         let (from, to) = match (a.0, b.0) {
             (Some(x), Some(y)) => ((x, a.1).min((y, b.1)), (x, a.1).max((y, b.1))),
@@ -83,6 +88,22 @@ impl Span {
 impl Selection {
     fn is_empty(&self) -> bool {
         self.anchor == self.head
+    }
+
+    /// Finds its ends in the list as it is now. Returns `false` if it is
+    /// over.
+    fn follow(&mut self, channel: &Channel, index: &MessageIndex) -> bool {
+        let (anchor, head) = (&mut self.anchor, &mut self.head);
+        let mut ends = [anchor.seq, head.seq];
+        let row = |seq| index.find(seq);
+        let Some(rows) = follow_ends(&mut ends, self.rows, row, Some(channel)) else {
+            return false;
+        };
+        [anchor.seq, head.seq] = ends;
+        self.rows = rows;
+        self.span = Span::new((rows[0], anchor.item), (rows[1], head.item));
+        // Nothing selected yet while the drag has not moved.
+        self.span.is_some() || self.dragging
     }
 
     /// Whether the click that ends this selection is not a click on
@@ -196,6 +217,11 @@ fn place_in_layouts(layouts: &Layouts, split: SplitId, point: Point<Pixels>) -> 
     place_at(&rows, point)
 }
 
+/// The row of the message numbered `seq` in a dialog's list.
+fn row_of(shown: &[Arc<Message>], seq: u64) -> Option<usize> {
+    shown.iter().position(|m| m.seq == seq)
+}
+
 /// The selection of a dialog's own list of messages (the reply thread):
 /// the same places and spans as a split's, over the rows it shows.
 #[derive(Default)]
@@ -267,26 +293,41 @@ impl LocalSelection {
         }
     }
 
+    /// The list goes from `shown` to `now`, messages of `channel`.
+    pub(super) fn follow(
+        &mut self,
+        shown: &[Arc<Message>],
+        now: &[Arc<Message>],
+        channel: Option<&Channel>,
+    ) {
+        let Some((a, b)) = &mut self.ends else {
+            return;
+        };
+        let mut ends = [a.seq, b.seq];
+        let before = ends.map(|seq| row_of(shown, seq));
+        if follow_ends(&mut ends, before, |seq| row_of(now, seq), channel).is_some() {
+            [a.seq, b.seq] = ends;
+        } else {
+            self.ends = None;
+        }
+    }
+
     /// The selected items of each of `shown`'s rows, by message number.
-    fn span(&self, shown: &[std::sync::Arc<chatterino_core::Message>]) -> Option<Span> {
+    fn span(&self, shown: &[Arc<Message>]) -> Option<Span> {
         let (a, b) = self.ends?;
-        let find = |place: Place| (shown.iter().position(|m| m.seq == place.seq), place.item);
+        let find = |place: Place| (row_of(shown, place.seq), place.item);
         Span::new(find(a), find(b))
     }
 
     /// The selected items of the row at `index` of `shown`.
-    pub(super) fn items(
-        &self,
-        shown: &[std::sync::Arc<chatterino_core::Message>],
-        index: usize,
-    ) -> Option<Range<usize>> {
+    pub(super) fn items(&self, shown: &[Arc<Message>], index: usize) -> Option<Range<usize>> {
         self.span(shown)?.items(index)
     }
 
     /// The selected text, one message per line.
     pub(super) fn text(
         &self,
-        shown: &[std::sync::Arc<chatterino_core::Message>],
+        shown: &[Arc<Message>],
         style: &crate::message::Style,
         assets: &mut Assets<'_>,
     ) -> Option<String> {
@@ -330,26 +371,21 @@ impl ChatWindow {
     /// frame; the selection ends with its split, its channel or its
     /// messages.
     pub(super) fn resolve_selection(&mut self) {
-        let Some(selection) = &self.selection else {
+        let Some(mut selection) = self.selection.take() else {
             return;
         };
-        let channel = self.shown_channel(selection.split).map(|c| c.name.as_str());
-        let span = self
-            .splits
-            .get(&selection.split)
-            .filter(|_| channel == Some(selection.channel.as_str()))
-            .and_then(|view| {
-                let find = |place: Place| (view.index.find(place.seq), place.item);
-                Span::new(find(selection.anchor), find(selection.head))
-            });
-        let dragging = selection.dragging && channel == Some(selection.channel.as_str());
-        match (&mut self.selection, span) {
-            // Nothing selected yet while the drag has not moved.
-            (Some(selection), None) if dragging => selection.span = None,
-            (_, None) => self.selection = None,
-            (Some(selection), span) => selection.span = span,
-            (None, _) => {}
-        }
+        let split = selection.split;
+        let channel = self.shown_channel(split);
+        let channel = channel.filter(|c| c.name == selection.channel);
+        self.selection = channel
+            .zip(self.splits.get(&split))
+            .is_some_and(|(channel, view)| selection.follow(channel, &view.index))
+            .then_some(selection);
+    }
+
+    /// The row of a place in `split`'s list as it was drawn last.
+    fn row_in(&self, split: SplitId, place: Place) -> Option<usize> {
+        self.splits.get(&split)?.index.find(place.seq)
     }
 
     fn place_in(&self, split: SplitId, point: Point<Pixels>) -> Option<Place> {
@@ -376,6 +412,7 @@ impl ChatWindow {
                 head,
                 dragging: true,
                 multi: picked.is_some(),
+                rows: [anchor, head].map(|place| self.row_in(split, place)),
                 span: None,
             });
         // `Split`: what is selected in the message box isn't any more, so
@@ -404,14 +441,16 @@ impl ChatWindow {
             return;
         }
         let place = self.place_in(split, point);
+        let place = place.and_then(|place| Some((place, self.row_in(split, place)?)));
         if let Some(selection) = &mut self.selection
             && selection.split == split
             && selection.dragging
             && !selection.multi
-            && let Some(place) = place
+            && let Some((place, row)) = place
             && selection.head != place
         {
             selection.head = place;
+            selection.rows[1] = Some(row);
             cx.notify();
         }
     }
@@ -599,6 +638,101 @@ mod tests {
         assert_eq!(span.items(0), Some(0..usize::MAX));
         assert_eq!(span.items(2), Some(0..1));
         assert_eq!(Span::new((None, 4), (None, 1)), None);
+    }
+
+    fn time_out(channel: &mut Channel) {
+        use chatterino_core::moderation::{TimeoutStackStyle, timeout_message};
+        let line = timeout_message("xqc", Some(600), chrono::Local::now());
+        channel.add_or_replace_timeout(line, TimeoutStackStyle::StackHard);
+    }
+
+    /// Two lines, a timeout, and a line, in a chat that is full.
+    fn chat() -> Channel {
+        let mut channel = Channel::with_limit("c", 4);
+        channel.push(Message::system("0"));
+        channel.push(Message::system("1"));
+        time_out(&mut channel);
+        channel.push(Message::system("3"));
+        channel
+    }
+
+    #[test]
+    fn a_selection_follows_its_messages() {
+        let mut channel = chat();
+        let mut index = MessageIndex::default();
+        let mut follow = |selection: &mut Selection, channel: &Channel, hide: Option<&str>| {
+            let includes = |m: &Message| hide != Some(&*m.text);
+            let filter = hide.map(|_| (&includes as &dyn Fn(&Message) -> bool, 1));
+            index.sync(channel, filter, &mut |_| 1.0);
+            selection.follow(channel, &index)
+        };
+        let place = |row: usize, item| Place {
+            seq: channel.messages[row].seq,
+            item,
+        };
+        let select = |anchor: Place, head: Place, rows: [usize; 2]| Selection {
+            split: 1,
+            channel: "c".into(),
+            anchor,
+            head,
+            dragging: false,
+            multi: false,
+            rows: rows.map(Some),
+            span: None,
+        };
+        // From the second line down to the timeout, and up.
+        let mut both = [
+            select(place(1, 1), place(2, 4), [1, 2]),
+            select(place(2, 4), place(1, 1), [2, 1]),
+        ];
+        // One whose end is hidden is over, whichever it is.
+        for hide in ["1", "3"] {
+            let mut selection = select(place(1, 0), place(3, 1), [1, 3]);
+            assert!(follow(&mut selection, &channel, None));
+            assert!(!follow(&mut selection, &channel, Some(hide)), "{hide}");
+        }
+        // The timeout is replaced, and then the topmost line leaves.
+        for (from, to) in [((1, 1), (2, 4)), ((0, 1), (1, 4)), ((0, 0), (0, 4))] {
+            time_out(&mut channel);
+            for selection in &mut both {
+                assert!(follow(selection, &channel, None));
+                assert_eq!(selection.span, Some(Span { from, to }));
+            }
+            channel.push(Message::system("more"));
+        }
+        assert!(!follow(&mut both[0], &channel, None));
+    }
+
+    #[test]
+    fn a_dialog_selection_follows_its_messages() {
+        let mut channel = chat();
+        let list = |channel: &Channel, from: usize| -> Vec<Arc<Message>> {
+            channel.messages.iter().skip(from).cloned().collect()
+        };
+        let mut shown = list(&channel, 0);
+        let place = |row: usize, item| Place {
+            seq: shown[row].seq,
+            item,
+        };
+        let mut selection = LocalSelection {
+            ends: Some((place(1, 1), place(2, 4))),
+            ..Default::default()
+        };
+        // The timeout is replaced; then the line above it leaves the list.
+        for (from, rows) in [
+            (0, [None, Some(1..usize::MAX), Some(0..4), None]),
+            (1, [Some(1..usize::MAX), Some(0..4), None, None]),
+            (2, [Some(0..4), None, None, None]),
+        ] {
+            time_out(&mut channel);
+            let now = list(&channel, from);
+            selection.follow(&shown, &now, Some(&channel));
+            shown = now;
+            let items = [0, 1, 2, 3].map(|row| selection.items(&shown, row));
+            assert_eq!(items, rows);
+        }
+        selection.follow(&shown, &list(&channel, 3), Some(&channel));
+        assert!(selection.is_empty());
     }
 
     #[test]

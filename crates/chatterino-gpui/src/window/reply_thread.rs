@@ -281,6 +281,8 @@ impl ChatWindow {
         } else {
             thread.list.reset(messages.len());
         }
+        let selection = &mut thread.selection;
+        selection.follow(&thread.shown, &messages, Some(channel));
         // The rows show the latest copies (deletions, edits).
         thread.shown = messages;
         if std::mem::take(&mut thread.focus) && writable {

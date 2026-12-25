@@ -85,6 +85,9 @@ impl FilteredChannel {
                 if self.generation != rules.generation {
                     self.fill(source, rules);
                 }
+                for (seq, by) in source.removed_since(seen.removed) {
+                    self.channel.message_removed(seq, by);
+                }
             }
             _ => {
                 self.channel = Channel::new("");
@@ -431,6 +434,7 @@ mod tests {
         assert_eq!(asked(&source), 2);
         // Lines that changed, also into one that passes.
         source.replace_at(0, chat("mod", "hi", "hi"));
+        let two = source.messages[3].seq;
         source.replace_at(3, chat("mod", "two", "2"));
         source.replace_at(3, chat("mod", "two", "two!"));
         assert_eq!(asked(&source), 2);
@@ -443,6 +447,9 @@ mod tests {
         source.add_messages_at_start(vec![old]);
         assert_eq!(asked(&source), 3);
         assert_eq!(texts(&filtered.channel), ["old", "hi", "one", "two!", "3"]);
+        // What is selected goes on to the lines in their place.
+        let now = filtered.channel.messages[3].seq;
+        assert_eq!(filtered.channel.replacement_of(two), Some(now));
     }
 
     #[test]
