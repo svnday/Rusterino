@@ -556,6 +556,8 @@ impl ChatWindow {
             color: message.name_color,
             navigated: false,
         };
+        // From a dialog, its tab may not have been shown yet.
+        self.show_split(split, cx);
         self.set_reply(split, Some(target), cx);
         self.focus_split_input(split, window, cx);
     }
@@ -583,15 +585,14 @@ impl ChatWindow {
     /// Puts the keys in `split`'s input from a dialog's window: the window
     /// the split is in comes to the front and takes them on its next draw.
     pub(super) fn focus_split_window(&mut self, split: SplitId, cx: &mut Context<Self>) {
+        // With its tab, or the split shown there would get what is typed
+        // next and send it to another chat.
+        let Some(window) = self.show_split(split, cx) else {
+            return;
+        };
         self.focus_split = Some(split);
         self.focus_input = true;
-        let holds = |window: &&chatterino_core::layout::Window| {
-            window.tabs.iter().any(|tab| tab.splits.contains(split))
-        };
-        let found = self.session.layout.windows.iter().find(holds);
-        if let Some(uid) = found.map(|window| window.uid) {
-            self.raise_window(uid, cx);
-        }
+        self.raise_window(window, cx);
         cx.notify();
     }
 

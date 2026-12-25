@@ -207,9 +207,10 @@ pub fn neighbor(passes: &[bool], current: usize, forward: bool) -> Option<usize>
 
 /// The `openTab` hotkey's `next`, `previous`, `last` or number from 0
 /// (`Notebook::selectLastTab`, `selectVisibleIndex`): only the tabs the
-/// filter lets through count.
+/// filter lets through count, and the open one (`current`), which the bar
+/// always shows (`Notebook::setTabVisibilityFilter`).
 pub fn hotkey_tab(passes: &[bool], current: usize, target: &str) -> Option<usize> {
-    let mut passing = (0..passes.len()).filter(|&i| passes[i]);
+    let mut passing = (0..passes.len()).filter(|&i| passes[i] || i == current);
     match target {
         "next" | "previous" => neighbor(passes, current, target == "next"),
         "last" => passing.next_back(),
@@ -296,8 +297,20 @@ mod tests {
         assert_eq!(hotkey_tab(&passes, 0, "1"), Some(2));
         assert_eq!(hotkey_tab(&passes, 0, "2"), None);
         assert_eq!(hotkey_tab(&passes, 0, "x"), None);
-        assert_eq!(hotkey_tab(&[false], 0, "last"), None);
+        assert_eq!(hotkey_tab(&[false], 0, "last"), Some(0));
         assert_eq!(hotkey_tab(&[true; 3], 0, "last"), Some(2));
+    }
+
+    #[test]
+    fn hotkeys_count_the_open_tab_though_it_does_not_pass() {
+        // The bar shows an offline tab while it is open.
+        let passes = [false, true, false, true];
+        assert_eq!(hotkey_tab(&passes, 0, "0"), Some(0));
+        assert_eq!(hotkey_tab(&passes, 0, "1"), Some(1));
+        assert_eq!(hotkey_tab(&passes, 0, "2"), Some(3));
+        assert_eq!(hotkey_tab(&passes, 0, "last"), Some(3));
+        assert_eq!(hotkey_tab(&[true, false], 1, "last"), Some(1));
+        assert_eq!(hotkey_tab(&[true, false], 0, "last"), Some(0));
     }
 
     #[test]
