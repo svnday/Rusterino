@@ -1483,15 +1483,21 @@ impl ChatterinoApp {
             _ => None,
         };
         let mut changed = false;
+        let mut other_chat = false;
         let applied = ok
             && self.split_mut(dialog.split).is_some_and(|split| {
                 let before = split.clone();
                 let applied = dialog.pick.apply(split, target.as_ref());
                 changed = applied && *split != before;
+                other_chat =
+                    applied && chatterino_session::split_menu::sends_elsewhere(&before, split);
                 applied
             });
         if changed {
             self.chat_view.start_over(dialog.split);
+        }
+        if other_chat {
+            self.end_reply(dialog.split);
         }
         if applied {
             self.sync_channels();
@@ -1826,8 +1832,15 @@ impl ChatterinoApp {
         let changed = self.split_mut(split).is_some_and(|split| {
             chatterino_session::split_menu::change_multichannel_context(split, arg)
         });
-        // The message being answered is in the chat it sent to before.
-        if changed && let Some(input) = self.inputs.get_mut(&split) {
+        if changed {
+            self.end_reply(split);
+        }
+    }
+
+    /// `split` sends to another chat now: the message being answered is in
+    /// the one it sent to before.
+    fn end_reply(&mut self, split: SplitId) {
+        if let Some(input) = self.inputs.get_mut(&split) {
             input.set_reply(&self.ctx, None);
         }
     }

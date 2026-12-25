@@ -8,6 +8,7 @@ use chatterino_core::channel_pick::{self, ChannelPick};
 use chatterino_core::layout::{Direction, Split, SplitId};
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_session::add_chat;
+use chatterino_session::split_menu::sends_elsewhere;
 use gpui::{
     Context, Div, Entity, Focusable, MouseButton, SharedString, Subscription, Window, div,
     prelude::*, px, rgba,
@@ -191,6 +192,9 @@ impl ChatWindow {
                     if picker.pick.apply(split, target.as_ref()) && *split != before {
                         // The view starts over with the new channel's messages.
                         self.splits.remove(&id);
+                        if sends_elsewhere(&before, split) {
+                            self.set_reply(id, None, cx);
+                        }
                     }
                 }
             }
