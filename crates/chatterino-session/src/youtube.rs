@@ -36,6 +36,8 @@ struct Open {
     owner_id: Option<String>,
     /// The line last shown about it, so it isn't repeated.
     last_line: String,
+    /// That line says that the chat can't be read.
+    troubled: bool,
 }
 
 /// What a typed name turned out to be.
@@ -197,6 +199,7 @@ impl YouTubeChats {
                 stream: None,
                 owner_id: None,
                 last_line: String::new(),
+                troubled: false,
             },
         );
     }
@@ -316,6 +319,7 @@ impl YouTubeChats {
         let Some(channel) = state.channel_mut(key) else {
             return;
         };
+        let was_troubled = std::mem::take(&mut open.troubled);
         let line = match event {
             Event::Joined(stream) => {
                 let now = chrono::Utc::now();
@@ -330,7 +334,7 @@ impl YouTubeChats {
                     .is_some_and(|before| before.video_id == stream.video_id);
                 let line = match stream.status {
                     // The chat was open already; that it is live is said.
-                    _ if started => open.last_line.as_str(),
+                    _ if started && !was_troubled => open.last_line.as_str(),
                     Status::Upcoming => "Joined the chat. The stream hasn't started yet.",
                     _ => "Joined the chat.",
                 };
@@ -355,6 +359,7 @@ impl YouTubeChats {
             }
             Event::Trouble(why) => {
                 tracing::warn!(key, why, "YouTube chat");
+                open.troubled = true;
                 "Can't reach the YouTube chat right now. Trying again...".to_owned()
             }
             Event::NotFound => {
@@ -363,6 +368,7 @@ impl YouTubeChats {
                 "YouTube has no channel or stream with this name.".to_owned()
             }
             Event::Chat { actions, history } => {
+                open.troubled = was_troubled;
                 let me = self.me.as_ref();
                 crate::youtube_message::apply(state, key, actions, history, (show, me));
                 return;
@@ -440,5 +446,51 @@ impl LookUp {
             Self::NotFound | Self::Trouble => Tone::Error,
             _ => Tone::Quiet,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "youtube:@early";
+
+    #[test]
+    fn every_outage_and_its_end_is_said() {
+        // It never runs, so nothing is asked for.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let http = chatterino_providers::http_client();
+        let mut chats = YouTubeChats::new(runtime.handle().clone(), http, Repaint::none());
+        let mut state = ChatState::default();
+        state.open(KEY);
+        chats.sync(&mut state);
+        let show = Show::from_settings(&Settings::in_memory());
+        let stream = Stream {
+            video_id: Some("jfKfPfyJRdk".to_owned()),
+            status: Status::Live,
+            channel_id: None,
+            handle: None,
+            channel_name: "Early".to_owned(),
+            title: String::new(),
+        };
+        let mut apply = |event: Event| chats.apply(KEY, event, &mut state, show);
+        // The second is what a scheduled stream sends once it is live.
+        apply(Event::Joined(stream.clone()));
+        apply(Event::Joined(stream.clone()));
+        for _ in 0..2 {
+            apply(Event::Trouble("no route".to_owned()));
+            apply(Event::Trouble("no route".to_owned()));
+            apply(Event::Joined(stream.clone()));
+        }
+        let messages = &state.channel(KEY).unwrap().messages;
+        let lines: Vec<&str> = messages.iter().map(|m| &*m.text).collect();
+        let trouble = "Can't reach the YouTube chat right now. Trying again...";
+        let joined = "Joined the chat.";
+        assert_eq!(
+            lines,
+            ["Early is live!", joined, trouble, joined, trouble, joined]
+        );
     }
 }
