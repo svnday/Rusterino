@@ -340,7 +340,7 @@ impl ChatWindow {
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
                     // The keys stay in a reply that is being written.
-                    if !self.writing_reply_in(window, cx) {
+                    if !self.stay_in_reply(window, cx) {
                         self.focus_split_input(split, window, cx);
                     }
                     self.update_popup(split, cx);

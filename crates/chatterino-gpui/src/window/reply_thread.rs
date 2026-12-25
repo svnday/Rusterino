@@ -75,6 +75,11 @@ impl ThreadDialog {
         !self.input.read(cx).text().trim().is_empty()
     }
 
+    /// Gives its box the keys on the next draw.
+    pub(super) fn focus_input(&mut self) {
+        self.focus = true;
+    }
+
     pub(super) fn toggle_pinned(&mut self) {
         self.pinned = !self.pinned;
     }

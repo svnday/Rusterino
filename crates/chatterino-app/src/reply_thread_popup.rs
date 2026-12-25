@@ -309,6 +309,9 @@ impl ReplyThreadPopups {
                             hide_similar.then_some((&include, 1)),
                         );
                         let writing = !popup.input.text.trim().is_empty();
+                        // The click took the keys from the box.
+                        popup.focus |=
+                            writing && actions.iter().any(|a| matches!(a, ChatAction::Mention(_)));
                         events.extend(actions.into_iter().map(|action| PopupEvent::Chat {
                             split: popup.split,
                             action,

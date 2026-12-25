@@ -8,8 +8,8 @@ use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_session::commands;
 use gpui::{
-    App, Context, Div, Entity, Focusable, ListOffset, ScrollEvent, SharedString, Subscription,
-    Window, div, img, prelude::*, px,
+    Context, Div, Entity, Focusable, ListOffset, ScrollEvent, SharedString, Subscription, Window,
+    div, img, prelude::*, px,
 };
 
 use super::dialogs::Dialog;
@@ -583,14 +583,23 @@ impl ChatWindow {
         self.focus_split_window(split, cx);
     }
 
-    /// Whether `window` is a reply window with a reply in its box.
-    pub(super) fn writing_reply_in(&self, window: &Window, cx: &App) -> bool {
+    /// Whether a reply is being written in `window`, whose box then keeps the
+    /// keys: a click on a message there takes them away.
+    pub(super) fn stay_in_reply(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let here = Some(window.window_handle());
-        let open = self.dialogs.open.values().find(|open| open.window == here);
-        open.is_some_and(|open| match &open.dialog {
-            Dialog::Thread(thread) => thread.is_writing(cx),
-            _ => false,
-        })
+        let mut open = self.dialogs.open.values_mut();
+        let Some(open) = open.find(|open| open.window == here) else {
+            return false;
+        };
+        let Dialog::Thread(thread) = &mut open.dialog else {
+            return false;
+        };
+        let writing = thread.is_writing(cx);
+        if writing {
+            thread.focus_input();
+            cx.notify();
+        }
+        writing
     }
 
     /// Puts the keys in `split`'s input from a dialog's window: the window
