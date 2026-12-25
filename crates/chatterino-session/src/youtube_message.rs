@@ -134,10 +134,7 @@ pub fn apply(
 
 /// Whether a message was deleted before.
 pub(crate) fn is_gone(state: &ChatState, key: &str, id: &str) -> bool {
-    let messages = state.channel(key).map(|c| &c.messages);
-    messages
-        .and_then(|messages| messages.iter().rev().find(|m| m.has_id(id)))
-        .is_some_and(|m| m.deleted || m.disabled)
+    state.channel(key).is_some_and(|c| c.is_gone(id))
 }
 
 /// The messages to show, without those removed again further on (a chat
@@ -542,5 +539,25 @@ mod tests {
             ALL,
         );
         assert_eq!(gone(&state), 3);
+    }
+
+    #[test]
+    fn a_message_greyed_out_as_similar_can_be_deleted() {
+        let key = "youtube:@bob";
+        let mut state = ChatState::default();
+        state.similarity.enabled = true;
+        state.open(key);
+        let add = |id: &str| Action::Add(Box::new(message(id, text("buy this now"), Kind::Chat)));
+        apply(&mut state, key, vec![add("a"), add("b")], false, ALL);
+        let spam = state.channel(key).unwrap().messages[1].clone();
+        assert!(spam.similar && spam.disabled && !spam.deleted);
+        let delete = || vec![Action::Delete { id: "b".to_owned() }];
+        apply(&mut state, key, delete(), false, ALL);
+        let messages = &state.channel(key).unwrap().messages;
+        assert!(messages[1].deleted);
+        assert_eq!(messages.len(), 3, "with a line about it");
+        // Joining again brings the last deletions once more.
+        apply(&mut state, key, delete(), false, ALL);
+        assert_eq!(state.channel(key).unwrap().messages.len(), 3);
     }
 }

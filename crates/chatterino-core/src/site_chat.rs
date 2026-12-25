@@ -660,7 +660,7 @@ impl ChatState {
         };
         let channel = chat.channel;
         let theirs = |m: &&Arc<Message>| {
-            m.timeout_key() == Some(&*user) && !m.moderation_action && !m.disabled
+            m.timeout_key() == Some(&*user) && !m.moderation_action && !channel.is_taken_away(m)
         };
         let Some(sender) = channel.messages.iter().rev().find(theirs) else {
             // There may still be old ones on disk, or in a filtered split.
@@ -770,6 +770,25 @@ impl ChatState {
                 chat.highlighter.moderation.stack_style,
             );
         }
+    }
+}
+
+impl Channel {
+    /// Whether the site took away the message with the ID `id`.
+    pub fn is_gone(&self, id: &str) -> bool {
+        self.find_message(id)
+            .is_some_and(|m| self.is_taken_away(&m))
+    }
+
+    /// Whether the site took `msg` away. Greyed out messages were, except
+    /// for one that only is because it is similar to another: that one went
+    /// when a line since says that its author's messages did.
+    fn is_taken_away(&self, msg: &Message) -> bool {
+        let removes = |line: &Arc<Message>| {
+            line.timeout && line.rare.timeout_user.as_deref() == msg.timeout_key()
+        };
+        let mut since = self.messages.iter().rev().take_while(|m| m.seq != msg.seq);
+        msg.deleted || (msg.disabled && (!msg.similar || since.any(removes)))
     }
 }
 
@@ -1420,6 +1439,29 @@ mod tests {
         assert_eq!(disabled, [true, false, true, false]);
         assert_eq!(&*messages[3].text, "All messages from Bob were removed.");
         assert!(messages[3].moderation_action);
+    }
+
+    #[test]
+    fn a_message_greyed_out_as_similar_can_still_be_taken_away() {
+        let mut state = state();
+        state.similarity.enabled = true;
+        // Only the second is Bob's.
+        state.similarity.by_same_user = false;
+        state.add_site_message(KEY, &message("1", "Alice", "the very same words"));
+        state.add_site_message(KEY, &message("2", "Bob", "the very same words"));
+        let similar = &kick(&state).messages[1];
+        assert!(similar.similar && similar.disabled);
+        assert!(state.delete_site_author(KEY, "3"));
+        // Joining again brings the last ones once more.
+        assert!(!state.delete_site_author(KEY, "3"), "already gone");
+        let removed = "All messages from Bob were removed.";
+        assert_eq!(texts(kick(&state))[2..], [removed]);
+
+        // What Bob writes after that is there again.
+        state.add_site_message(KEY, &message("3", "Bob", "the very same words"));
+        assert!(kick(&state).messages[3].similar);
+        assert!(state.delete_site_message(KEY, "3"));
+        assert!(!state.delete_site_author(KEY, "3"), "deleted one by one");
     }
 
     #[test]
