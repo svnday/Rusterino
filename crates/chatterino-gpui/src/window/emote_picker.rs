@@ -4,6 +4,8 @@
 //! adds or removes a favourite, Ctrl+Shift+click does both, a right click
 //! offers the favourite entry and Escape closes it.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chatterino_core::emote_popup::{self, Row, Tab};
@@ -12,8 +14,8 @@ use chatterino_core::platform;
 use chatterino_providers::Emote;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, ListAlignment, ListState, MouseButton,
-    SharedString, Subscription, Window, div, list, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, Focusable, ListAlignment, ListState, MouseButton,
+    Pixels, SharedString, Subscription, Window, canvas, div, list, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -24,6 +26,11 @@ use crate::message::{theme_color, tooltip};
 /// The picker's size, where the split has the room.
 const WIDTH: f32 = 300.0;
 const HEIGHT: f32 = 420.0;
+/// The room around it.
+const MARGIN: f32 = 4.0;
+/// The least height with that room: for the title, the search field, the
+/// tabs and a few rows of emotes.
+const MIN_ROOM: f32 = 200.0 + 2.0 * MARGIN;
 /// The room a line of emotes has: the width less the padding.
 const LINE_WIDTH: f32 = WIDTH - 16.0;
 
@@ -67,6 +74,19 @@ fn lines(rows: Vec<Row>) -> Vec<Line> {
     out
 }
 
+/// The box for the picker of a chat that is lower than [`MIN_ROOM`]. It
+/// lies over what is above `chat`, and only as far over the message box as
+/// `page`, the window's part for the splits, has no room above.
+fn raised_room(chat: Bounds<Pixels>, page: Bounds<Pixels>) -> Bounds<Pixels> {
+    let mut room = chat;
+    room.size.height = px(MIN_ROOM).min(page.size.height);
+    room.origin.y = (chat.bottom() - room.size.height).max(page.top());
+    room
+}
+
+/// A picker that doesn't fit its chat, and the chat's box.
+type Raised = Rc<RefCell<Option<(AnyElement, Bounds<Pixels>)>>>;
+
 /// The open picker.
 pub(super) struct Picker {
     /// The split whose channel's emotes it shows and whose input it
@@ -82,6 +102,9 @@ pub(super) struct Picker {
     unsaved: bool,
     list: ListState,
     focus_search: bool,
+    /// Within a frame: the picker on its way from its chat to
+    /// [`ChatWindow::raised_emote_picker`].
+    raised: Raised,
 }
 
 impl ChatWindow {
@@ -121,6 +144,7 @@ impl ChatWindow {
             unsaved: false,
             list: ListState::new(0, ListAlignment::Top, px(400.0)),
             focus_search: true,
+            raised: Raised::default(),
         });
         self.refresh_emote_picker(true, cx);
     }
@@ -367,8 +391,13 @@ impl ChatWindow {
 
     /// The picker, drawn over the bottom of `split`'s chat: an element
     /// for the chat's own box, which can be much lower than the split
-    /// (a long message, a pinned message, a poll).
-    pub(super) fn emote_picker(&self, split: SplitId, cx: &mut Context<Self>) -> Option<Div> {
+    /// (a long message, a pinned message, a poll). Where it is too low,
+    /// [`Self::raised_emote_picker`] draws the picker.
+    pub(super) fn emote_picker(
+        &self,
+        split: SplitId,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let picker = self.picker.as_ref().filter(|p| p.split == split)?;
         let splits = &self.theme.splits;
         let border = theme_color(splits.header.border);
@@ -461,25 +490,95 @@ impl ChatWindow {
                     .overflow_hidden()
                     .child(rows),
             );
+        let mut picker_box = div()
+            .size_full()
+            .p(px(MARGIN))
+            .flex()
+            .flex_col()
+            .items_end()
+            .justify_end()
+            .child(self.floating(panel, ("emote-picker-panel", split)))
+            .into_any_element();
+        let raised = Rc::clone(&picker.raised);
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .p(px(4.0))
-                .flex()
-                .flex_col()
-                .items_end()
-                .justify_end()
-                .child(self.floating(panel, ("emote-picker-panel", split))),
+            canvas(
+                move |mut chat, window, cx| {
+                    if chat.size.height < px(MIN_ROOM) {
+                        // What is above the chat can push it out of a low
+                        // split, which cuts it off there.
+                        let end = window.content_mask().bounds.bottom();
+                        chat.origin.y = chat.origin.y.min(end - chat.size.height);
+                        *raised.borrow_mut() = Some((picker_box, chat));
+                        return None;
+                    }
+                    picker_box.prepaint_as_root(chat.origin, chat.size.into(), window, cx);
+                    Some(picker_box)
+                },
+                paint_picker,
+            )
+            .absolute()
+            .inset_0(),
         )
+    }
+
+    /// The picker of a chat that is too low for it: an element for the
+    /// box of all splits, after them, so that it lies over them and gets
+    /// the mouse there.
+    pub(super) fn raised_emote_picker(&self) -> Option<impl IntoElement + use<>> {
+        let raised = Rc::clone(&self.picker.as_ref()?.raised);
+        Some(
+            canvas(
+                move |page, window, cx| {
+                    let (mut picker_box, chat) = raised.take()?;
+                    let room = raised_room(chat, page);
+                    picker_box.prepaint_as_root(room.origin, room.size.into(), window, cx);
+                    Some(picker_box)
+                },
+                paint_picker,
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+}
+
+fn paint_picker(
+    _: Bounds<Pixels>,
+    picker_box: Option<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(mut picker_box) = picker_box {
+        picker_box.paint(window, cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use chatterino_providers::{ImageSet, Provider};
+    use gpui::{point, size};
 
     use super::*;
+
+    fn rect(top: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(10.0), px(top)), size(px(400.0), px(height)))
+    }
+
+    #[test]
+    fn a_low_chat_gives_the_picker_enough_room_in_the_window() {
+        let page = rect(30.0, 660.0);
+        // A split of 220 px with a full message box, 44 px of chat left:
+        // over what is above it, and the message box stays free.
+        assert_eq!(raised_room(rect(276.0, 44.0), page), rect(112.0, MIN_ROOM));
+        // The same split at the top of the window: down over the message
+        // box, no higher than the window's splits.
+        assert_eq!(raised_room(rect(56.0, 44.0), page), rect(30.0, MIN_ROOM));
+        // Nothing left of the chat at all.
+        assert_eq!(raised_room(rect(690.0, 0.0), page), rect(482.0, MIN_ROOM));
+        // A window lower than the picker.
+        let page = rect(30.0, 120.0);
+        assert_eq!(raised_room(rect(56.0, 44.0), page), page);
+    }
 
     fn emote(name: &str, width: f32) -> Arc<Emote> {
         Arc::new(Emote {

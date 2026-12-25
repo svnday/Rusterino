@@ -1119,7 +1119,7 @@ impl ChatWindow {
         };
         let reply_bar = self.reply_bar(split.id, cx);
         // The emote picker lies over the bottom of the chat, above the
-        // reply line and the input however tall they are.
+        // reply line and the input, while the chat has the room.
         let picker = self.emote_picker(split.id, cx);
         let chat = div()
             .relative()
@@ -1275,7 +1275,9 @@ impl ChatWindow {
                 );
             }
         }
-        let body = body.child(self.split_overlay(&placement, targets, area, window, cx));
+        let body = body
+            .child(self.split_overlay(&placement, targets, area, window, cx))
+            .children(self.raised_emote_picker());
         div()
             .size_full()
             // Tooltips that show their image only with Shift follow the key.
