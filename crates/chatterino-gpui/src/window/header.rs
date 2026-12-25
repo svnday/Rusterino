@@ -326,7 +326,7 @@ impl ChatWindow {
                         .map(|line| div().child(SharedString::from(line.to_owned())))
                         .collect::<Vec<_>>(),
                 );
-            let text = if is_mod && split.kind == "twitch" {
+            let text = if is_mod && channel.is_twitch() {
                 text.cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
