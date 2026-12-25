@@ -138,7 +138,6 @@ impl ChatWindow {
         let query = dialog.query.read(cx).text().trim().to_owned();
         if dialog.searched.as_deref() != Some(query.as_str()) {
             let predicates = search::parse_predicates(&query);
-            let multi = dialog.multi;
             let names = &self.session.names;
             let found = |m: &Message| {
                 let nickname = names.nickname(m);
@@ -148,18 +147,7 @@ impl ChatWindow {
                 .snapshot
                 .iter()
                 .filter(|m| !(hide_similar && m.similar) && found(m))
-                .enumerate()
-                .map(|(n, m)| {
-                    // Several channels' messages share numbers: number
-                    // them by place.
-                    if multi {
-                        let mut renumbered = (**m).clone();
-                        renumbered.seq = n as u64;
-                        Arc::new(renumbered)
-                    } else {
-                        Arc::clone(m)
-                    }
-                })
+                .cloned()
                 .collect();
             dialog.selection = LocalSelection::default();
             dialog.list.reset(dialog.results.len());

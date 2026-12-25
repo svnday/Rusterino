@@ -176,7 +176,11 @@ pub enum ChatAction {
     JumpToChannel(String),
     /// "Go to message" (`WindowManager::scrollToMessage`, or the view's
     /// own split): scroll a split showing the message's channel to it.
-    GoToMessage { message_id: String },
+    /// `seq` is the message's number, unless a link says only its ID.
+    GoToMessage {
+        message_id: String,
+        seq: Option<u64>,
+    },
     /// A moderation button was clicked (`Link::UserAction`): run its
     /// command with the message's `{user.name}`, `{msg.id}` and
     /// `{msg.text}`.
@@ -490,8 +494,9 @@ struct SplitView {
     /// different one means the user scrolled.
     expected_start: Option<f32>,
     /// "Go to message" (`scrollToMessageLayout`): the message to scroll
-    /// to the top of the view, and frames left to try.
-    jump: Option<(String, u8)>,
+    /// to the top of the view, its number, if known, and frames left to
+    /// try.
+    jump: Option<(String, Option<u64>, u8)>,
     /// The message flashing after "Go to message" (`highlightedMessage_`)
     /// and when the flash began, set once it's drawn.
     flash: Option<(String, Option<f64>)>,
@@ -1066,10 +1071,11 @@ impl ChatView {
 
     /// `ChannelView::scrollToMessageId`: scrolls `split` to the message
     /// and flashes it. Whether the split's channel has it is for the
-    /// caller to know (`Channel::find_message`).
-    pub fn scroll_to_message(&mut self, split: u64, id: &str) {
+    /// caller to know (`Channel::find_message`). One that is only on disk
+    /// is found by its number.
+    pub fn scroll_to_message(&mut self, split: u64, id: &str, seq: Option<u64>) {
         let view = self.views.entry(split).or_default();
-        view.jump = Some((id.to_owned(), 4));
+        view.jump = Some((id.to_owned(), seq, 4));
         view.flash = Some((id.to_owned(), None));
     }
 
@@ -1503,10 +1509,11 @@ impl ChatView {
                 }
                 // "Go to message": the message at the top of the view, or
                 // as far down as the view goes.
-                if let Some((id, tries)) = &mut view.jump {
+                if let Some((id, seq, tries)) = &mut view.jump {
                     let target = view
                         .index
                         .key_of_id(channel, id)
+                        .or(*seq)
                         .and_then(|key| view.index.find(key));
                     if let Some(i) = target {
                         let bottom = (view.index.total_height() - viewport.height()).max(0.0);
@@ -1931,7 +1938,10 @@ impl ChatView {
                         // `Link::JumpToMessage`: this view's split, or the
                         // split a search or popup belongs to.
                         Some(ElementLink::JumpToMessage(message_id)) => {
-                            actions.push(ChatAction::GoToMessage { message_id });
+                            actions.push(ChatAction::GoToMessage {
+                                message_id,
+                                seq: None,
+                            });
                         }
                         // The chat may have moved since the button was
                         // pressed, and it is about whoever is under it.
@@ -2350,7 +2360,10 @@ fn context_menu(
         && let Some(id) = msg.id.as_ref().map(ToString::to_string)
         && ui.button("Go to message").clicked()
     {
-        actions.push(ChatAction::GoToMessage { message_id: id });
+        actions.push(ChatAction::GoToMessage {
+            message_id: id,
+            seq: Some(msg.seq),
+        });
         ui.close();
     }
     if !place.activity.is_empty() {
@@ -6515,6 +6528,43 @@ mod cost {
             frame(&mut view, &channel, vec![]);
         }
         assert_ne!(anchor(&view), before);
+    }
+
+    /// "Go to message" for one whose ID is only on disk.
+    #[test]
+    fn goes_to_a_message_on_disk_by_its_number() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-cold-test");
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("c", 5000);
+        channel.use_cold_storage(None, 40);
+        for i in 0..3000 {
+            channel.push(message(i));
+        }
+        let mut view = ChatView::default();
+        let mut frame = |view: &mut ChatView| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut view);
+        }
+        let seq = view.views[&1].index.seq(700);
+        assert!(channel.find_message("m700").is_none());
+        view.scroll_to_message(1, "m700", Some(seq));
+        for _ in 0..6 {
+            frame(&mut view);
+        }
+        let anchor = view.views[&1].memory.anchor;
+        assert_eq!(anchor.map(|(seq, _)| seq), Some(seq));
+        assert!(view.views[&1].jump.is_none());
     }
 
     /// Scrolling up past the messages in memory shows the ones kept on

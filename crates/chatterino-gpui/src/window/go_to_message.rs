@@ -9,11 +9,13 @@ use gpui::{Context, ListOffset, px};
 use super::ChatWindow;
 
 impl ChatWindow {
-    /// The split [`Self::go_to_message`] goes to.
+    /// The split [`Self::go_to_message`] goes to. For the message's
+    /// number it may read the disk, so not while drawing.
     pub(super) fn split_with_message(
         &self,
         from: SplitId,
         message_id: &str,
+        seq: Option<u64>,
         own_link: bool,
     ) -> Option<SplitId> {
         let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
@@ -23,7 +25,7 @@ impl ChatWindow {
             self.merged.split_of_link(from, splits, state, message_id)
         } else {
             self.merged
-                .split_with_message(from, splits, state, message_id)
+                .split_with_message(from, splits, state, message_id, seq)
         }
     }
 
@@ -31,14 +33,16 @@ impl ChatWindow {
     /// split in any window that does, selecting its tab, so the message is
     /// at the top. Nothing when no chat's split shows it (any more). A link
     /// in the split's own lines (`own_link`) doesn't lead out of a chat.
+    /// `seq` is the message's number, if known.
     pub(super) fn go_to_message(
         &mut self,
         from: SplitId,
         message_id: &str,
+        seq: Option<u64>,
         own_link: bool,
         cx: &mut Context<Self>,
     ) {
-        let target = self.split_with_message(from, message_id, own_link);
+        let target = self.split_with_message(from, message_id, seq, own_link);
         let found = self.session.layout.windows.iter().find_map(|window| {
             window.tabs.iter().enumerate().find_map(|(index, tab)| {
                 tab.splits
@@ -58,12 +62,12 @@ impl ChatWindow {
             });
         }
         self.select_window(window);
-        self.scroll_to_message(split, message_id);
+        self.scroll_to_message(split, message_id, seq);
         cx.notify();
     }
 
     /// Puts the message at the top of `split`'s view.
-    fn scroll_to_message(&mut self, split: SplitId, message_id: &str) {
+    fn scroll_to_message(&mut self, split: SplitId, message_id: &str, seq: Option<u64>) {
         let Some(channel) = self.shown_channel(split) else {
             return;
         };
@@ -73,6 +77,7 @@ impl ChatWindow {
         let Some(ix) = view
             .index
             .key_of_id(channel, message_id)
+            .or(seq)
             .and_then(|key| view.index.find(key))
         else {
             return;
