@@ -49,6 +49,11 @@ impl Overlays {
     pub(super) fn handles(&self) -> impl Iterator<Item = AnyWindowHandle> {
         self.open.iter().filter_map(|overlay| overlay.handle)
     }
+
+    /// The splits that have an overlay.
+    pub(super) fn splits(&self) -> Vec<SplitId> {
+        self.open.iter().map(|overlay| overlay.split).collect()
+    }
 }
 
 struct Overlay {
@@ -123,6 +128,7 @@ impl ChatWindow {
             fade: None,
             handle: None,
         });
+        self.report_shown_channels();
         let app = cx.entity();
         let opened = cx.open_window(options, move |window, cx| {
             cx.new(|cx| OverlayWindow::new(split, app, window, cx))

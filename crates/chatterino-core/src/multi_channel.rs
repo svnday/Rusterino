@@ -158,7 +158,7 @@ impl MultiChannel {
     pub fn new(children: Vec<String>, indicator: IndicatorMode, active: usize) -> Self {
         let children: Vec<String> = children
             .iter()
-            .map(|c| Channel::new(c).name)
+            .map(|c| Channel::normalize_name(c))
             .filter(|c| !c.is_empty())
             .collect();
         let mut channel = Channel::new("");

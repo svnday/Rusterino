@@ -40,6 +40,7 @@ mod search;
 mod selection;
 mod settings;
 pub(crate) use settings::load_imported_fonts;
+mod shown_channels;
 mod smooth;
 mod split_drag;
 mod split_filters;
@@ -60,15 +61,16 @@ mod zoom;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use chatterino_core::Channel;
 use chatterino_core::layout::{Rect, Split, SplitId};
 use chatterino_core::message_view::MessageIndex;
 use chatterino_core::multi_channel::Marks;
 use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, Theme, available_themes};
-use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_session::commands::{self, CommandHost, Commands};
 use chatterino_session::merged::{self, MergedChats, shown_channel_name};
 use chatterino_session::split_filters::{FilterRules, HiddenEverywhere};
+use chatterino_session::split_menu::split_channel_name;
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
@@ -714,6 +716,7 @@ impl ChatWindow {
     /// Brings the splits of every window's selected tab up to date with
     /// their channels.
     fn sync_views(&mut self, cx: &mut Context<Self>) {
+        self.report_shown_channels();
         self.record_tab_visit();
         self.watch_last_read_tabs();
         self.watch_input_pulses(cx);
@@ -1322,27 +1325,6 @@ impl ChatWindow {
             .children(self.context_menu_overlay(window, cx))
             .children(self.confirm_overlay(cx))
             .children(self.filter_picker_overlay(cx))
-    }
-}
-
-/// The channel a split is about; for a multi-channel split, its context
-/// channel. [`shown_channel_name`] is the one whose messages it shows.
-fn split_channel_name(split: &Split) -> Option<String> {
-    match split.kind.as_str() {
-        "multi" => split
-            .multi
-            .as_ref()
-            .and_then(|m| {
-                m.children
-                    .get(m.active.min(m.children.len().saturating_sub(1)))
-            })
-            .cloned(),
-        "mentions" => Some(MENTIONS_CHANNEL.to_owned()),
-        "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
-        "live" => Some(LIVE_CHANNEL.to_owned()),
-        "activity" => Some(chatterino_core::ACTIVITY_CHANNEL.to_owned()),
-        "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
-        _ => split.chat_channel().map(|c| Channel::new(c).name),
     }
 }
 
