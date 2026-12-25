@@ -191,6 +191,12 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// if every slot is taken. The file itself stays in place. A save doesn't
 /// fail because of its backup.
 fn back_up(path: &Path) {
+    // A save that couldn't replace the file has done this already. Trying
+    // again and again would fill every slot with the same.
+    let same = |newest: Vec<u8>| fs::read(path).is_ok_and(|now| now == newest);
+    if fs::read(backup(path, 1)).is_ok_and(same) {
+        return;
+    }
     // First in a slot of its own, so that no backup is dropped when there
     // is no room for the new one.
     let new = backup(path, 0);
@@ -444,5 +450,25 @@ mod tests {
         save(&dir.path(), "3", |_| true).unwrap_err();
         assert_eq!(dir.read("file.json"), "2");
         assert_eq!(dir.read("file.json.bkp-1"), "1");
+    }
+
+    #[test]
+    fn saves_that_fail_at_the_end_push_no_backup_out() {
+        let dir = Folder::new("held");
+        for value in 0..12 {
+            dir.save(value);
+        }
+        // Each try backs the file up, and then can't replace it.
+        for _ in 0..12 {
+            back_up(&dir.path());
+        }
+        assert_eq!(dir.read("file.json.bkp-1"), "11");
+        for slot in 2..=9 {
+            let name = format!("file.json.bkp-{slot}");
+            assert_eq!(dir.read(&name), (12 - slot).to_string());
+        }
+        dir.save(12);
+        assert_eq!(dir.read("file.json.bkp-1"), "11");
+        assert_eq!(dir.read("file.json.bkp-2"), "10");
     }
 }
