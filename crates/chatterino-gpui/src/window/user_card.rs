@@ -214,8 +214,8 @@ impl ChatWindow {
                         let end = text.chars().count();
                         input.set_text_and_cursor(&text, end, cx);
                     });
-                    self.focus_split = Some(split);
-                    self.focus_input = true;
+                    // The card's window has the keys.
+                    self.focus_split_window(split, cx);
                 }
             }
             CardAction::OpenChannelInPopup(name) => {

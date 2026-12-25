@@ -1748,9 +1748,24 @@ impl ChatterinoApp {
                 self.run_command(split, &channel, &text);
             }
             CardAction::Whisper { split, user } => {
-                let input = &mut self.inputs.entry(split).or_default().text;
-                *input = chatterino_session::user_card::set_whisper_target(input, &user);
+                let input = self.inputs.entry(split).or_default();
+                let text = chatterino_session::user_card::set_whisper_target(&input.text, &user);
+                input.text.clear();
+                // With the cursor after it.
+                input.append(&self.ctx, &text);
                 self.focused = Some(split);
+                self.focus_input.insert(split);
+                // The card's window has the keys.
+                let holds = |w: &&chatterino_core::layout::Window| {
+                    w.tabs.iter().any(|t| t.splits.contains(split))
+                };
+                if let Some(window) = self.session.layout.windows.iter().find(holds) {
+                    self.selected_window = window.uid.0;
+                    self.ctx.send_viewport_cmd_to(
+                        self.viewport_of(self.selected_window),
+                        egui::ViewportCommand::Focus,
+                    );
+                }
             }
             CardAction::OpenChannelInPopup(name) => self.open_in_popup(&name),
             CardAction::OpenChannelInTab(name) => {

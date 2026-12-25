@@ -539,8 +539,8 @@ impl ChatWindow {
         self.focus_split_input(split, window, cx);
     }
 
-    /// Puts the keys in `split`'s input. From a dialog's window (`window`
-    /// is not the main one) the main window takes them on its next draw.
+    /// Puts the keys in `split`'s input, `window` being the one it is in or
+    /// a dialog's.
     pub(super) fn focus_split_input(
         &mut self,
         split: SplitId,
@@ -556,12 +556,20 @@ impl ChatWindow {
             window.focus(&handle, cx);
             return;
         }
+        self.focus_split_window(split, cx);
+    }
+
+    /// Puts the keys in `split`'s input from a dialog's window: the window
+    /// the split is in comes to the front and takes them on its next draw.
+    pub(super) fn focus_split_window(&mut self, split: SplitId, cx: &mut Context<Self>) {
         self.focus_split = Some(split);
         self.focus_input = true;
-        if let Some(main) = self.window_handle {
-            cx.defer(move |cx| {
-                let _ = main.update(cx, |_, window, _| window.activate_window());
-            });
+        let holds = |window: &&chatterino_core::layout::Window| {
+            window.tabs.iter().any(|tab| tab.splits.contains(split))
+        };
+        let found = self.session.layout.windows.iter().find(holds);
+        if let Some(uid) = found.map(|window| window.uid) {
+            self.raise_window(uid, cx);
         }
         cx.notify();
     }
