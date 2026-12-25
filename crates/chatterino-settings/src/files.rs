@@ -88,6 +88,28 @@ pub fn load<T>(path: &Path, mut parse: impl FnMut(&str) -> Result<T, String>) ->
 /// The new text is on the disk before the old file is touched, and takes
 /// its place in one step. So whenever this stops, there is a file to load.
 pub fn save(path: &Path, text: &str, is_good: impl Fn(&str) -> bool) -> io::Result<()> {
+    save_over(path, text, |old| {
+        if is_good(old) {
+            Old::BackUp
+        } else {
+            Old::KeepAside
+        }
+    })
+}
+
+/// What becomes of the file that a save replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Old {
+    /// The newest backup.
+    BackUp,
+    /// Nothing: a backup of it isn't worth a slot.
+    Drop,
+    /// It isn't a good one, and is kept aside.
+    KeepAside,
+}
+
+/// [`save`], where `judge` looks at the old file's text.
+pub fn save_over(path: &Path, text: &str, judge: impl Fn(&str) -> Old) -> io::Result<()> {
     let path = &behind_link(path);
     let old = read_text(path);
     if old.as_ref().is_ok_and(|old| old == text) {
@@ -100,7 +122,11 @@ pub fn save(path: &Path, text: &str, is_good: impl Fn(&str) -> bool) -> io::Resu
     write_synced(&tmp, text.as_bytes())?;
     match old {
         Err(err) if is_missing(&err) => {}
-        Ok(old) if is_good(&old) && !was_unopened(path) => back_up(path),
+        Ok(old) if !was_unopened(path) => match judge(&old) {
+            Old::BackUp => back_up(path),
+            Old::Drop => {}
+            Old::KeepAside => keep_aside(path)?,
+        },
         _ => keep_aside(path)?,
     }
     rename(&tmp, path)?;

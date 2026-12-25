@@ -706,7 +706,7 @@ impl ChatWindow {
         for (i, tab) in self.window_mut().tabs.iter_mut().enumerate() {
             tab.selected = i == index;
         }
-        self.session.save_layout();
+        self.session.save_layout_soon();
         self.focus_input = true;
         self.sync_views(cx);
     }
