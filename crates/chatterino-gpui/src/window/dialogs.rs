@@ -231,6 +231,9 @@ impl Render for DialogRoot {
             .update(cx, |main, cx| main.menu_overlay(Some(id), window, cx))
             .ok()
             .flatten();
+        let zoom = (self.main)
+            .update(cx, |_, cx| ChatWindow::zoom_wheel(None, cx))
+            .ok();
         div()
             .size_full()
             .relative()
@@ -262,6 +265,7 @@ impl Render for DialogRoot {
                     window.remove_window();
                 }
             }))
+            .children(zoom)
             .child(content)
             .children(menu)
     }

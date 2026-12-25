@@ -32,6 +32,37 @@ pub struct DropdownArgs<'a> {
     pub index: Option<usize>,
 }
 
+/// What an editable dropdown's text box was last filled with. It tells
+/// text the user typed from a setting that changed elsewhere meanwhile
+/// (Ctrl+wheel zooms): the box follows that, and leaving it must not
+/// write the old value back.
+#[derive(Default)]
+pub struct FilledText(String);
+
+impl FilledText {
+    pub fn new(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
+    /// Whether the box with `text` in it should show the setting's
+    /// `current` value instead: always, but not while the user types.
+    pub fn refill(&mut self, text: &str, focused: bool, current: &str) -> bool {
+        let follows = !focused || text == self.0;
+        if follows {
+            current.clone_into(&mut self.0);
+        }
+        follows && text != current
+    }
+
+    /// Enter was pressed or the box left: whether `text` was typed since
+    /// the box was filled, so that it sets the setting.
+    pub fn entered(&mut self, text: &str) -> bool {
+        let typed = text != self.0;
+        text.clone_into(&mut self.0);
+        typed
+    }
+}
+
 /// Something a button asks the dialog to do, since pages don't own the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -548,6 +579,25 @@ pub fn color_to_hex_argb([r, g, b, a]: [u8; 4]) -> String {
 mod tests {
     use super::*;
     use chatterino_settings::keys;
+
+    #[test]
+    fn a_text_box_follows_the_setting_and_only_typed_text_sets_it() {
+        let mut filled = FilledText::new("1.2x");
+        // Clicked, then the setting changed in another window: left
+        // before the box was drawn again, or drawn with the focus in it.
+        assert!(!filled.entered("1.2x"));
+        assert!(filled.refill("1.2x", true, "1.3x"));
+        assert!(!filled.entered("1.3x"));
+        // Text being typed stays, and counts once.
+        assert!(!filled.refill("1.", true, "1.3x"));
+        assert!(!filled.refill("1.5", true, "1.4x"));
+        assert!(filled.entered("1.5"));
+        assert!(!filled.entered("1.5"));
+        assert!(filled.refill("1.5", true, "1.6x"));
+        // Without the focus it always follows.
+        assert!(filled.refill("x", false, "1.6x"));
+        assert!(!filled.refill("1.6x", false, "1.6x"));
+    }
 
     fn sample() -> Vec<Item> {
         let mut l = Layout::default();

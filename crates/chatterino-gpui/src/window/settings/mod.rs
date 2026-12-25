@@ -120,6 +120,8 @@ pub(super) struct SettingsWindow {
     renderer: Renderer,
     /// The renderer was just set to egui: ask at the next draw.
     ask_egui: bool,
+    /// The settings' generation when last drawn for a change.
+    generation: u64,
     /// Ok, Cancel or the close button was handled.
     closed: bool,
     /// Takes the keys (Escape, Ctrl+F) when no field has them.
@@ -246,9 +248,12 @@ impl SettingsWindow {
                 window.remove_window();
             }),
             // The account list changes from the main window too, and the
-            // sign-ins and pictures of other sites arrive there.
-            cx.observe(chat_entity, |this, _, cx| {
-                if matches!(this.selected, Tab::Accounts | Tab::YouTube | Tab::Kick) {
+            // sign-ins and pictures of other sites arrive there. So do
+            // settings (zooming).
+            cx.observe(chat_entity, |this, chat, cx| {
+                let generation = chat.read(cx).session.settings.generation();
+                let changed = std::mem::replace(&mut this.generation, generation) != generation;
+                if changed || matches!(this.selected, Tab::Accounts | Tab::YouTube | Tab::Kick) {
                     cx.notify();
                 }
             }),
@@ -324,6 +329,7 @@ impl SettingsWindow {
             menu_closed: None,
             renderer,
             ask_egui: false,
+            generation: 0,
             closed: false,
             focus: cx.focus_handle(),
             _events: events,

@@ -321,7 +321,6 @@ pub struct ChatWindow {
     pause_modifier_held: bool,
     input_live: input_live::InputLive,
     thumbnail: stream_thumbnail::Thumbnail,
-    zoom: zoom::Zoom,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
@@ -462,7 +461,6 @@ impl ChatWindow {
             pause_modifier_held: false,
             input_live: Default::default(),
             thumbnail: Default::default(),
-            zoom: Default::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
@@ -498,6 +496,7 @@ impl ChatWindow {
             self.session.apply_chat_settings();
             self.load_appearance(cx);
             self.load_split_filters();
+            self.remeasure_messages();
         }
         self.session.apply_frame_settings();
         let pumped = self.session.pump();
@@ -529,6 +528,17 @@ impl ChatWindow {
         self.update_tab_highlights();
         self.perf_tick(pumped.events, cx);
         cx.notify();
+    }
+
+    /// Measures all messages again after a setting changed: the lists
+    /// keep the height a row had, and many settings change it (the zoom,
+    /// the font, the density, what is shown).
+    fn remeasure_messages(&self) {
+        for view in self.splits.values() {
+            view.list.remeasure();
+        }
+        self.remeasure_overlays();
+        self.remeasure_dialogs();
     }
 
     /// The look, theme before custom colors, theme and chat font family:
@@ -592,8 +602,7 @@ impl ChatWindow {
         chatterino_core::color::set_light_theme(self.theme.is_light);
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
-        let zoom = self.zoom_factor();
-        let s = &self.session.settings;
+        let zoom = chatterino_settings::clamped_ui_scale(s);
         self.style = Style::new(&self.theme, &family, size as f32 * zoom);
         self.style.zoom = zoom;
         let colors = self.input_colors();
@@ -1034,12 +1043,10 @@ impl ChatWindow {
             // One line at least; taller as the text wraps, up to
             // `SplitInput::scaledMaxHeight`.
             .min_h(px(INPUT_HEIGHT))
-            .max_h(px(INPUT_MAX_HEIGHT))
+            .max_h(px(INPUT_MAX_HEIGHT * self.style.zoom))
             .overflow_hidden()
             .w_full()
             .flex()
-            .flex_none()
-            // Text taller than that keeps its last rows in view.
             .items_end()
             .px(px(8.0))
             .py(px(9.0))
@@ -1054,7 +1061,16 @@ impl ChatWindow {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()))
+                    .self_stretch()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    // Less tall than its text when the box is full: the
+                    // text scrolls in it.
+                    .children(
+                        (self.inputs.get(&split.id))
+                            .map(|entry| div().flex().min_h_0().child(entry.input.clone())),
+                    )
                     // On top, for its link.
                     .children(self.input_placeholder(split, cx)),
             )
@@ -1085,7 +1101,9 @@ impl ChatWindow {
         let input = match input_radius {
             Some(r) if !hidden => div()
                 .w_full()
-                .flex_none()
+                .flex()
+                .flex_col()
+                .min_h_0()
                 .px(px(8.0))
                 .pt(px(2.0))
                 .pb(px(8.0))
@@ -1102,8 +1120,7 @@ impl ChatWindow {
         let reply_bar = self.reply_bar(split.id, cx);
         // The emote picker lies over the bottom of the chat, above the
         // reply line and the input however tall they are.
-        let chat_height = rect.h - header::header_height(self.style.zoom) - INPUT_HEIGHT;
-        let picker = self.emote_picker(split.id, [rect.w, chat_height], cx);
+        let picker = self.emote_picker(split.id, cx);
         let chat = div()
             .relative()
             .flex_1()

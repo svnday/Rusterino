@@ -16,10 +16,11 @@ use chatterino_settings::enums::{
     NotebookTabLocation, NotebookTabVisibility, TabGroupLabel, TabStyle,
 };
 use chatterino_settings::hotkeys::Category;
-use chatterino_settings::keys;
+use chatterino_settings::{clamped_ui_scale, keys};
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, pos2, vec2};
 
 use super::{ChatterinoApp, rgba, split_channel_names};
+use crate::fonts::wheel_zoom;
 use crate::settings_dialog::Preference;
 
 /// Wheel movement, in points, that switches one tab (a trackpad's small
@@ -571,6 +572,13 @@ impl ChatterinoApp {
                     })
                     .sum::<f32>()
             });
+        } else {
+            // `BaseWindow::wheelEvent`: Ctrl+wheel anywhere else in the
+            // window zooms.
+            let change = ui.input(|i| wheel_zoom(&i.events, i.modifiers));
+            if change != 0.0 {
+                self.zoom_ui(clamped_ui_scale(&self.session.settings) + change);
+            }
         }
 
         // The buttons, in the order they were measured.

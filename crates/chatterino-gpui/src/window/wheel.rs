@@ -16,8 +16,8 @@ use std::time::Instant;
 use chatterino_core::layout::SplitId;
 use chatterino_settings::keys;
 use gpui::{
-    App, DispatchPhase, EntityId, HitboxBehavior, ListState, Pixels, ScrollDelta, Window, canvas,
-    point, prelude::*, px,
+    App, DispatchPhase, EntityId, HitboxBehavior, ListOffset, ListState, Pixels, ScrollDelta,
+    Window, canvas, point, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -78,11 +78,34 @@ struct WheelState {
     target: Option<f32>,
     /// Where this animation last put the list.
     pos: f32,
+    /// The same as a row and the distance into it.
+    at: ListOffset,
     last: Option<Instant>,
     /// A frame is already scheduled.
     running: bool,
     /// Steps taken since the run started.
     frames_in_run: u32,
+}
+
+impl WheelState {
+    /// The list is at `pos`, which is `at`, before a run or a step.
+    fn put(&mut self, pos: f32, at: ListOffset) {
+        self.pos = pos;
+        self.at = at;
+    }
+
+    /// Whether the list is still where the last step put it, now that it
+    /// is at `pos`. Rows above it can have got their real height since
+    /// (after zooming, for one): then the rows in view are the same, only
+    /// further from the top, and so is the target.
+    fn follows(&mut self, pos: f32, at: ListOffset) -> bool {
+        let moved = pos - self.pos;
+        if at == self.at {
+            self.pos = pos;
+            self.target = self.target.map(|target| target + moved);
+        }
+        (pos - self.pos).abs() <= 2.0
+    }
 }
 
 /// The first step of a run has no previous frame to measure against.
@@ -114,10 +137,10 @@ fn step(
     let began = Instant::now();
     let finished = {
         let mut s = state.borrow_mut();
-        let Some(target) = s.target else {
+        if s.target.is_none() {
             s.running = false;
             return;
-        };
+        }
         let now = Instant::now();
         let dt = s
             .last
@@ -137,15 +160,15 @@ fn step(
                 c.set(st);
             });
         }
-        let current = top(&list);
         // Moved by something else (scrollbar drag, hotkey, new
         // messages while following): let go.
-        if (current - s.pos).abs() > 2.0 {
+        let follows = s.follows(top(&list), list.logical_scroll_top());
+        let Some(target) = s.target.filter(|_| follows) else {
             s.target = None;
             s.running = false;
             s.last = None;
             return;
-        }
+        };
         let max = f32::from(list.max_offset_for_scrollbar().y);
         let target = target.clamp(0.0, max);
         let next = if (target - s.pos).abs() < 0.5 {
@@ -160,8 +183,8 @@ fn step(
         } else {
             next.round()
         };
-        s.pos = next;
         set_top(&list, next);
+        s.put(next, list.logical_scroll_top());
         let done = (target - next).abs() < 0.05;
         if done {
             s.target = None;
@@ -225,7 +248,7 @@ impl ChatWindow {
             return;
         }
         if s.target.is_none() {
-            s.pos = top(list);
+            s.put(top(list), list.logical_scroll_top());
             s.last = None;
             s.frames_in_run = 0;
         }
@@ -294,7 +317,7 @@ fn wheel(
                     return;
                 }
                 if s.target.is_none() {
-                    s.pos = top(&list);
+                    s.put(top(&list), list.logical_scroll_top());
                     s.last = None;
                     s.frames_in_run = 0;
                 }
@@ -313,4 +336,28 @@ fn wheel(
     .absolute()
     .size_0()
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_goes_on_when_rows_above_get_their_real_height() {
+        let row = |item_ix, offset: f32| ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        };
+        let mut s = WheelState::default();
+        s.put(500.0, row(20, 5.0));
+        s.target = Some(440.0);
+        // Nothing changed.
+        assert!(s.follows(500.0, row(20, 5.0)));
+        assert_eq!((s.pos, s.target), (500.0, Some(440.0)));
+        // The rows above are 90 px taller than guessed.
+        assert!(s.follows(590.0, row(20, 5.0)));
+        assert_eq!((s.pos, s.target), (590.0, Some(530.0)));
+        // Someone dragged the scrollbar.
+        assert!(!s.follows(300.0, row(12, 0.0)));
+    }
 }

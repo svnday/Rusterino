@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use chatterino_session::settings_pages::tabs::Tab;
 use chatterino_session::settings_pages::view::{
-    self, Action, DropdownArgs, Item, Kind, PageContext, Selected, Widget, color_to_hex_argb,
-    parse_color,
+    self, Action, DropdownArgs, FilledText, Item, Kind, PageContext, Selected, Widget,
+    color_to_hex_argb, parse_color,
 };
 use chatterino_settings::{Settings, image_uploader, keys};
 use gpui::{
@@ -28,6 +28,8 @@ use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 pub(super) struct PageState {
     /// The text fields of the page's rows, by item index.
     inputs: HashMap<usize, (Entity<ChatInput>, Vec<Subscription>)>,
+    /// What each text field was last filled with.
+    filled: HashMap<usize, FilledText>,
     scroll: ScrollHandle,
     /// The dropdown whose list is open, by item index.
     menu: Option<usize>,
@@ -213,6 +215,10 @@ impl SettingsWindow {
                 set,
                 editable: true,
             } if commit => {
+                let filled = &mut self.pages.entry(tab).or_default().filled;
+                if !filled.entry(n).or_default().entered(&text) {
+                    return;
+                }
                 let current = self.settings(cx).map(|s| match get(s) {
                     Selected::Index(i) => list.get(i).cloned().unwrap_or_default(),
                     Selected::Text(t) => t,
@@ -270,7 +276,9 @@ impl SettingsWindow {
             }
             let input = self.field(tab, n, window, cx);
             let focused = input.focus_handle(cx).is_focused(window);
-            if !focused && input.read(cx).text() != text {
+            let filled = &mut self.pages.entry(tab).or_default().filled;
+            let shown = input.read(cx).text();
+            if filled.entry(n).or_default().refill(shown, focused, text) {
                 input.update(cx, |input, cx| {
                     input.set_text_and_cursor(text, usize::MAX, cx)
                 });
@@ -728,6 +736,8 @@ impl SettingsWindow {
                     input.update(cx, |input, cx| {
                         input.set_text_and_cursor(&value, usize::MAX, cx)
                     });
+                    let filled = &mut self.pages.entry(tab).or_default().filled;
+                    filled.entry(n).or_default().entered(&value);
                 }
             }
             Kind::Preset { apply, .. } => self.update_settings(cx, |s| apply(s, i)),
@@ -802,6 +812,7 @@ impl SettingsWindow {
         // The text fields fill in again; the open page keeps its place.
         for page in self.pages.values_mut() {
             page.inputs.clear();
+            page.filled.clear();
             page.menu = None;
         }
         cx.notify();

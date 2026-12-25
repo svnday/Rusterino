@@ -266,20 +266,7 @@ impl ChatterinoApp {
                         i.pointer.hover_pos(),
                         // OverlayWindow::wheelEvent: each vertical Ctrl+wheel
                         // event is one zoom step.
-                        i.events
-                            .iter()
-                            .map(|e| match e {
-                                egui::Event::MouseWheel {
-                                    delta, modifiers, ..
-                                } if (modifiers.ctrl || i.modifiers.ctrl)
-                                    && delta.x == 0.0
-                                    && delta.y != 0.0 =>
-                                {
-                                    delta.y.signum()
-                                }
-                                _ => 0.0,
-                            })
-                            .sum::<f32>(),
+                        crate::fonts::wheel_zoom(&i.events, i.modifiers),
                         i.viewport().close_requested(),
                         i.viewport().focused == Some(true),
                     )
@@ -420,7 +407,7 @@ impl ChatterinoApp {
 
             // Ctrl+wheel and the zoom hotkeys change the overlay zoom.
             if zoom != 0.0 {
-                new_scale = Some(scale + 0.1 * zoom);
+                new_scale = Some(scale + zoom);
             }
             if focused {
                 for action in window_hotkeys::pressed(&ctx, window_hotkeys) {

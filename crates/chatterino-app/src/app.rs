@@ -606,6 +606,12 @@ impl ChatterinoApp {
         });
     }
 
+    /// Changes the `uiScale` setting and applies it at once.
+    fn zoom_ui(&mut self, scale: f32) {
+        chatterino_settings::zoom_ui(&mut self.session.settings, scale);
+        self.load_appearance();
+    }
+
     /// Re-applies theme and appearance after the settings changed.
     fn apply_appearance_settings(&mut self) {
         let generation = self.session.settings.generation();
@@ -1106,8 +1112,9 @@ impl ChatterinoApp {
                     }
                     WindowAction::OpenSettings => self.open_settings(Preference::None),
                     WindowAction::Zoom(arg) => {
-                        if let Some(zoom) = fonts::zoomed(ctx.zoom_factor(), arg.as_deref()) {
-                            ctx.set_zoom_factor(zoom);
+                        let scale = chatterino_settings::clamped_ui_scale(&self.session.settings);
+                        if let Some(scale) = fonts::zoomed(scale, arg.as_deref()) {
+                            self.zoom_ui(scale);
                         }
                     }
                     // Not loaded: egui can't reopen splits yet.

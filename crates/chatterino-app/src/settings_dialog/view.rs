@@ -24,8 +24,9 @@ const NAV_ACTIVE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x00, 0xab, 0xf4
 /// Per-page UI state that lasts between frames.
 #[derive(Default)]
 pub struct PageView {
-    /// Text being typed into editable dropdowns and line edits, by item.
-    edits: std::collections::HashMap<usize, String>,
+    /// The text in editable dropdowns, by item, and what it was filled
+    /// with.
+    edits: std::collections::HashMap<usize, (String, FilledText)>,
     /// A navigation link was clicked: scroll to this title.
     scroll_to: Option<usize>,
     /// The currently highlighted navigation entry.
@@ -389,15 +390,17 @@ impl PageView {
             self.edits.remove(&n);
             return;
         }
-        let edit = self.edits.entry(n).or_insert_with(|| current.to_owned());
+        let new = || (current.to_owned(), FilledText::new(current));
+        let (edit, filled) = self.edits.entry(n).or_insert_with(new);
         let r = ui.add(egui::TextEdit::singleline(edit).desired_width(96.0));
-        if !r.has_focus() && !r.lost_focus() && *edit != current {
-            // The setting changed elsewhere.
-            *edit = current.to_owned();
-        }
-        if r.lost_focus() && *edit != current {
+        if r.lost_focus() {
+            if !filled.entered(edit) || *edit == current {
+                return;
+            }
             let index = items.iter().position(|i| i == edit);
             set(settings, DropdownArgs { value: edit, index });
+        } else if filled.refill(edit, r.has_focus(), current) {
+            current.clone_into(edit);
         }
     }
 }

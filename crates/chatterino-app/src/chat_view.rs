@@ -5047,6 +5047,52 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_at_the_bottom_stays_there_when_zoomed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = cost::test_images(&ctx, &rt, "cv-zoom-test");
+        let badges = Badges::default();
+        let mut view = ChatView::default();
+        let state = youtube_chat(40);
+        let mut time = 0.0;
+        // Scrolled up, it keeps its place instead.
+        for (zoom, wheel, bottom) in [
+            (1.0, 0.0, true),
+            (1.3, 0.0, true),
+            (0.8, 0.0, true),
+            (0.8, 30.0, false),
+            (1.3, 0.0, false),
+        ] {
+            ctx.set_zoom_factor(zoom);
+            for frame in 0..20 {
+                time += 0.1;
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0) / zoom);
+                let mut input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pos2(50.0, 50.0))],
+                    ..Default::default()
+                };
+                if frame == 0 && wheel != 0.0 {
+                    input.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, wheel),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                        source: egui::MouseWheelSource::Unknown,
+                    });
+                }
+                let mut out = ctx.run_ui(input, |ui| {
+                    let channel = state.channel(YOUTUBE).unwrap();
+                    view.show(ui, 1, channel, &mut images, &badges, 0, None);
+                });
+                out.textures_delta.clear();
+            }
+            assert_eq!(view.views[&1].at_bottom.is_some(), bottom, "at {zoom}");
+        }
+    }
+
+    #[test]
     fn a_moderation_button_needs_press_and_release_on_the_same_message() {
         let mut state = youtube_chat(20);
         let extra = youtube_chat(1).channel(YOUTUBE).unwrap().messages[0].clone();

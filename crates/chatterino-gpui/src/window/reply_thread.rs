@@ -56,6 +56,7 @@ impl ThreadDialog {
     pub(super) fn messages(&self) -> super::dialog_messages::Messages<'_> {
         super::dialog_messages::Messages {
             selection: &self.selection,
+            list: &self.list,
             shown: &self.shown,
             split: Some(self.split),
             channel: Some(&self.channel),

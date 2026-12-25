@@ -12,8 +12,8 @@ use chatterino_core::platform;
 use chatterino_providers::Emote;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, Context, Entity, Focusable, ListAlignment, ListState, MouseButton, SharedString,
-    Subscription, Window, div, list, prelude::*, px,
+    AnyElement, Context, Div, Entity, Focusable, ListAlignment, ListState, MouseButton,
+    SharedString, Subscription, Window, div, list, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -365,14 +365,10 @@ impl ChatWindow {
         searching.then_some(picker.split)
     }
 
-    /// The picker, drawn over the bottom of `split`'s chat, which is
-    /// `width` by `height`.
-    pub(super) fn emote_picker(
-        &self,
-        split: SplitId,
-        [width, height]: [f32; 2],
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The picker, drawn over the bottom of `split`'s chat: an element
+    /// for the chat's own box, which can be much lower than the split
+    /// (a long message, a pinned message, a poll).
+    pub(super) fn emote_picker(&self, split: SplitId, cx: &mut Context<Self>) -> Option<Div> {
         let picker = self.picker.as_ref().filter(|p| p.split == split)?;
         let splits = &self.theme.splits;
         let border = theme_color(splits.header.border);
@@ -429,8 +425,6 @@ impl ChatWindow {
                     }))
             }),
         );
-        let width = WIDTH.min(width - 8.0).max(0.0);
-        let height = HEIGHT.min(height - 8.0).max(0.0);
         let this = cx.weak_entity();
         let rows = list(picker.list.clone(), move |index, _, cx| {
             this.upgrade().map_or_else(
@@ -440,11 +434,11 @@ impl ChatWindow {
         })
         .size_full();
         let panel = div()
-            .absolute()
-            .right(px(4.0))
-            .bottom(px(4.0))
-            .w(px(width))
-            .h(px(height))
+            // As big as it likes to be, less when the box is smaller.
+            .w(px(WIDTH))
+            .max_w_full()
+            .h(px(HEIGHT))
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -467,7 +461,17 @@ impl ChatWindow {
                     .overflow_hidden()
                     .child(rows),
             );
-        Some(self.floating(panel, ("emote-picker-panel", split)))
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .p(px(4.0))
+                .flex()
+                .flex_col()
+                .items_end()
+                .justify_end()
+                .child(self.floating(panel, ("emote-picker-panel", split))),
+        )
     }
 }
 
