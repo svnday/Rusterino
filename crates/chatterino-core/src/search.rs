@@ -129,18 +129,19 @@ fn contains_ci(list: &[String], value: &str) -> bool {
 }
 
 /// `Message::searchText`: for chat, the names then the text, so plain
-/// words also find authors.
-pub fn search_text(m: &Message) -> String {
+/// words also find authors, by their nickname too.
+fn search_text(m: &Message, nickname: Option<&str>) -> String {
     match (&m.kind, &m.sender.login) {
         (MessageKind::Chat, Some(login)) => {
-            format!("{} {login}: {}", m.sender.display_name, m.text)
+            let nickname = nickname.unwrap_or_default();
+            format!("{nickname} {} {login}: {}", m.sender.display_name, m.text)
         }
         _ => m.text.to_string(),
     }
 }
 
 impl Predicate {
-    fn applies_impl(&self, m: &Message) -> bool {
+    fn applies_impl(&self, m: &Message, nickname: Option<&str>) -> bool {
         match &self.kind {
             Kind::Author(authors) => {
                 contains_ci(authors, &m.sender.display_name)
@@ -187,13 +188,15 @@ impl Predicate {
             Kind::Regex(regex) => regex
                 .as_ref()
                 .is_some_and(|r| r.is_match(&*m.text).unwrap_or(false)),
-            Kind::Substring(s) => search_text(m).to_lowercase().contains(&s.to_lowercase()),
+            Kind::Substring(s) => search_text(m, nickname)
+                .to_lowercase()
+                .contains(&s.to_lowercase()),
         }
     }
 
     /// `MessagePredicate::appliesTo`.
-    pub fn applies_to(&self, m: &Message) -> bool {
-        self.applies_impl(m) != self.negated
+    fn applies_to(&self, m: &Message, nickname: Option<&str>) -> bool {
+        self.applies_impl(m, nickname) != self.negated
     }
 }
 
@@ -272,8 +275,9 @@ pub fn parse_predicates(input: &str) -> Vec<Predicate> {
 }
 
 /// `SearchPopup::filter`: whether a message passes every predicate.
-pub fn matches(predicates: &[Predicate], m: &Message) -> bool {
-    predicates.iter().all(|p| p.applies_to(m))
+/// `nickname`: what chat shows in place of the sender's name, if anything.
+pub fn matches(predicates: &[Predicate], m: &Message, nickname: Option<&str>) -> bool {
+    predicates.iter().all(|p| p.applies_to(m, nickname))
 }
 
 /// `SearchPopup::updateWindowTitle`.
@@ -309,7 +313,21 @@ mod tests {
     }
 
     fn find(query: &str, m: &Message) -> bool {
-        matches(&parse_predicates(query), m)
+        matches(&parse_predicates(query), m, None)
+    }
+
+    /// A sender is found by the nickname that chat shows, and still by the
+    /// real name.
+    #[test]
+    fn finds_nicknames() {
+        let m = msg("forsen", "hi");
+        let find = |query: &str| matches(&parse_predicates(query), &m, Some("Baj"));
+        assert!(find("baj"));
+        assert!(find("forsen: hi"));
+        // `from:` and `regex:` don't know nicknames, as in Chatterino.
+        assert!(!find("from:baj"));
+        assert!(!find("regex:baj"));
+        assert!(!super::matches(&parse_predicates("baj"), &m, None));
     }
 
     #[test]

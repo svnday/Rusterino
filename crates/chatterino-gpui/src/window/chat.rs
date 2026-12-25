@@ -12,6 +12,7 @@ use gpui::{
 
 use chatterino_core::commands::Command;
 use chatterino_session::message_menu::ImageMenu;
+use chatterino_session::names::Names;
 use chatterino_session::people::Sender;
 use chatterino_session::{commands, link_info, message_menu};
 
@@ -72,19 +73,19 @@ struct RunCommand {
 }
 
 /// "Copy message" (`CopyMode::OnlyTextAndEmotes`) or, with `full`,
-/// "Copy full message": the name too, after the time in `time_format`
-/// when timestamps are shown.
-pub(super) fn copy_text(msg: &Message, full: bool, time_format: Option<&str>) -> String {
+/// "Copy full message": the name too, as `names` shows it, after the time
+/// in `time_format` when timestamps are shown.
+fn copy_text(msg: &Message, full: Option<&Names>, time_format: Option<&str>) -> String {
     // What the row shows in the text's place.
     let text = if msg.deleted {
         "<message deleted>"
     } else {
         msg.text.trim()
     };
-    if !full {
+    let Some(names) = full else {
         return text.to_owned();
-    }
-    let name = &msg.sender.display_name;
+    };
+    let name = names.shown(msg);
     let line = if let Some(to) = &msg.rare.whisper_to {
         format!("{name} -> {to}: {text}")
     } else if name.is_empty() {
@@ -463,10 +464,10 @@ impl ChatWindow {
                 .then(|| self.style.timestamp_format.to_string());
             items.push((
                 "Copy message".into(),
-                Item::Copy(copy_text(msg, false, None)),
+                Item::Copy(copy_text(msg, None, None)),
                 true,
             ));
-            let full = copy_text(msg, true, time.as_deref());
+            let full = copy_text(msg, Some(&self.style.names), time.as_deref());
             items.push(("Copy full message".into(), Item::Copy(full), true));
             items.extend(self.reply_items(split, msg));
         }
@@ -867,6 +868,10 @@ mod tests {
     #[test]
     fn full_copy_has_time_and_name() {
         let mut msg = Message::system("hello there");
+        let names = Names::default();
+        let copy_text = |msg: &Message, full: bool, time: Option<&str>| {
+            copy_text(msg, full.then_some(&names), time)
+        };
         assert_eq!(copy_text(&msg, false, None), "hello there");
         let full = copy_text(&msg, true, Some("h:mm"));
         assert!(full.ends_with(" hello there"), "{full}");

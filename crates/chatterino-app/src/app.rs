@@ -3303,11 +3303,12 @@ impl ChatterinoApp {
         self.search_popups.set_header_options(header_options);
         self.thread_popups.set_header_options(header_options);
         self.user_cards.set_header_options(header_options);
-        let elements = crate::chat_view::ElementOptions::from_settings(&self.session.settings);
-        self.chat_view.set_element_options(elements);
-        self.search_popups.set_element_options(elements);
-        self.thread_popups.set_element_options(elements);
-        self.user_cards.set_element_options(elements);
+        let elements =
+            crate::chat_view::ElementOptions::new(&self.session.settings, &self.session.names);
+        self.chat_view.set_element_options(&elements);
+        self.search_popups.set_element_options(&elements);
+        self.thread_popups.set_element_options(&elements);
+        self.user_cards.set_element_options(&elements);
         let timestamps = crate::chat_view::TimestampOptions::from_settings(&self.session.settings);
         self.chat_view.set_timestamp_options(&timestamps);
         self.search_popups.set_timestamp_options(&timestamps);

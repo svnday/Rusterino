@@ -40,6 +40,7 @@ use chatterino_core::{
 };
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
+use chatterino_session::names::Names;
 use chatterino_session::people::Sender;
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use chatterino_settings::{Settings, keys};
@@ -384,7 +385,7 @@ impl PaintOptions {
 
 /// Settings that change how emotes and links are laid out
 /// (`emoteScale`, `enableEmoteImages`, `lowercaseDomains`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ElementOptions {
     pub emote_scale: f32,
     /// `MessageElementFlag::EmoteImages`: without it emotes are their names.
@@ -407,8 +408,8 @@ pub struct ElementOptions {
     /// `collpseMessagesMinLines`: chat messages longer than this many
     /// lines are cut off; 0 never.
     pub collapse_lines: i32,
-    /// `usernameDisplayMode`: how chat names show.
-    pub name_mode: chatterino_core::pinned::NameMode,
+    /// `usernameDisplayMode` and the nicknames: how chat names show.
+    pub names: Names,
 }
 
 impl Default for ElementOptions {
@@ -424,13 +425,13 @@ impl Default for ElementOptions {
             twitch_gif_scale: 1.0,
             wrap_ascii_art: false,
             collapse_lines: 0,
-            name_mode: Default::default(),
+            names: Names::default(),
         }
     }
 }
 
 impl ElementOptions {
-    pub fn from_settings(settings: &Settings) -> Self {
+    pub fn new(settings: &Settings, names: &Names) -> Self {
         Self {
             emote_scale: settings.get(&keys::EMOTE_SCALE),
             emote_images: settings.get(&keys::ENABLE_EMOTE_IMAGES),
@@ -442,7 +443,7 @@ impl ElementOptions {
             twitch_gif_scale: settings.get(&keys::TWITCH_GIF_SCALE),
             wrap_ascii_art: settings.get(&keys::WRAP_ASCII_ART),
             collapse_lines: settings.get(&keys::COLLPSE_MESSAGES_MIN_LINES),
-            name_mode: chatterino_session::pinned::name_mode(settings),
+            names: names.clone(),
         }
     }
 }
@@ -1025,9 +1026,9 @@ impl ChatView {
 
     /// Uses new emote and link settings, laying messages out again if they
     /// changed.
-    pub fn set_element_options(&mut self, options: ElementOptions) {
-        if options != self.elements {
-            self.elements = options;
+    pub fn set_element_options(&mut self, options: &ElementOptions) {
+        if *options != self.elements {
+            self.elements = options.clone();
             self.splits.clear();
         }
     }
@@ -1146,7 +1147,7 @@ impl ChatView {
         self.set_reply_options(main.replies);
         self.set_header_options(main.headers);
         self.set_timestamp_options(&main.timestamps);
-        self.set_element_options(main.elements);
+        self.set_element_options(&main.elements);
         self.set_hidden_messages(main.hidden);
         self.set_badge_options(main.badge_options);
         self.set_my_login(main.my_login.as_deref());
@@ -1390,7 +1391,7 @@ impl ChatView {
                     headers: self.headers,
                     show_timestamps,
                     timestamp_format: &self.timestamps.format,
-                    elements: self.elements,
+                    elements: &self.elements,
                     hidden: self.hidden,
                     moderation_actions: if moderation {
                         &self.moderation_actions
@@ -3075,7 +3076,7 @@ struct LayoutCtx<'a> {
     /// while live) and the `timestampFormat` every timestamp uses.
     show_timestamps: bool,
     timestamp_format: &'a str,
-    elements: ElementOptions,
+    elements: &'a ElementOptions,
     hidden: HiddenMessages,
     /// The buttons to put in front of messages; empty outside moderation
     /// mode.
@@ -3384,7 +3385,7 @@ impl LayoutCtx<'_> {
 
     /// `MessageBuilder::parseThread`: the curve, "Replying to", the
     /// parent's name and its text cut to one line, then a line break.
-    fn reply_context_line(&self, lines: &mut Lines, reply: &Reply) {
+    fn reply_context_line(&self, lines: &mut Lines, msg: &Message, reply: &Reply) {
         let colors = self.colors;
         let small = self.fonts.small.clone();
         let height = self.galley_in("Ag".into(), colors.text, &small).size().y;
@@ -3408,7 +3409,8 @@ impl LayoutCtx<'_> {
             &small,
         );
         if !reply.name.is_empty() {
-            let name = format!("@{}{}", reply.name, if reply.is_action { "" } else { ":" });
+            let name = self.elements.names.replied_to(msg, reply);
+            let name = format!("@{name}{}", if reply.is_action { "" } else { ":" });
             let color = reply.color.map_or(colors.text, rgb);
             let link = Some(ElementLink::UserInfo(reply.login.clone()));
             self.text_with_link(lines, &name, color, true, link, &small);
@@ -3819,7 +3821,7 @@ impl LayoutCtx<'_> {
             && msg.kind == MessageKind::Chat
             && let Some(reply) = &msg.reply
         {
-            self.reply_context_line(&mut lines, reply);
+            self.reply_context_line(&mut lines, msg, reply);
         }
         // TimestampElement draws in the system color.
         let timestamp = self.fonts.timestamp.clone();
@@ -3868,7 +3870,7 @@ impl LayoutCtx<'_> {
             // Usernames are `ChatMediumBold`.
             let bold = self.fonts.bold.clone();
             let user = msg.card_user();
-            let shown = msg.shown_name(self.elements.name_mode);
+            let shown = self.elements.names.shown(msg);
             if let Some(to) = &msg.rare.whisper_to {
                 // appendUsername for a received whisper: `sender -> me:`,
                 // the sender linked as Link::UserWhisper.
@@ -5908,7 +5910,7 @@ mod cost {
         let mut channel = Channel::with_limit("forsen", 10);
         channel.push(msg);
         let mut view = ChatView::default();
-        view.set_element_options(options);
+        view.set_element_options(&options);
         for _ in 0..3 {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
@@ -5932,6 +5934,43 @@ mod cost {
         (sizes, copied)
     }
 
+    /// A nickname stands where the name was, also for a list that changed
+    /// while the message was shown.
+    #[test]
+    fn nicknames_are_drawn() {
+        use chatterino_settings::nicknames::{Nickname, store};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-test");
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("forsen", 10);
+        channel.push(chat_message("hello"));
+        let mut view = ChatView::default();
+        let mut names = Names::default();
+        let mut settings = Settings::in_memory();
+        let mut copied = |list: &[Nickname]| {
+            store(&mut settings, list);
+            names.update(&settings);
+            view.set_element_options(&ElementOptions::new(&settings, &names));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            copy_all(&mut view, &channel)
+        };
+        let real = copied(&[]);
+        assert!(!real.contains("Nick:"), "{real}");
+        let name = chat_message("").sender.display_name.to_string();
+        let nick = copied(&[Nickname::new(&name, "Nick", false, false)]);
+        assert_eq!(nick, real.replace(&format!("{name}:"), "Nick:"));
+        assert!(nick.contains("Nick: hello"), "{nick}");
+        assert_eq!(copied(&[]), real);
+    }
+
     /// `collpseMessagesMinLines` cuts long chat messages off with "...";
     /// a click opens one. Marking a split read puts the last read line
     /// under its newest message.
@@ -5944,9 +5983,8 @@ mod cost {
         let mut channel = Channel::with_limit("forsen", 10);
         channel.push(chat_message(&"word ".repeat(80)));
         let mut view = ChatView::default();
-        view.set_element_options(ElementOptions {
+        view.set_element_options(&ElementOptions {
             collapse_lines: 2,
-            name_mode: Default::default(),
             ..ElementOptions::default()
         });
         let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {
