@@ -584,12 +584,21 @@ impl Channel {
     }
 
     fn append(&mut self, message: Arc<Message>) {
+        self.ask_for_tab(&message);
+        self.put_last(message);
+    }
+
+    /// Notes that a message came in that may mark the tab showing this.
+    pub(crate) fn ask_for_tab(&mut self, message: &Message) {
         // `highlightMentions` is asked when the tabs are marked.
-        match tab_highlight::request_for(&message, &self.name, true) {
+        match tab_highlight::request_for(message, &self.name, true) {
             Some(HighlightState::Highlighted) => self.log.asked_highlight += 1,
             Some(HighlightState::NewMessage) => self.log.asked_new += 1,
             Some(HighlightState::None) | None => {}
         }
+    }
+
+    fn put_last(&mut self, message: Arc<Message>) {
         self.make_room();
         self.messages.push_back(message);
         self.log.pushed += 1;
@@ -638,6 +647,7 @@ impl Channel {
 
     /// Replaces the messages in memory with ones another channel holds.
     /// Those at the start that stay as they are don't count as a change.
+    /// [`Self::ask_for_tab`] is for those that are new.
     pub(crate) fn replace_shared(&mut self, messages: Vec<Arc<Message>>) {
         let same = self
             .messages
@@ -653,7 +663,7 @@ impl Channel {
             self.trim();
             self.structure_changed();
         } else {
-            new.for_each(|m| self.push_shared(m));
+            new.for_each(|m| self.put_last(m));
         }
     }
 

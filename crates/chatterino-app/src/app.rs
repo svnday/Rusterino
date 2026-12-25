@@ -2154,72 +2154,31 @@ impl ChatterinoApp {
     /// `ChannelView::tabHighlightRequested` → `NotebookTab::updateHighlightState`:
     /// tabs that aren't selected show new messages and mentions.
     fn update_tab_highlights(&mut self) {
-        use chatterino_core::tab_highlight::HighlightState;
-        let highlight_mentions = self.session.settings.get(&keys::HIGHLIGHT_MENTIONS);
         let held = self.dragged_split();
-        // Every window's tabs; a channel shown in any window's selected
-        // tab counts as seen.
-        let tabs: Vec<(u64, bool, bool, Vec<String>)> = self
-            .session
-            .layout
-            .windows
-            .iter()
-            .flat_map(|w| &w.tabs)
-            .map(|t| {
-                let names = t
-                    .splits
-                    .without(held)
-                    .splits()
-                    .into_iter()
-                    .flat_map(split_channel_names)
-                    .collect::<Vec<_>>();
-                (t.uid.0, t.selected, t.highlights_enabled, names)
-            })
-            .collect();
-        // A channel shown in the selected tab never highlights a tab
-        // (`shouldMessageHighlight`).
-        let visible: HashSet<&String> = tabs
-            .iter()
-            .filter(|t| t.1)
-            .flat_map(|t| t.3.iter())
-            .collect();
-        // Chat in other channels needn't draw anything right away. A user
-        // card, search, thread or overlay can show any channel, so while
-        // one is open every channel counts as on screen.
+        // Chat in channels that no window's selected tab shows needn't draw
+        // anything right away. A user card, search, thread or overlay can
+        // show any channel, so while one is open every channel counts as on
+        // screen.
         let anything = !self.user_cards.is_empty()
             || !self.search_popups.is_empty()
             || !self.thread_popups.is_empty()
             || self.overlays.splits().next().is_some();
-        self.session.repaint.set_shown_channels(
-            (!anything).then(|| visible.iter().map(|name| (*name).clone()).collect()),
+        let tabs = self.session.layout.windows.iter().flat_map(|w| &w.tabs);
+        let visible = tabs.filter(|t| t.selected).flat_map(|t| {
+            let splits = t.splits.without(held);
+            let splits = splits.splits().into_iter();
+            splits.flat_map(split_channel_names).collect::<Vec<_>>()
+        });
+        self.session
+            .repaint
+            .set_shown_channels((!anything).then(|| visible.collect()));
+        self.multi.mark_tabs(
+            &mut self.tab_highlights,
+            &self.session.layout,
+            held,
+            &self.session.state,
+            self.session.settings.get(&keys::HIGHLIGHT_MENTIONS),
         );
-        let mut scanned: HashMap<&str, HighlightState> = HashMap::new();
-        for name in tabs.iter().flat_map(|t| t.3.iter()) {
-            if scanned.contains_key(name.as_str()) {
-                continue;
-            }
-            let state = match self.session.state.channel(name) {
-                Some(channel) => self.tab_highlights.scan(channel, highlight_mentions),
-                None => HighlightState::None,
-            };
-            scanned.insert(name.as_str(), state);
-        }
-        for (uid, selected, enabled, names) in &tabs {
-            if *selected {
-                self.tab_highlights.select(*uid, names);
-                continue;
-            }
-            for name in names.iter().filter(|n| !visible.contains(n)) {
-                if let Some(state) = scanned.get(name.as_str()) {
-                    self.tab_highlights.raise(*uid, *enabled, name, *state);
-                }
-            }
-        }
-        let alive: HashSet<u64> = tabs.iter().map(|t| t.0).collect();
-        self.tab_highlights.retain_tabs(|t| alive.contains(&t));
-        let names: HashSet<&String> = tabs.iter().flat_map(|t| t.3.iter()).collect();
-        self.tab_highlights
-            .retain_channels(|n| names.iter().any(|x| x.as_str() == n));
     }
 
     /// `SplitContainer`: lays out the selected tab's splits, draws them
