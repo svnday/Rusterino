@@ -952,6 +952,7 @@ impl ChatWindow {
         let (Some(channel), Some(view)) = (channel, self.splits.get(&id)) else {
             return div().id("no-chat").size_full().into_any_element();
         };
+        self.forget_rows(id);
         let this = cx.weak_entity();
         let on_action = Self::on_action(id, cx);
         let on_layout = self.on_layout(id);
@@ -1360,6 +1361,10 @@ impl CommandHost for ChatWindow {
 
     fn commands(&self) -> &Commands {
         &self.commands
+    }
+
+    fn split_showing(&self, channel: &str) -> Option<SplitId> {
+        self.split_for_channel(channel)
     }
 
     /// The shown tab's split that has the keys, else its first, so `/popup`

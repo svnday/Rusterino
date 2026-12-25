@@ -1,13 +1,14 @@
 //! A split's header (`SplitHeader`): its title with the live status, its
 //! buttons, and the main menu on "⋮" or a right click.
 
-use chatterino_core::layout::Split;
+use chatterino_core::layout::{Split, SplitId};
 use chatterino_core::notebook_layout::TAB_LOGO;
 use chatterino_core::platform::Platform;
 use chatterino_core::split_header::{HeaderSettings, header_text};
 use chatterino_core::split_menu::MenuAction;
 use std::sync::{Arc, LazyLock};
 
+use chatterino_session::settings_pages::tabs::Preference;
 use chatterino_session::split_menu::split_channel_name;
 use chatterino_session::streamer_mode;
 use chatterino_settings::keys;
@@ -326,7 +327,7 @@ impl ChatWindow {
                         .map(|line| div().child(SharedString::from(line.to_owned())))
                         .collect::<Vec<_>>(),
                 );
-            let text = if is_mod && split.kind == "twitch" {
+            let text = if is_mod && channel.is_twitch() {
                 text.cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -338,9 +339,11 @@ impl ChatWindow {
             out.push(text.into_any_element());
         }
         let light = self.theme.is_light;
-        // `moderationButton_`: for mods, or while moderation mode is on.
-        if is_mod || split.moderation_mode {
-            let image = match (split.moderation_mode, light) {
+        // `moderationButton_`: for mods, or while moderation mode is on,
+        // which takes buttons to show.
+        let moderation_mode = split.moderation_mode && self.moderation_style.is_some();
+        if is_mod || moderation_mode {
+            let image = match (moderation_mode, light) {
                 (true, false) => MODERATION_ON_DARK.clone(),
                 (true, true) => MODERATION_ON_LIGHT.clone(),
                 (false, false) => MODERATION_OFF_DARK.clone(),
@@ -349,7 +352,12 @@ impl ChatWindow {
             out.push(
                 icon_button("moderation-mode", image, "Moderation mode")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.split_menu_action(split_id, MenuAction::ToggleModerationMode, cx);
+                        this.moderation_button_clicked(split_id, cx);
+                    }))
+                    .on_aux_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                        if event.is_right_click() || event.is_middle_click() {
+                            this.open_settings(Preference::ModerationActions, cx);
+                        }
                     }))
                     .into_any_element(),
             );
@@ -370,6 +378,18 @@ impl ChatWindow {
             );
         }
         out
+    }
+
+    /// A left click on `moderationButton_` turns moderation mode on or
+    /// off. While there are no buttons to show it opens their settings.
+    fn moderation_button_clicked(&mut self, split: SplitId, cx: &mut Context<Self>) {
+        if self.moderation_style.is_none() {
+            self.open_settings(Preference::ModerationActions, cx);
+            if self.split_by_id(split).is_some_and(|s| s.moderation_mode) {
+                return;
+            }
+        }
+        self.split_menu_action(split, MenuAction::ToggleModerationMode, cx);
     }
 }
 

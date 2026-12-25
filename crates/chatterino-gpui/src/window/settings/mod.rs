@@ -340,6 +340,10 @@ impl SettingsWindow {
             }
             None => "",
         };
+        if preference == Preference::ModerationActions {
+            // `ModerationPage::selectModerationActions`
+            self.sub_tabs.insert(Tab::Moderation, lists::SubTab::Second);
+        }
         self.query = search.to_owned();
         self.search.update(cx, |input, cx| {
             input.set_text_and_cursor(search, usize::MAX, cx);

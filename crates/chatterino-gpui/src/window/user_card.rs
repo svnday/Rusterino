@@ -85,6 +85,7 @@ impl CardDialog {
             shown: &self.shown,
             split: Some(self.info.split),
             channel: Some(&self.info.channel),
+            marks: None,
             hide_reply_context: false,
         }
     }
@@ -231,8 +232,8 @@ impl ChatWindow {
                         let end = text.chars().count();
                         input.set_text_and_cursor(&text, end, cx);
                     });
-                    self.focus_split = Some(split);
-                    self.focus_input = true;
+                    // The card's window has the keys.
+                    self.focus_split_window(split, cx);
                 }
             }
             CardAction::OpenChannelInPopup(name) => {
@@ -264,7 +265,7 @@ impl ChatWindow {
     }
 
     /// A split showing `channel`: the one that has the keys if it does.
-    fn split_for_channel(&self, channel: &str) -> Option<SplitId> {
+    pub(super) fn split_for_channel(&self, channel: &str) -> Option<SplitId> {
         let splits: Vec<SplitId> = self
             .session
             .layout

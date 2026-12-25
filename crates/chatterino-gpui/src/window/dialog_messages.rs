@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use chatterino_core::Message;
 use chatterino_core::layout::SplitId;
+use chatterino_core::multi_channel::Marks;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Stateful,
     Window, prelude::*,
@@ -28,6 +29,9 @@ pub(super) struct Messages<'a> {
     pub(super) split: Option<SplitId>,
     /// The channel the rows are drawn for; a message's own when `None`.
     pub(super) channel: Option<&'a str>,
+    /// How the rows say which chat they are from, where they are from
+    /// several.
+    pub(super) marks: Option<Marks>,
     /// A thread's replies don't say what they reply to.
     pub(super) hide_reply_context: bool,
 }
@@ -40,6 +44,12 @@ impl Dialog {
             Self::UserCard(card) => Some(card.messages()),
             Self::ChatterList(_) | Self::Followed(_) => None,
         }
+    }
+
+    /// Whether its messages can be answered: not in a search or a reply
+    /// thread (`ChannelView::canReplyToMessages`).
+    pub(super) fn can_reply(&self) -> bool {
+        matches!(self, Self::UserCard(_))
     }
 
     pub(super) fn selection_mut(&mut self) -> Option<&mut LocalSelection> {
@@ -81,6 +91,7 @@ impl ChatWindow {
             .channel
             .map_or_else(|| message.channel.to_string(), str::to_owned);
         let hide_reply_context = messages.hide_reply_context;
+        let marks = messages.marks;
         let split = messages.split;
         let on_layout = messages.selection.on_layout();
         let selection = self.dialog_selected_items(id, index);
@@ -93,7 +104,7 @@ impl ChatWindow {
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &channel,
-            marks: None,
+            marks,
             shown_items: None,
         };
         let reply_context =
@@ -105,13 +116,18 @@ impl ChatWindow {
         row
     }
 
-    /// Wraps a dialog's message list: dragging over it selects.
+    /// Wraps a dialog's message list, each time it is drawn: dragging
+    /// over it selects.
     pub(super) fn selectable_messages(
         &self,
         id: u64,
         list: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let dialog = self.dialogs.open.get(&id).map(|o| &o.dialog);
+        if let Some(messages) = dialog.and_then(Dialog::messages) {
+            messages.selection.forget_rows();
+        }
         list.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -173,6 +189,7 @@ impl ChatWindow {
             .unwrap_or_default()
             .to_owned();
         let hide_reply_context = messages.hide_reply_context;
+        let marks = messages.marks;
         let split = messages.split;
         let on_action: OnAction = Self::dialog_on_action(id, split, cx);
         let mut assets = Assets {
@@ -183,7 +200,7 @@ impl ChatWindow {
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &channel,
-            marks: None,
+            marks,
             shown_items: None,
         };
         let reply_context =

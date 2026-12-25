@@ -15,7 +15,7 @@ use chatterino_core::layout::SplitId;
 use gpui::{Bounds, ClipboardItem, Context, Pixels, Point};
 
 use super::{ChatWindow, shown_channel_name};
-use crate::message::{Assets, OnLayout, row_texts};
+use crate::message::{Assets, OnLayout, RowLayout, row_texts};
 
 /// Before item `item` of message `seq`'s row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,8 +109,8 @@ fn click_places(
             .borrow()
             .iter()
             .filter(|((id, _), _)| *id == split)
-            .find_map(|((_, seq), items)| {
-                let item = items.iter().position(|b| b.contains(&point))?;
+            .find_map(|((_, seq), row)| {
+                let item = row.items.iter().position(|b| b.contains(&point))?;
                 Some((
                     Place { seq: *seq, item },
                     Place {
@@ -120,24 +120,20 @@ fn click_places(
                 ))
             }),
         _ => {
-            let row = place_in_layouts(layouts, split, point)?;
-            let len = layouts.borrow().get(&(split, row.seq))?.len();
-            Some((
-                Place {
-                    seq: row.seq,
-                    item: 0,
-                },
-                Place {
-                    seq: row.seq,
-                    item: len,
-                },
-            ))
+            let seq = place_in_layouts(layouts, split, point)?.seq;
+            let layouts = layouts.borrow();
+            let row = layouts.get(&(split, seq))?;
+            let len = row.items.len();
+            // `selectWholeMessage`: not the timestamp and the name. A row
+            // with nothing after them is selected whole.
+            let first = if row.lead < len { row.lead } else { 0 };
+            Some((Place { seq, item: first }, Place { seq, item: len }))
         }
     }
 }
 
-/// Where each visible row's items were drawn last, by split and message.
-pub(super) type Layouts = Rc<RefCell<HashMap<(SplitId, u64), Vec<Bounds<Pixels>>>>>;
+/// Where each visible row was drawn last, by split and message.
+pub(super) type Layouts = Rc<RefCell<HashMap<(SplitId, u64), RowLayout>>>;
 
 /// How many of a row's items lie before `point`: those on the lines
 /// above it, and those on its line whose middle is left of it.
@@ -188,8 +184,8 @@ fn place_in_layouts(layouts: &Layouts, split: SplitId, point: Point<Pixels>) -> 
     // The rows on screen now, top to bottom.
     let mut rows: Vec<(u64, &[Bounds<Pixels>])> = layouts
         .iter()
-        .filter(|((id, _), items)| *id == split && !items.is_empty())
-        .map(|((_, seq), items)| (*seq, items.as_slice()))
+        .filter(|((id, _), row)| *id == split && !row.items.is_empty())
+        .map(|((_, seq), row)| (*seq, row.items.as_slice()))
         .collect();
     rows.sort_by(|a, b| {
         let top = |items: &[Bounds<Pixels>]| items.first().map(|item| item.top());
@@ -216,9 +212,15 @@ impl LocalSelection {
     /// Where the rows report their layout.
     pub(super) fn on_layout(&self) -> OnLayout {
         let layouts = self.layouts.clone();
-        Rc::new(move |seq, bounds| {
-            layouts.borrow_mut().insert((0, seq), bounds);
+        Rc::new(move |seq, row| {
+            layouts.borrow_mut().insert((0, seq), row);
         })
+    }
+
+    /// Before the list is drawn: the rows it shows report again, those
+    /// that scrolled out of it don't.
+    pub(super) fn forget_rows(&self) {
+        self.layouts.borrow_mut().clear();
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -310,8 +312,8 @@ impl ChatWindow {
     /// Where `split`'s rows report their layout.
     pub(super) fn on_layout(&self, split: SplitId) -> OnLayout {
         let layouts = self.layouts.clone();
-        Rc::new(move |seq, bounds| {
-            layouts.borrow_mut().insert((split, seq), bounds);
+        Rc::new(move |seq, row| {
+            layouts.borrow_mut().insert((split, seq), row);
         })
     }
 
@@ -425,26 +427,29 @@ impl ChatWindow {
         }
     }
 
-    /// Before a window is drawn: its splits' rows are laid out anew (the
-    /// other windows' stay), and the rows of splits that are gone go too.
+    /// Before `split`'s rows are drawn: they are laid out anew, and those
+    /// that scrolled away don't report again.
+    ///
+    /// Not whenever the window is drawn: a chat that didn't change is then
+    /// drawn from GPUI's cache, and its rows report nothing.
+    pub(super) fn forget_rows(&self, split: SplitId) {
+        self.layouts.borrow_mut().retain(|(id, _), _| *id != split);
+    }
+
+    /// The rows of splits that are gone go too.
     pub(super) fn forget_layouts(&self) {
-        let ids = |tabs: &[chatterino_core::layout::Tab]| -> Vec<SplitId> {
-            tabs.iter()
-                .flat_map(|tab| tab.splits.splits())
-                .map(|split| split.id)
-                .collect()
-        };
-        let drawn = ids(&self.window().tabs);
         let all: std::collections::HashSet<SplitId> = self
             .session
             .layout
             .windows
             .iter()
-            .flat_map(|window| ids(&window.tabs))
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .map(|split| split.id)
             .collect();
         self.layouts
             .borrow_mut()
-            .retain(|(id, _), _| all.contains(id) && !drawn.contains(id));
+            .retain(|(id, _), _| all.contains(id));
     }
 
     /// Whether chat text is selected: a click that ends a drag over a
@@ -529,6 +534,10 @@ mod tests {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
     }
 
+    fn drawn(items: Vec<Bounds<Pixels>>, lead: usize) -> RowLayout {
+        RowLayout { items, lead }
+    }
+
     /// Two lines: three words, then an emote taller than the word after
     /// it (both end at the same bottom edge).
     fn row() -> Vec<Bounds<Pixels>> {
@@ -597,7 +606,10 @@ mod tests {
         let mut selection = LocalSelection::default();
         selection.layouts.borrow_mut().insert(
             (0, 7),
-            vec![item(0.0, 0.0, 40.0, 20.0), item(45.0, 0.0, 40.0, 20.0)],
+            drawn(
+                vec![item(0.0, 0.0, 40.0, 20.0), item(45.0, 0.0, 40.0, 20.0)],
+                0,
+            ),
         );
         assert!(selection.is_empty());
         selection.press(point(px(1.0), px(5.0)), 1);
@@ -614,19 +626,44 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_scrolled_out_is_not_under_the_pointer() {
+        let mut selection = LocalSelection::default();
+        let on_layout = selection.on_layout();
+        let draw = |rows: &[(u64, f32)]| {
+            for (seq, y) in rows {
+                on_layout(*seq, drawn(vec![item(0.0, *y, 40.0, 20.0)], 0));
+            }
+        };
+        draw(&[(1, 0.0), (2, 20.0), (3, 40.0)]);
+        // Scrolled up by almost two rows: 3 is below the list's end now.
+        selection.forget_rows();
+        draw(&[(1, 38.0), (2, 58.0)]);
+        for clicks in [1, 2, 3] {
+            selection.press(point(px(5.0), px(45.0)), clicks);
+            assert_eq!(selection.ends.unwrap().0.seq, 1, "{clicks}");
+        }
+    }
+
+    #[test]
     fn double_click_picks_a_word_and_triple_click_the_message() {
         let layouts = Layouts::default();
         layouts.borrow_mut().insert(
             (0, 7),
-            vec![
-                item(0.0, 0.0, 40.0, 20.0),
-                item(45.0, 0.0, 40.0, 20.0),
-                item(90.0, 0.0, 40.0, 20.0),
-            ],
+            // The time and the name, then two words.
+            drawn(
+                vec![
+                    item(0.0, 0.0, 40.0, 20.0),
+                    item(45.0, 0.0, 40.0, 20.0),
+                    item(90.0, 0.0, 40.0, 20.0),
+                    item(135.0, 0.0, 40.0, 20.0),
+                ],
+                2,
+            ),
         );
+        // Only a header.
         layouts
             .borrow_mut()
-            .insert((0, 9), vec![item(0.0, 25.0, 40.0, 20.0)]);
+            .insert((0, 9), drawn(vec![item(0.0, 25.0, 40.0, 20.0)], 1));
         let at = |x: f32, y: f32, clicks| click_places(&layouts, 0, point(px(x), px(y)), clicks);
         assert_eq!(at(50.0, 10.0, 1), None);
         let (from, to) = at(50.0, 10.0, 2).unwrap();
@@ -639,7 +676,7 @@ mod tests {
         let (from, to) = at(50.0, 10.0, 3).unwrap();
         assert_eq!(
             (from, to),
-            (Place { seq: 7, item: 0 }, Place { seq: 7, item: 3 })
+            (Place { seq: 7, item: 2 }, Place { seq: 7, item: 4 })
         );
         let (from, to) = at(5.0, 30.0, 3).unwrap();
         assert_eq!(
@@ -653,7 +690,10 @@ mod tests {
         let mut selection = LocalSelection::default();
         selection.layouts.borrow_mut().insert(
             (0, 7),
-            vec![item(0.0, 0.0, 40.0, 20.0), item(45.0, 0.0, 40.0, 20.0)],
+            drawn(
+                vec![item(0.0, 0.0, 40.0, 20.0), item(45.0, 0.0, 40.0, 20.0)],
+                0,
+            ),
         );
         selection.press(point(px(50.0), px(5.0)), 2);
         assert!(!selection.is_empty());

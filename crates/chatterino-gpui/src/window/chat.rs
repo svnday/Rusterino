@@ -212,13 +212,18 @@ impl ChatWindow {
         });
         let root = root.as_deref();
         let status = threads::reply_status(msg, root);
-        // Shown greyed out where the message can't be answered.
+        // Shown greyed out where the message can't be answered: also in a
+        // user card, when it is from a chat that `split` doesn't show.
         let id = |msg: &Message| msg.id.as_ref().map(ToString::to_string);
         let target = id(msg);
+        let at_hand = target.as_deref().is_some_and(|id| {
+            let split = self.split_by_id(split);
+            split.is_some_and(|s| self.merged.message(s, &self.session.state, id).is_some())
+        });
         items.push((
             "Reply to message".into(),
-            Item::Reply(target.clone().unwrap_or_default()),
-            status.can_reply() && target.is_some(),
+            Item::Reply(target.unwrap_or_default()),
+            status.can_reply() && at_hand,
         ));
         if status.has_thread()
             && let Some(root) = root.and_then(id)
@@ -387,7 +392,7 @@ impl ChatWindow {
     ) -> Vec<(SharedString, Item, bool)> {
         let selection = self.selected_text(cx);
         let msg = self.split_message(split, seq);
-        self.message_items(split, seq, link, shift, msg, selection, false)
+        self.message_items(split, seq, link, shift, msg, selection, None)
     }
 
     /// Opens the right-click menu of message `seq` of dialog `id`, in
@@ -412,7 +417,7 @@ impl ChatWindow {
         let selection = self.dialog_selected_text(id, cx);
         let shift = window.modifiers().shift;
         let mut items = image_items(images);
-        items.extend(self.message_items(split, seq, link, shift, msg, selection, true));
+        items.extend(self.message_items(split, seq, link, shift, msg, selection, Some(id)));
         if !items.is_empty() {
             self.menu = Some(Menu {
                 split,
@@ -425,7 +430,7 @@ impl ChatWindow {
     }
 
     /// The entries for `msg` (message `seq`), with the text selected
-    /// around it; `in_dialog` leaves out what only a split's feed has.
+    /// around it, in `split`'s feed or in the messages of `dialog`.
     #[allow(clippy::too_many_arguments)]
     fn message_items(
         &mut self,
@@ -435,7 +440,7 @@ impl ChatWindow {
         shift: bool,
         msg: Option<std::sync::Arc<Message>>,
         selection: Option<String>,
-        in_dialog: bool,
+        dialog: Option<u64>,
     ) -> Vec<(SharedString, Item, bool)> {
         let mut items = Vec::new();
         // addLinkContextMenuItems
@@ -469,7 +474,13 @@ impl ChatWindow {
             ));
             let full = copy_text(msg, Some(&self.style.names), time.as_deref());
             items.push(("Copy full message".into(), Item::Copy(full), true));
-            items.extend(self.reply_items(split, msg));
+            let can_reply = dialog.is_none_or(|id| {
+                let open = self.dialogs.open.get(&id);
+                open.is_some_and(|open| open.dialog.can_reply())
+            });
+            if can_reply {
+                items.extend(self.reply_items(split, msg));
+            }
         }
         // "Search with …" for selected text.
         if let Some(text) = &selection
@@ -503,13 +514,16 @@ impl ChatWindow {
                 }
                 items.push(("Moderate ›".into(), Item::Submenu(moderate), true));
             }
-            let go_to = channel_name == chatterino_core::MENTIONS_CHANNEL
+            let go_to = dialog.is_some()
+                || channel_name == chatterino_core::MENTIONS_CHANNEL
                 || channel_name == chatterino_core::AUTOMOD_CHANNEL
                 || channel_name == chatterino_core::ACTIVITY_CHANNEL;
             if go_to && let Some(id) = msg.id.as_ref().map(ToString::to_string) {
-                items.push(("Go to message".into(), Item::GoToMessage(id), true));
+                // Greyed out where no split shows the message any more.
+                let shown = self.split_with_message(split, &id, false).is_some();
+                items.push(("Go to message".into(), Item::GoToMessage(id), shown));
             }
-            if let Some(channel) = self.shown_channel(split).filter(|_| !in_dialog) {
+            if let Some(channel) = self.shown_channel(split).filter(|_| dialog.is_none()) {
                 for (label, hide) in chatterino_session::activity::menu_entries(channel, seq, msg) {
                     items.push((label.into(), Item::HideActivity(hide), true));
                 }

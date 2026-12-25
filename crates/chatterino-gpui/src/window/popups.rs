@@ -212,6 +212,21 @@ impl ChatWindow {
         self.split_menu = None;
     }
 
+    /// The window `uid` comes to the front and gets the keys.
+    pub(super) fn raise_window(&mut self, uid: WindowUid, cx: &mut Context<Self>) {
+        self.select_window(uid.0);
+        let handle = if self.window().main {
+            self.window_handle
+        } else {
+            self.popup_handle(uid)
+        };
+        if let Some(handle) = handle {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+    }
+
     /// `Split::popup`: the split's channel in a new popup window.
     pub(super) fn popup_split_window(&mut self, id: SplitId) {
         let split = self
