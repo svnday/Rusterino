@@ -1146,6 +1146,8 @@ impl ChatterinoApp {
     /// selects the first split in the main window showing the Twitch
     /// channel, or opens it in a new tab.
     fn jump_to_channel(&mut self, name: &str) {
+        // From a popup window, the main window comes to the front.
+        self.selected_window = self.window().uid.0;
         let found = self.window().tabs.iter().find_map(|tab| {
             tab.splits
                 .splits()
@@ -1157,8 +1159,6 @@ impl ChatterinoApp {
             Some((tab, split)) => self.select_tab_uid(tab, Some(split)),
             None => self.new_tab_with_channel(name),
         }
-        // From a popup window, the main window comes to the front.
-        self.selected_window = self.window().uid.0;
         self.ctx
             .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
     }
@@ -1201,9 +1201,9 @@ impl ChatterinoApp {
         };
         let before = self.active_window;
         self.active_window = w;
+        self.selected_window = window;
         self.select_tab_uid(tab, Some(split));
         self.active_window = before;
-        self.selected_window = window;
         let viewport = self.viewport_of(window);
         self.ctx
             .send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
