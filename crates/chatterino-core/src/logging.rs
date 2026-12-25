@@ -180,10 +180,19 @@ impl Drop for Logger {
 /// as names: one covers the chats of that name on every site.
 fn is_listed(listed: &HashSet<String>, channel: &str) -> bool {
     let key = channel.to_lowercase();
-    let name = split_key(&key).1;
-    [&*key, name, name.trim_start_matches('@')]
-        .iter()
-        .any(|name| listed.contains(*name))
+    let (platform, name) = split_key(&key);
+    let mut names = [&*key, name, name.trim_start_matches('@')].into_iter();
+    if names.any(|name| listed.contains(name)) {
+        return true;
+    }
+    if platform != Platform::Kick || !name.contains(['-', '_']) {
+        return false;
+    }
+    // The name in a Kick link has a "-" for a "_".
+    let in_link = |name: &str| name.replace('_', "-");
+    let (key, name) = (in_link(&key), in_link(name));
+    let mut listed = listed.iter().map(|name| in_link(name));
+    listed.any(|listed| listed == key || listed == name)
 }
 
 /// `LoggingChannel`'s sub directory: `Twitch/Channels/<name>`, or
@@ -622,5 +631,22 @@ mod tests {
         assert!(dir.join("YouTube/Channels/@pajlada").exists());
         assert!(!dir.join("Kick/Channels/forsen").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kick_names_are_listed_with_either_line() {
+        let listed = |name: &str| HashSet::from([name.to_owned()]);
+        for name in ["some_streamer", "some-streamer"] {
+            for listed in [listed(name), listed(&format!("kick:{name}"))] {
+                assert!(is_listed(&listed, "kick:some-streamer"), "{listed:?}");
+                assert!(is_listed(&listed, "kick:Some_Streamer"), "{listed:?}");
+                assert!(!is_listed(&listed, "kick:somestreamer"));
+                assert!(!is_listed(&listed, "kick:some-streamer-2"));
+            }
+        }
+        // Elsewhere these are two people.
+        assert!(!is_listed(&listed("some-one"), "some_one"));
+        assert!(!is_listed(&listed("@some-one"), "youtube:@some_one"));
+        assert!(!is_listed(&listed("youtube:some_one"), "kick:some-one"));
     }
 }
