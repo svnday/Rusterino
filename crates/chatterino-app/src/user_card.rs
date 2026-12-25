@@ -381,7 +381,7 @@ fn card_ui(
     let is_broadcaster = card.is_broadcaster(env.my_login);
     // Not under a confirmation or a menu (Qt's modal boxes and menus take
     // the keys).
-    if card.is_asking() || ui.ctx().any_popup_open() {
+    if card.is_asking() || egui::Popup::is_any_open(ui.ctx()) {
         card.sequence.reset();
     } else {
         popup_hotkeys(ui, card, env, actions);

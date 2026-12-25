@@ -18,6 +18,7 @@ use chatterino_core::layout::{
 use chatterino_core::popup_window;
 use chatterino_core::tab_history::TabHistory;
 use chatterino_session::browser::BrowserEvent;
+use chatterino_session::hotkeys::Sequence;
 use chatterino_settings::Size;
 use chatterino_settings::keys;
 use eframe::egui;
@@ -32,6 +33,8 @@ use super::{ChatterinoApp, SplitDrag};
 pub(super) struct WindowUi {
     notebook: NotebookUi,
     keys: Keys,
+    /// The keys of its hotkeys pressed so far.
+    hotkey_sequence: Sequence,
     /// The divider being dragged.
     dragging: Option<ResizeHandle>,
     /// Each notebook has its own tab history (`Notebook::tabHistory_`).
@@ -279,6 +282,7 @@ impl ChatterinoApp {
     fn swap_window_ui(&mut self, ui: &mut WindowUi) {
         std::mem::swap(&mut self.notebook, &mut ui.notebook);
         std::mem::swap(&mut self.keys, &mut ui.keys);
+        std::mem::swap(&mut self.hotkey_sequence, &mut ui.hotkey_sequence);
         std::mem::swap(&mut self.dragging, &mut ui.dragging);
         std::mem::swap(&mut self.tab_history, &mut ui.tab_history);
     }

@@ -176,7 +176,7 @@ impl ChatWindow {
             return;
         }
         self.select_window(uid.0);
-        if window.focused(cx).is_none() {
+        if window.focused(cx).is_none_or(|f| f == self.root_focus) {
             self.focus_input = true;
         }
         cx.notify();

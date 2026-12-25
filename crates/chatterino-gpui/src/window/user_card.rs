@@ -117,6 +117,11 @@ impl CardDialog {
         self.confirm_block || self.confirm_ban
     }
 
+    /// Whether a menu or list lies over it.
+    pub(super) fn menu_open(&self) -> bool {
+        self.avatar_menu || self.info.name_history_open || self.logs_periods_menu
+    }
+
     pub(super) fn ask_ban(&mut self) {
         self.confirm_ban = true;
     }
@@ -1194,6 +1199,7 @@ impl ChatWindow {
             let input = cx.new(|cx| {
                 let mut input = ChatInput::new(colors, cx);
                 input.enter_accepts = true;
+                input.passes_escape = true;
                 input
             });
             let events = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
@@ -1215,6 +1221,9 @@ impl ChatWindow {
             if let Some(Dialog::UserCard(card)) = self.dialogs.get_mut(id) {
                 card.logs_filter = Some((input, events));
             }
+        }
+        if let Some(open) = self.dialogs.open.get_mut(&id) {
+            open.refocus = true;
         }
         self.with_card_loader(id, cx, |loader, info| loader.toggle_logs(info));
     }

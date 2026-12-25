@@ -187,6 +187,8 @@ pub struct ChatInput {
     /// A reply window's message box: always the same reply, and Escape is
     /// the window's.
     in_thread: bool,
+    /// Escape is the window's, not a [`Cancelled`].
+    pub passes_escape: bool,
     /// `messageOverflow`: text past this many characters is drawn in
     /// the color (Highlight), or can't be typed (Prevent).
     pub limit: Option<(usize, Rgba)>,
@@ -218,6 +220,7 @@ impl ChatInput {
             hotkeys: None,
             sequence: Sequence::default(),
             in_thread: false,
+            passes_escape: false,
             limit: None,
             prevent_overflow: false,
             moved: false,
@@ -393,13 +396,16 @@ impl ChatInput {
             self.sequence.reset();
             match key {
                 "enter" => self.key(InputEvent::Accept, cx),
+                // Shift+Tab is another key for Qt.
+                "tab" if !event.keystroke.modifiers.shift => self.key(InputEvent::Accept, cx),
                 "up" | "down" => self.key(InputEvent::History(key == "up"), cx),
+                "escape" => cx.emit(Cancelled),
                 _ => return self.editing_key(event, window, cx),
             }
             cx.stop_propagation();
             return;
         }
-        let pressed = PressedKey::of(&event.keystroke, window.modifiers().shift)
+        let pressed = PressedKey::in_window(event, window, true)
             .map(|key| self.sequence.press_in_box(&hotkeys, key.press()));
         match pressed {
             Some(Pressed::Hotkeys(found)) => {
@@ -414,6 +420,13 @@ impl ChatInput {
             Some(Pressed::Nothing) | None => return self.editing_key(event, window, cx),
         }
         cx.stop_propagation();
+    }
+
+    /// Whether no hotkey of the window's may take the next key: it ends or
+    /// goes on with one of the box's, or is for the completion list
+    /// (`SplitInput::eventFilter`).
+    pub fn wants_next_key(&self) -> bool {
+        self.sequence.has_begun() || self.enter_accepts
     }
 
     fn has_use_for(&self, hotkey: &InputHotkey) -> bool {
@@ -689,7 +702,13 @@ impl Render for ChatInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::send))
-            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(Cancelled)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                if this.passes_escape {
+                    cx.propagate();
+                } else {
+                    cx.emit(Cancelled);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CompleteNext, _, cx| {
                 this.key(InputEvent::Complete(true), cx);
             }))

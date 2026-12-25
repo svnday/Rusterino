@@ -197,7 +197,7 @@ impl ChatWindow {
                     cx.notify();
                 }
             }
-            InputEvent::Complete(_) | InputEvent::Accept if self.popup_open(split) => {
+            InputEvent::Accept if self.popup_open(split) => {
                 self.accept_popup(split, cx);
             }
             InputEvent::Accept => {}

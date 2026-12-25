@@ -242,7 +242,7 @@ impl ReplyThreadPopups {
                 &mut window,
                 |ui| {
                     // The keys close a menu or the box's list first.
-                    if ui.ctx().any_popup_open() || popup.input.has_list_open() {
+                    if egui::Popup::is_any_open(ui.ctx()) || popup.input.has_list_open() {
                         popup.sequence.reset();
                     } else {
                         for hotkey in take_hotkeys(ui, hotkeys, &mut popup.sequence) {

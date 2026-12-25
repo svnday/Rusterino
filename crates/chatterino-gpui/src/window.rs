@@ -75,8 +75,8 @@ use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Focusable, FollowMode, ListAlignment, ListOffset,
-    ListState, Task, Window, WindowAppearance, div, list, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, FocusHandle, Focusable, FollowMode, ListAlignment,
+    ListOffset, ListState, Task, Window, WindowAppearance, div, list, prelude::*, px,
 };
 use tokio::runtime::Handle;
 
@@ -291,6 +291,9 @@ pub struct ChatWindow {
     picker: Option<emote_picker::Picker>,
     /// The shown tab changed: one of its splits' inputs takes the keys.
     focus_input: bool,
+    /// Has the keys where there is no text field for them: a tab without
+    /// splits has hotkeys too.
+    root_focus: FocusHandle,
     /// The one-line question that is open, if any.
     prompt: Option<manage::Prompt>,
     /// The split whose input gets the keys when focus is handed out.
@@ -444,6 +447,7 @@ impl ChatWindow {
             selection: None,
             layouts: selection::Layouts::default(),
             focus_input: true,
+            root_focus: cx.focus_handle(),
             prompt: None,
             focus_split: None,
             last_used: HashMap::new(),
@@ -790,9 +794,11 @@ impl ChatWindow {
     /// Typing goes to the shown tab's split that had the keys last.
     fn focus_shown_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.typing_split().and_then(|id| self.inputs.get(&id));
-        if let Some(entry) = input {
-            window.focus(&entry.input.focus_handle(cx), cx);
-        }
+        let focus = match input {
+            Some(entry) => entry.input.focus_handle(cx),
+            None => self.root_focus.clone(),
+        };
+        window.focus(&focus, cx);
     }
 
     fn input_colors(&self) -> InputColors {
@@ -1228,6 +1234,9 @@ impl ChatWindow {
                 self.focus_shown_input(window, cx);
             }
         }
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
         let size = window.viewport_size();
         let notebook = self.notebook_layout(size.width.as_f32(), size.height.as_f32(), window, cx);
         let page = notebook.page();
@@ -1288,6 +1297,8 @@ impl ChatWindow {
             .bg(self.backdrop_fill(theme_color(self.theme.splits.background)))
             .relative()
             .capture_key_down(cx.listener(Self::hotkey_down))
+            // No room, so that a click doesn't give it the keys.
+            .child(div().absolute().size_0().track_focus(&self.root_focus))
             .capture_action(cx.listener(Self::modal_send))
             .capture_action(cx.listener(Self::modal_cancel))
             .capture_action(cx.listener(Self::paste_upload))

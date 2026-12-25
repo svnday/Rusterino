@@ -110,12 +110,16 @@ impl KeyCombo {
     }
 
     /// Whether one key press can be both. The Shift that types a sign may
-    /// be written down or not (`Ctrl++` and `Ctrl+Shift++`).
+    /// be written down or not (`Ctrl++` and `Ctrl+Shift++`), and a key
+    /// pressed with Shift goes by two names (`Shift+2` and `Shift+@`).
     pub fn same_press(&self, other: &Self) -> bool {
-        let shift = |combo: &Self| combo.shift && !is_sign(&combo.key);
-        self.key == other.key
-            && (self.ctrl, self.alt, self.meta) == (other.ctrl, other.alt, other.meta)
-            && shift(self) == shift(other)
+        let shift = |combo: &Self| combo.shift && !is_shifted_sign(&combo.key);
+        (self.ctrl, self.alt, self.meta) == (other.ctrl, other.alt, other.meta)
+            && if same_key(&self.key, &other.key) {
+                shift(self) == shift(other)
+            } else {
+                self.shift && other.shift && shifted_name(&self.key) == Some(other.key.as_str())
+            }
     }
 
     /// Whether Ctrl, Alt or Meta is held (`EditHotkeyDialog::afterEdit`).
@@ -147,6 +151,62 @@ impl std::fmt::Display for KeyCombo {
 pub fn is_sign(key: &str) -> bool {
     let mut chars = key.chars();
     chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none()
+}
+
+/// The signs Shift makes of a US keyboard's keys, as Windows and Qt know
+/// keys without a layout of their own.
+const SHIFTED: [(&str, &str); 21] = [
+    ("1", "!"),
+    ("2", "@"),
+    ("3", "#"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "^"),
+    ("7", "&"),
+    ("8", "*"),
+    ("9", "("),
+    ("0", ")"),
+    ("-", "_"),
+    ("=", "+"),
+    ("[", "{"),
+    ("]", "}"),
+    ("\\", "|"),
+    (";", ":"),
+    ("'", "\""),
+    (",", "<"),
+    (".", ">"),
+    ("/", "?"),
+    ("`", "~"),
+];
+
+fn is_shifted_sign(key: &str) -> bool {
+    SHIFTED.iter().any(|(_, sign)| *sign == key)
+}
+
+/// The other name of a key that is pressed with Shift: hotkeys were saved
+/// as `Ctrl+Shift+2` and as `Ctrl+Shift+@`.
+pub fn shifted_name(key: &str) -> Option<&'static str> {
+    SHIFTED.iter().find_map(|&(plain, sign)| {
+        if key == plain {
+            Some(sign)
+        } else {
+            (key == sign).then_some(plain)
+        }
+    })
+}
+
+/// Whether two key names mean one key, whatever the letter case.
+pub fn same_key(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
+/// The upper case of a key's letter, where that is one letter: `ß` stays.
+pub fn upper_case(letter: char) -> char {
+    let mut upper = letter.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(upper), None) => upper,
+        _ => letter,
+    }
 }
 
 /// Whether a hotkey can be on the key with this name. Shift, Ctrl and
@@ -217,7 +277,7 @@ fn canonical_key(key: &str) -> Option<String> {
     }
     let mut chars = key.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => Some(c.to_uppercase().collect()),
+        (Some(c), None) => Some(upper_case(c).to_string()),
         _ => None,
     }
 }
@@ -251,11 +311,15 @@ impl KeySequence {
         self.0.is_empty()
     }
 
-    /// `normalizeKeySequence`: the numpad Enter counts as Return.
+    /// `normalizeKeySequence`: the numpad Enter counts as Return. Qt also
+    /// has a name of its own for Shift+Tab.
     pub fn normalized(mut self) -> Self {
         for combo in &mut self.0 {
             if combo.key == "Enter" {
                 combo.key = "Return".to_owned();
+            } else if combo.key == "Backtab" {
+                combo.key = "Tab".to_owned();
+                combo.shift = true;
             }
         }
         self

@@ -11,10 +11,11 @@ use chatterino_session::split_menu::{change_multichannel_context, split_channel_
 use chatterino_session::streamer_mode;
 use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys};
 use chatterino_settings::keys;
-use gpui::{Context, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, px};
+use gpui::{App, Context, Entity, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, px};
 
 use super::ChatWindow;
 use super::manage::PromptKind;
+use crate::input::ChatInput;
 use crate::pressed_key::PressedKey;
 
 /// The hotkeys, and the settings generation they were read at.
@@ -118,12 +119,8 @@ impl ChatWindow {
         // The emote picker's search has the keys (C++ opens the picker as
         // its own window, out of reach of the window's hotkeys).
         if self.picker.is_some()
-            && window.focused(cx).is_some_and(|focused| {
-                !self
-                    .inputs
-                    .values()
-                    .any(|split| split.input.focus_handle(cx) == focused)
-            })
+            && self.focused_box(window, cx).is_none()
+            && window.focused(cx).is_some_and(|f| f != self.root_focus)
         {
             return false;
         }
@@ -164,7 +161,11 @@ impl ChatWindow {
             }
             return false;
         }
-        let Some(key) = PressedKey::of(keystroke, window.modifiers().shift) else {
+        let focused = self.focused_box(window, cx);
+        if focused.is_some_and(|input| input.read(cx).wants_next_key()) {
+            return true;
+        }
+        let Some(key) = PressedKey::in_window(event, window, focused.is_some()) else {
             return true;
         };
         // Escape lets go of the Ctrl+click picks.
@@ -183,6 +184,12 @@ impl ChatWindow {
         }
         cx.notify();
         true
+    }
+
+    /// The message box that has the keys.
+    fn focused_box(&self, window: &Window, cx: &App) -> Option<&Entity<ChatInput>> {
+        let mut inputs = self.inputs.values().map(|split| &split.input);
+        inputs.find(|input| input.focus_handle(cx).is_focused(window))
     }
 
     /// OK on the first Streamlink popup: the one that asks for a quality

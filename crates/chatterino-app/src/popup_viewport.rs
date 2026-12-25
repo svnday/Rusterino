@@ -290,6 +290,40 @@ mod tests {
         (zoom, scrolls)
     }
 
+    /// The popup hotkeys look for a menu before anything is drawn.
+    #[test]
+    fn an_open_menu_is_known_before_it_is_drawn() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("menu");
+        let mut open = Vec::new();
+        for frame in 0..4 {
+            let escape = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput {
+                events: Vec::from_iter((frame == 2).then_some(escape)),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                open.push(egui::Popup::is_any_open(ui.ctx()));
+                if frame == 0 {
+                    egui::Popup::open_id(ui.ctx(), id);
+                }
+                let button = ui.button("Menu");
+                egui::Popup::menu(&button)
+                    .id(id)
+                    .show(|ui| ui.label("Entry"));
+            })
+            .drop_without_applying_deltas();
+        }
+        // Escape in the third frame closes it, and only it.
+        assert_eq!(open, [false, true, true, false]);
+    }
+
     #[test]
     fn ctrl_wheel_over_a_dialog_window_zooms_and_scrolls_nothing() {
         let step = -chatterino_settings::ZOOM_STEP;

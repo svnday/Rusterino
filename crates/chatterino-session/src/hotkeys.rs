@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use chatterino_core::commands::{Command, CommandEnv, exec_custom_command};
-use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys, KeyCombo};
+use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys, KeyCombo, same_key, shifted_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowAction {
@@ -323,13 +323,15 @@ impl Press<'_> {
 
 /// Whether a key press is `combo`. A sign typed with Shift is meant with
 /// and without the Shift written down, as Qt has it: Chatterino saves
-/// `Shift+|` or `|`, and zooming in is `Ctrl++`.
+/// `Shift+|` or `|`, and zooming in is `Ctrl++`. With the Shift it may
+/// also be saved under the key's own name (`Ctrl+Shift+2`).
 pub fn combo_matches(combo: &KeyCombo, press: Press) -> bool {
-    combo.key.eq_ignore_ascii_case(press.key)
-        && combo.ctrl == press.ctrl
-        && combo.alt == press.alt
-        && (combo.shift == press.shift || press.shifted_sign && !combo.shift)
-        && !combo.meta
+    let key = if same_key(&combo.key, press.key) {
+        combo.shift == press.shift || press.shifted_sign && !combo.shift
+    } else {
+        combo.shift && press.shift && shifted_name(press.key) == Some(combo.key.as_str())
+    };
+    key && combo.ctrl == press.ctrl && combo.alt == press.alt && !combo.meta
 }
 
 /// Follows hotkeys of several key presses in a row (`Ctrl+K, Ctrl+T`), as
@@ -417,7 +419,15 @@ impl Sequence {
             return Some(actions);
         }
         match self.press(hotkeys, press) {
-            Pressed::Hotkeys(found) => Some(found.iter().filter_map(action_of).collect()),
+            Pressed::Hotkeys(found) => {
+                let mut actions: Vec<_> = found.iter().filter_map(action_of).collect();
+                // Of several hotkeys on the same keys Qt runs none.
+                match actions.iter().all(|action| *action == actions[0]) {
+                    true => actions.truncate(1),
+                    false => actions.clear(),
+                }
+                Some(actions)
+            }
             Pressed::Part => Some(Vec::new()),
             // Where `+` takes Shift, `Ctrl++` is also typed without it.
             Pressed::Nothing if press.key == "=" => {
@@ -439,8 +449,8 @@ impl Sequence {
         held: bool,
         typing: bool,
     ) -> PressedInPopup {
-        if typing && press.is_for_text() {
-            self.reset();
+        // The last key of a hotkey isn't typed.
+        if typing && press.is_for_text() && !self.has_begun() {
             return PressedInPopup::Nothing;
         }
         if held {
@@ -635,17 +645,16 @@ mod tests {
         };
         assert_eq!(press_in(card, sign, false), PressedInPopup::Taken);
 
-        // What is typed ends a hotkey that was begun.
+        // The key after the first one is never typed.
         let (k, b) = (press("K", true, false), press("B", false, false));
         let mut sequence = Sequence::default();
         let mut next = |press, typing| sequence.press_in_popup(card, press, false, typing);
         assert_eq!(next(k, false), PressedInPopup::Taken);
         assert_eq!(next(b, false), moderate("ban"));
         assert_eq!(next(k, false), PressedInPopup::Taken);
-        assert_eq!(
-            next(press("A", false, false), true),
-            PressedInPopup::Nothing
-        );
+        let a = press("A", false, false);
+        assert_eq!(next(a, true), PressedInPopup::Taken);
+        assert_eq!(next(a, true), PressedInPopup::Nothing);
         assert_eq!(next(b, false), PressedInPopup::Nothing);
         // A held key bans once.
         let held = |press| Sequence::default().press_in_popup(card, press, true, false);
@@ -667,6 +676,63 @@ mod tests {
         assert_eq!(pressed(new_tab, false), Some(vec![WindowAction::NewTab]));
         assert_eq!(pressed(new_tab, true), Some(Vec::new()));
         assert_eq!(pressed(press("=", false, false), false), None);
+    }
+
+    #[test]
+    fn two_hotkeys_on_the_same_keys_run_neither() {
+        let mut settings = chatterino_settings::Settings::in_memory();
+        let mut all = Hotkeys::load(&mut settings);
+        let categories = [Category::Window, Category::Split];
+        // No two defaults are.
+        let defaults = of_categories(&all, &categories);
+        for hotkey in defaults.iter().filter(|h| action_of(h).is_some()) {
+            let combo = &hotkey.key_sequence.0[0];
+            let press = Press {
+                key: &combo.key,
+                ctrl: combo.ctrl,
+                alt: combo.alt,
+                shift: combo.shift,
+                shifted_sign: false,
+            };
+            let found = Sequence::default().press_in_window(&defaults, press, false);
+            assert_eq!(found.unwrap().len(), 1, "{}", hotkey.name);
+        }
+
+        let ctrl_w = press("W", true, false);
+        let pressed = |all: &Hotkeys| {
+            let hotkeys = of_categories(all, &categories);
+            Sequence::default().press_in_window(&hotkeys, ctrl_w, false)
+        };
+        assert_eq!(pressed(&all).unwrap().len(), 1);
+        all.append(Hotkey::new(
+            Category::Window,
+            "Ctrl+W",
+            "removeTab",
+            &[],
+            "tab",
+        ));
+        assert_eq!(pressed(&all), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_key_with_shift_goes_by_two_names() {
+        let is = |saved: &str, press| combo_matches(&KeySequence::parse(saved).0[0], press);
+        let at = Press {
+            shifted_sign: true,
+            ..press("@", true, true)
+        };
+        let two = press("2", true, true);
+        for saved in ["Ctrl+Shift+2", "Ctrl+Shift+@"] {
+            assert!(is(saved, at));
+            assert!(is(saved, two));
+        }
+        assert!(is("Ctrl+@", at));
+        assert!(!is("Ctrl+2", at));
+        assert!(!is("Ctrl+@", press("2", true, false)));
+        // Letters have two cases outside of English too.
+        assert!(is("Ctrl+\u{d6}", press("\u{f6}", true, false)));
+        assert!(!is("Ctrl+\u{d6}", press("\u{f6}", true, true)));
+        assert!(is("Ctrl+\u{df}", press("\u{df}", true, false)));
     }
 
     #[test]

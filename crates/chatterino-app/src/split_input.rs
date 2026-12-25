@@ -264,6 +264,8 @@ pub struct SplitInput {
     pub hotkeys: std::sync::Arc<[Hotkey]>,
     /// Their keys pressed so far.
     sequence: Sequence,
+    /// The cursor was moved: scroll to it.
+    show_cursor: bool,
     /// The reply was picked with Ctrl+Up/Down (`replyNavigationTarget_`),
     /// so the chat outlines it.
     navigated: bool,
@@ -608,13 +610,22 @@ impl SplitInput {
                     None => edit,
                 };
                 // Past the tallest the box gets, the text scrolls.
+                let show_cursor = std::mem::take(&mut self.show_cursor);
                 let response = if scrolls {
                     egui::ScrollArea::vertical()
                         .id_salt(id.with("scroll"))
                         .max_height(MAX_TEXT_HEIGHT)
                         .min_scrolled_height(MAX_TEXT_HEIGHT)
                         .max_width(width)
-                        .show(ui, |ui| ui.add(edit))
+                        .show(ui, |ui| {
+                            let shown = edit.show(ui);
+                            if show_cursor && let Some(range) = shown.cursor_range {
+                                let at = shown.galley.pos_from_cursor(range.primary);
+                                let at = at.translate(shown.galley_pos.to_vec2());
+                                ui.scroll_to_rect(at.expand(7.0), None);
+                            }
+                            shown.response.response
+                        })
                         .inner
                 } else {
                     let shown = edit.show(ui);
@@ -749,15 +760,7 @@ impl SplitInput {
         // The popup sees keys first (`InputCompletionPopup::eventFilter`).
         if let Some(popup) = self.popup.as_mut().filter(|p| !p.items.is_empty()) {
             let n = popup.items.len();
-            let (up, down, accept, close) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.consume_key(Modifiers::NONE, Key::Enter)
-                        || i.consume_key(Modifiers::NONE, Key::Tab),
-                    i.consume_key(Modifiers::NONE, Key::Escape),
-                )
-            });
+            let (up, down, accept, close) = ui.input_mut(|i| take_list_keys(&mut i.events));
             if up {
                 popup.selected = (popup.selected + n - 1) % n;
             }
@@ -851,6 +854,14 @@ impl SplitInput {
         self.search.is_some() || self.popup.as_ref().is_some_and(|p| !p.items.is_empty())
     }
 
+    /// Whether no hotkey of the window's may take the next key: it ends or
+    /// goes on with one of the box's, or is for the completion list
+    /// (`SplitInput::eventFilter`).
+    pub fn wants_next_key(&self) -> bool {
+        let list = self.popup.as_ref();
+        self.sequence.has_begun() || list.is_some_and(|p| !p.items.is_empty())
+    }
+
     fn run_hotkey(&mut self, ui: &egui::Ui, id: egui::Id, hotkey: InputHotkey) {
         let ctx = ui.ctx();
         let end = self.text.chars().count();
@@ -865,13 +876,19 @@ impl SplitInput {
                 let step = self.history.next(&self.text);
                 self.show_from_history(ctx, id, step);
             }
-            InputHotkey::CursorToStart { select } => move_cursor(ctx, id, 0, select),
-            InputHotkey::CursorToEnd { select } => move_cursor(ctx, id, end, select),
+            InputHotkey::CursorToStart { select } => {
+                move_cursor(ctx, id, 0, select);
+                self.show_cursor = true;
+            }
+            InputHotkey::CursorToEnd { select } => {
+                move_cursor(ctx, id, end, select);
+                self.show_cursor = true;
+            }
             // The selected messages may be drawn already.
             InputHotkey::Copy | InputHotkey::CopyFromChat => {
-                crate::clipboard_keys::press(ctx, Key::C);
+                crate::clipboard_keys::press(ctx, Key::Copy);
             }
-            InputHotkey::Paste => crate::clipboard_keys::press(ctx, Key::V),
+            InputHotkey::Paste => crate::clipboard_keys::press(ctx, Key::Paste),
             InputHotkey::Undo => press_in_text(ui, Key::Z),
             InputHotkey::Redo => press_in_text(ui, Key::Y),
             InputHotkey::Clear => {
@@ -1296,6 +1313,34 @@ pub fn set_cursor(ctx: &egui::Context, id: egui::Id, char_index: usize) {
     state.store(ctx, id);
 }
 
+/// The keys of the completion list, whatever is held with them
+/// (`GenericListView::eventFilter`): up, down, accept and close.
+fn take_list_keys(events: &mut Vec<egui::Event>) -> (bool, bool, bool, bool) {
+    let (mut up, mut down, mut accept, mut close) = (false, false, false, false);
+    events.retain(|event| {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        match key {
+            Key::ArrowUp => up = true,
+            Key::ArrowDown => down = true,
+            Key::Enter => accept = true,
+            // Shift+Tab is another key for Qt.
+            Key::Tab if !modifiers.shift => accept = true,
+            Key::Escape => close = true,
+            _ => return true,
+        }
+        false
+    });
+    (up, down, accept, close)
+}
+
 /// Ctrl and `key`, for the text box about to be drawn.
 fn press_in_text(ui: &egui::Ui, key: Key) {
     let event = egui::Event::Key {
@@ -1408,6 +1453,44 @@ mod hotkey_tests {
         assert_eq!(input.text, "hello");
         press(&mut input, &[(Key::F3, Modifiers::NONE)]);
         assert_eq!(input.text, "");
+    }
+
+    #[test]
+    fn the_next_key_of_a_hotkey_is_the_boxs() {
+        let mut input = with_hotkeys(&[("Ctrl+K, Ctrl+W", "clear", &[])]);
+        input.text = "hello".to_owned();
+        press(&mut input, &[(Key::K, Modifiers::CTRL)]);
+        assert!(input.wants_next_key());
+        input = with_hotkeys(&[("Ctrl+K, Ctrl+W", "clear", &[])]);
+        input.text = "hello".to_owned();
+        let keys = [(Key::K, Modifiers::CTRL), (Key::W, Modifiers::CTRL)];
+        press(&mut input, &keys);
+        assert!(!input.wants_next_key());
+        assert_eq!(input.text, "");
+    }
+
+    #[test]
+    fn the_completion_list_has_its_keys_whatever_is_held() {
+        let taken = |key, modifiers| {
+            let mut events = vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }];
+            (take_list_keys(&mut events), events.is_empty())
+        };
+        for held in [Modifiers::NONE, Modifiers::CTRL, Modifiers::ALT] {
+            assert_eq!(taken(Key::ArrowUp, held).0, (true, false, false, false));
+            assert_eq!(taken(Key::ArrowDown, held).0, (false, true, false, false));
+            assert_eq!(taken(Key::Enter, held).0, (false, false, true, false));
+            assert_eq!(taken(Key::Tab, held).0, (false, false, true, false));
+            assert_eq!(taken(Key::Escape, held).0, (false, false, false, true));
+        }
+        let none = (false, false, false, false);
+        assert_eq!(taken(Key::Tab, Modifiers::SHIFT), (none, false));
+        assert_eq!(taken(Key::W, Modifiers::CTRL), (none, false));
     }
 
     #[test]

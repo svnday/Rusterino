@@ -1,7 +1,7 @@
 //! GPUI's key presses, told as the hotkeys write them.
 
 use chatterino_session::hotkeys::Press;
-use gpui::Keystroke;
+use gpui::{KeyDownEvent, Keystroke, Window};
 
 /// Qt's name for a GPUI key (`KeySequence::toString`'s portable names).
 fn qt_key_name(key: &str) -> Option<String> {
@@ -24,8 +24,11 @@ fn qt_key_name(key: &str) -> Option<String> {
         f if f.len() > 1 && f.starts_with('f') && f[1..].chars().all(|c| c.is_ascii_digit()) => {
             f.to_ascii_uppercase()
         }
-        k if k.chars().count() == 1 => k.to_ascii_uppercase(),
-        _ => return None,
+        k => {
+            let mut chars = k.chars();
+            let only = chars.next().filter(|_| chars.next().is_none())?;
+            chatterino_settings::hotkeys::upper_case(only).to_string()
+        }
     })
 }
 
@@ -40,8 +43,8 @@ pub struct PressedKey {
 
 impl PressedKey {
     /// `None` for keys without a Qt name, and with the Windows key held.
-    /// GPUI gives a sign typed with Shift without the Shift (`|`), so
-    /// `shift_held` says whether it really was held.
+    /// GPUI gives a sign or an `Ö` typed with Shift without the Shift,
+    /// so `shift_held` says whether it really was held.
     pub fn of(keystroke: &Keystroke, shift_held: bool) -> Option<Self> {
         let m = keystroke.modifiers;
         if m.platform || m.function {
@@ -62,9 +65,20 @@ impl PressedKey {
             name,
             ctrl: m.control,
             alt: m.alt,
-            shift: m.shift || shifted_sign,
+            shift: m.shift || shift_held || shifted_sign,
             shifted_sign,
         })
+    }
+
+    /// [`Self::of`] for a key pressed in a window. `typing`: a text field
+    /// has the keys. AltGr then types its sign, though Windows tells it as
+    /// Ctrl+Alt: a Polish `ń` isn't Ctrl+Alt+N.
+    pub fn in_window(event: &KeyDownEvent, window: &Window, typing: bool) -> Option<Self> {
+        let m = event.keystroke.modifiers;
+        if typing && event.prefer_character_input && m.control && m.alt {
+            return None;
+        }
+        Self::of(&event.keystroke, window.modifiers().shift)
     }
 
     pub fn press(&self) -> Press<'_> {
@@ -116,6 +130,9 @@ mod tests {
         assert_eq!(recorded("a", ctrl, false), "Ctrl+A");
         assert_eq!(recorded("enter", Modifiers::none(), false), "Return");
         assert_eq!(recorded("escape", Modifiers::none(), false), "Esc");
+        assert_eq!(recorded("ö", ctrl, false), "Ctrl+Ö");
+        assert_eq!(recorded("Ö", ctrl, true), "Ctrl+Shift+Ö");
+        assert_eq!(recorded("ß", ctrl, false), "Ctrl+ß");
         assert_eq!(recorded("f5", Modifiers::none(), false), "F5");
         assert_eq!(
             recorded("pageup", Modifiers::control_shift(), true),

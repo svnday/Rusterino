@@ -436,7 +436,8 @@ impl ChatterinoApp {
         runtime: Handle,
         extra_channels: &[String],
     ) -> Self {
-        cc.egui_ctx.add_plugin(crate::clipboard_keys::ClipboardKeys);
+        cc.egui_ctx
+            .add_plugin(crate::clipboard_keys::ClipboardKeys::default());
         let saved: SavedTabs = cc
             .storage
             .and_then(|s| eframe::get_value(s, TABS_KEY))
@@ -1074,7 +1075,10 @@ impl ChatterinoApp {
             || self.channel_dialog.is_some()
             || self.room_mode_prompt_open()
             || self.notebook_modal_open();
-        if typing_in_dialog || !ctx.input(|i| i.focused) {
+        let focused = ctx.memory(|m| m.focused());
+        let mut boxes = self.inputs.values();
+        let box_first = boxes.any(|input| input.wants_next_key() && input.text_id() == focused);
+        if typing_in_dialog || box_first || !ctx.input(|i| i.focused) {
             self.hotkey_sequence.reset();
         } else if self.shows_window_dialogs() {
             let split = self.hotkey_split(ctx).is_some();
