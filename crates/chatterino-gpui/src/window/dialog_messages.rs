@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use chatterino_core::Message;
 use chatterino_core::layout::SplitId;
+use chatterino_core::multi_channel::Marks;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Stateful,
     Window, prelude::*,
@@ -28,6 +29,9 @@ pub(super) struct Messages<'a> {
     pub(super) split: Option<SplitId>,
     /// The channel the rows are drawn for; a message's own when `None`.
     pub(super) channel: Option<&'a str>,
+    /// How the rows say which chat they are from, where they are from
+    /// several.
+    pub(super) marks: Option<Marks>,
     /// A thread's replies don't say what they reply to.
     pub(super) hide_reply_context: bool,
 }
@@ -87,6 +91,7 @@ impl ChatWindow {
             .channel
             .map_or_else(|| message.channel.to_string(), str::to_owned);
         let hide_reply_context = messages.hide_reply_context;
+        let marks = messages.marks;
         let split = messages.split;
         let on_layout = messages.selection.on_layout();
         let selection = self.dialog_selected_items(id, index);
@@ -99,7 +104,7 @@ impl ChatWindow {
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &channel,
-            marks: None,
+            marks,
             shown_items: None,
         };
         let reply_context =
@@ -184,6 +189,7 @@ impl ChatWindow {
             .unwrap_or_default()
             .to_owned();
         let hide_reply_context = messages.hide_reply_context;
+        let marks = messages.marks;
         let split = messages.split;
         let on_action: OnAction = Self::dialog_on_action(id, split, cx);
         let mut assets = Assets {
@@ -194,7 +200,7 @@ impl ChatWindow {
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &channel,
-            marks: None,
+            marks,
             shown_items: None,
         };
         let reply_context =

@@ -7,6 +7,8 @@
 use std::sync::Arc;
 
 use chatterino_core::layout::SplitId;
+use chatterino_core::multi_channel::{IndicatorMode, Marks};
+use chatterino_core::platform::Platform;
 use chatterino_core::{Message, search};
 use chatterino_settings::keys;
 use gpui::{
@@ -49,6 +51,12 @@ impl SearchDialog {
             shown: &self.results,
             split: self.split,
             channel: None,
+            // `SearchPopup::addChannel` turns `ChannelName` on for more
+            // than one.
+            marks: self.multi.then_some(Marks {
+                mode: IndicatorMode::ChannelName,
+                context: Platform::Twitch,
+            }),
             hide_reply_context: false,
         }
     }

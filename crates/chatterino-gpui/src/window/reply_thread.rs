@@ -59,6 +59,7 @@ impl ThreadDialog {
             shown: &self.shown,
             split: Some(self.split),
             channel: Some(&self.channel),
+            marks: None,
             // In the thread, replies don't say what they reply to.
             hide_reply_context: true,
         }

@@ -85,6 +85,7 @@ impl CardDialog {
             shown: &self.shown,
             split: Some(self.info.split),
             channel: Some(&self.info.channel),
+            marks: None,
             hide_reply_context: false,
         }
     }
