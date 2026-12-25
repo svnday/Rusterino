@@ -227,6 +227,8 @@ impl ChatWindow {
                 self.run_input(&channel, split, &text, None, cx);
             }
             CardAction::Whisper { split, user } => {
+                // Its tab may not have been shown yet.
+                self.show_split(split, cx);
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
                         let text = set_whisper_target(input.text(), &user);

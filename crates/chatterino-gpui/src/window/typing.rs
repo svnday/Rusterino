@@ -554,6 +554,8 @@ impl ChatWindow {
             color: message.name_color,
             navigated: false,
         };
+        // From a dialog, its tab may not have been shown yet.
+        self.show_split(split, cx);
         self.set_reply(split, Some(target), cx);
         self.focus_split_input(split, window, cx);
     }

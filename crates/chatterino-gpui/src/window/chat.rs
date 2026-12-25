@@ -331,6 +331,8 @@ impl ChatWindow {
                 self.go_to_message(split, &message_id, false, cx);
             }
             ChatAction::Mention(user) => {
+                // From a dialog, its tab may not have been shown yet.
+                self.show_split(split, cx);
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
                         let text = add_mention(input.text(), &user);
@@ -341,6 +343,7 @@ impl ChatWindow {
                 }
             }
             ChatAction::Whisper(user) => {
+                self.show_split(split, cx);
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
                         let text = format!("{}/w {user} ", input.text());
