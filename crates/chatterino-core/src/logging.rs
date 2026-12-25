@@ -135,7 +135,7 @@ impl Logger {
         if !settings.enabled {
             return;
         }
-        if settings.only_listed && !settings.listed.contains(&channel.to_lowercase()) {
+        if settings.only_listed && !is_listed(&settings.listed, channel) {
             return;
         }
         let time = if settings.use_twitch_timestamps {
@@ -174,6 +174,16 @@ impl Drop for Logger {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// Whether the chat `channel` is among the `listed` ones, which people write
+/// as names: one covers the chats of that name on every site.
+fn is_listed(listed: &HashSet<String>, channel: &str) -> bool {
+    let key = channel.to_lowercase();
+    let name = split_key(&key).1;
+    [&*key, name, name.trim_start_matches('@')]
+        .iter()
+        .any(|name| listed.contains(*name))
 }
 
 /// `LoggingChannel`'s sub directory: `Twitch/Channels/<name>`, or
@@ -601,9 +611,16 @@ mod tests {
         logger.set_settings(settings);
         logger.add_message("forsen", &msg, "");
         logger.add_message("Pajlada", &msg, "");
+        // The name covers the same streamer's chats on other sites.
+        logger.add_message("kick:pajlada", &msg, "");
+        logger.add_message("youtube:@pajlada", &msg, "");
+        logger.add_message("kick:forsen", &msg, "");
         logger.shutdown();
         assert!(!dir.join("Twitch/Channels/forsen").exists());
         assert!(dir.join("Twitch/Channels/Pajlada").exists());
+        assert!(dir.join("Kick/Channels/pajlada").exists());
+        assert!(dir.join("YouTube/Channels/@pajlada").exists());
+        assert!(!dir.join("Kick/Channels/forsen").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }
