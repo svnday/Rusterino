@@ -297,20 +297,30 @@ impl GreyedOut {
         if too_old || self.chat.as_ref().is_some_and(elsewhere) {
             return false;
         }
-        let whisper = msg.rare.whisper_to.is_some();
         match &self.what {
-            Which::All => {
-                let system = msg.kind == MessageKind::System && !msg.is_redemption_line();
-                !msg.disabled && !system && !whisper
-            }
+            Which::All => !msg.disabled && msg.goes_with_its_chat(),
             Which::User(user) => {
-                let theirs = msg.timeout_key() == Some(&**user) && !msg.moderation_action;
-                !msg.disabled && theirs && !whisper
+                let theirs = msg.timeout_key() == Some(&**user);
+                !msg.disabled && theirs && msg.goes_with_its_sender()
             }
             Which::Message { id, deleted, .. } => {
                 msg.id.as_ref() == Some(id) && (!msg.disabled || (*deleted && !msg.deleted))
             }
         }
+    }
+}
+
+impl Message {
+    /// Whether clearing the chat greys this out: not system lines and
+    /// whispers.
+    pub(crate) fn goes_with_its_chat(&self) -> bool {
+        let system = self.kind == MessageKind::System && !self.is_redemption_line();
+        !system && self.rare.whisper_to.is_none()
+    }
+
+    /// Whether a timeout or ban of who wrote this greys it out.
+    pub(crate) fn goes_with_its_sender(&self) -> bool {
+        !self.moderation_action && self.rare.whisper_to.is_none()
     }
 }
 
@@ -357,7 +367,12 @@ impl Channel {
                 msg.deleted |= change.deletes();
             }
         }
-        match &change.what {
+        self.grey_out_on_disk(&change);
+        self.messages_greyed_out(change);
+    }
+
+    fn grey_out_on_disk(&mut self, change: &GreyedOut) {
+        let user = match &change.what {
             // Only so many of these are remembered.
             Which::Message {
                 id,
@@ -365,15 +380,28 @@ impl Channel {
                 in_memory: false,
             } => {
                 self.cold.delete(&id.to_string());
+                return;
             }
-            Which::Message { .. } => {}
-            // What went to disk isn't told apart by chat.
-            _ if change.chat.is_some() => {}
-            Which::All => self.cold.disable_all(),
+            Which::Message { .. } => return,
+            Which::All => None,
             // Deletion lines name a message (`msg:<id>`), not a user.
-            Which::User(user) if user.starts_with("msg:") => {}
-            Which::User(user) => self.cold.disable_user(user),
+            Which::User(user) if user.starts_with("msg:") => return,
+            Which::User(user) => Some(&**user),
+        };
+        self.cold
+            .grey_out(change.chat.as_deref(), user, change.since);
+    }
+
+    /// Greys out what `chat` just greyed out, where its messages are merged
+    /// with others'. Those in memory are shared again: only what is on disk
+    /// is left.
+    pub(crate) fn greyed_out_in(&mut self, chat: &str, change: &GreyedOut) {
+        let mut change = change.clone().within(chat);
+        if let Which::Message { id, in_memory, .. } = &mut change.what {
+            let has = |m: &Arc<Message>| m.id.as_ref() == Some(id);
+            *in_memory = self.messages.iter().any(has);
         }
+        self.grey_out_on_disk(&change);
         self.messages_greyed_out(change);
     }
 

@@ -27,6 +27,7 @@
 //!   shows a placeholder line per message. Nothing here panics on bad
 //!   data.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -264,27 +265,109 @@ impl Drop for PoolState {
 // Changes to cold messages
 // ---------------------------------------------------------------------
 
+/// The cold messages numbered below `before`, of those sent since `since`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Reach {
+    before: u64,
+    since: Option<DateTime<Local>>,
+}
+
+impl Reach {
+    fn has(&self, number: u64, msg: &Message) -> bool {
+        number < self.before && self.since.is_none_or(|since| msg.time >= since)
+    }
+
+    /// Adds this to `all`, in place of what it covers. It is never lower
+    /// than those before it, as numbers only go up.
+    fn add_to(self, all: &mut Vec<Self>) {
+        all.retain(|old| old.since < self.since);
+        if all.last().is_none_or(|old| old.before < self.before) {
+            all.push(self);
+        }
+    }
+}
+
+/// What timeouts, bans and cleared chats greyed out.
+#[derive(Debug, Clone, Default)]
+struct GreyedOut {
+    /// `Channel::disableAllMessages`: every message there, except system
+    /// lines and whispers.
+    all: Vec<Reach>,
+    /// By [`Message::timeout_key`]: the user's messages there (timeouts and
+    /// bans).
+    users: HashMap<Box<str>, Vec<Reach>>,
+}
+
+impl GreyedOut {
+    fn is_empty(&self) -> bool {
+        self.all.is_empty() && self.users.is_empty()
+    }
+
+    fn has(&self, number: u64, msg: &Message) -> bool {
+        let reached = |all: &[Reach]| all.iter().any(|reach| reach.has(number, msg));
+        let user = || {
+            let key = msg.timeout_key().filter(|_| !self.users.is_empty())?;
+            self.users.get(key).filter(|_| msg.goes_with_its_sender())
+        };
+        (reached(&self.all) && msg.goes_with_its_chat()) || user().is_some_and(|all| reached(all))
+    }
+
+    /// Drops what reaches only messages numbered below `first`.
+    fn sweep(&mut self, first: u64) {
+        self.all.retain(|reach| reach.before > first);
+        self.users.retain(|_, all| {
+            all.retain(|reach| reach.before > first);
+            !all.is_empty()
+        });
+    }
+}
+
 /// Timeouts, cleared chats and deletions that reached cold messages.
 /// Cold messages are numbered in the order they left the hot window; a
 /// change applies to the ones that were cold when it happened.
 #[derive(Debug, Clone, Default)]
 struct Overlay {
-    /// `Channel::disableAllMessages`: cold messages numbered below this
-    /// are greyed out, except system lines and whispers.
-    all_before: u64,
-    /// By [`Message::timeout_key`]: the user's cold messages numbered
-    /// below this are greyed out (timeouts and bans).
-    users: HashMap<Box<str>, u64>,
-    /// When `users` is next swept of entries whose messages are gone.
+    /// In the channel itself.
+    here: GreyedOut,
+    /// In the chats whose messages the channel shows with others' (`/mentions`
+    /// and merged splits), by [`chat_key`].
+    chats: HashMap<Box<str>, GreyedOut>,
+    /// The users in `here` and `chats`, and how many there are when those
+    /// are next swept of messages that are gone.
+    users: usize,
     sweep_users_at: usize,
     /// Ids of deleted messages that weren't in the hot window, oldest
     /// first.
     deleted: VecDeque<MessageId>,
 }
 
+/// The chat `name` as [`Overlay::chats`] has it.
+fn chat_key(name: &str) -> Cow<'_, str> {
+    let name = name.trim_start_matches('#');
+    match name.bytes().any(|b| b.is_ascii_uppercase()) {
+        true => name.to_ascii_lowercase().into(),
+        false => name.into(),
+    }
+}
+
 impl Overlay {
     fn is_empty(&self) -> bool {
-        self.all_before == 0 && self.users.is_empty() && self.deleted.is_empty()
+        self.here.is_empty() && self.chats.is_empty() && self.deleted.is_empty()
+    }
+
+    fn grey_out(&mut self, chat: Option<&str>, user: Option<&str>, reach: Reach) {
+        let greyed_out = match chat {
+            Some(chat) => self.chats.entry(chat_key(chat).into()).or_default(),
+            None => &mut self.here,
+        };
+        match user {
+            None => reach.add_to(&mut greyed_out.all),
+            Some(user) => {
+                let all = greyed_out.users.entry(user.into()).or_default();
+                self.users += usize::from(all.is_empty());
+                reach.add_to(all);
+            }
+        }
     }
 
     /// Whether message `number` looks different because of a change.
@@ -292,18 +375,13 @@ impl Overlay {
         let deleted = !msg.deleted
             && !self.deleted.is_empty()
             && msg.id.as_ref().is_some_and(|id| self.deleted.contains(id));
-        let whisper = msg.rare.whisper_to.is_some();
-        let disabled = !msg.disabled
-            && (deleted
-                || (number < self.all_before && msg.kind != MessageKind::System && !whisper)
-                || (!msg.moderation_action
-                    && !whisper
-                    && !self.users.is_empty()
-                    && msg
-                        .timeout_key()
-                        .and_then(|user| self.users.get(user))
-                        .is_some_and(|&before| number < before)));
-        (disabled, deleted)
+        let in_chat = || {
+            let chats = Some(&self.chats).filter(|chats| !chats.is_empty())?;
+            chats.get(&*chat_key(&msg.channel))
+        };
+        let greyed_out =
+            || self.here.has(number, msg) || in_chat().is_some_and(|chat| chat.has(number, msg));
+        (!msg.disabled && (deleted || greyed_out()), deleted)
     }
 
     fn apply_shared(&self, number: u64, msg: &mut Arc<Message>) {
@@ -313,6 +391,34 @@ impl Overlay {
             msg.disabled |= disabled;
             msg.deleted |= deleted;
         }
+    }
+
+    /// Drops what is about messages that are all gone, once in a while:
+    /// `kept` are those that aren't.
+    fn sweep(&mut self, kept: Range<u64>) {
+        if kept.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        self.here.all.retain(|reach| reach.before > kept.start);
+        if self.users + self.chats.len() < self.sweep_users_at.max(64) {
+            return;
+        }
+        self.here.sweep(kept.start);
+        self.chats.retain(|_, chat| {
+            chat.sweep(kept.start);
+            !chat.is_empty()
+        });
+        let in_chats: usize = self.chats.values().map(|chat| chat.users.len()).sum();
+        self.users = self.here.users.len() + in_chats;
+        self.sweep_users_at = (self.users + self.chats.len()) * 2;
+    }
+
+    /// About how many bytes this takes.
+    fn memory(&self) -> usize {
+        self.chats.len() * std::mem::size_of::<GreyedOut>()
+            + self.users * (64 + std::mem::size_of::<Reach>())
+            + self.deleted.len() * std::mem::size_of::<MessageId>()
     }
 }
 
@@ -538,27 +644,12 @@ impl ColdLog {
                 encode(msg, &mut self.pending, &mut tables);
             }
         }
-        self.sweep_overlay();
+        self.overlay.sweep(self.first..self.end);
     }
 
     /// Forgets every message. Numbers go on from where they were.
     pub fn clear(&mut self) {
         self.drop_front(self.len());
-    }
-
-    /// Drops overlay entries whose messages are all gone.
-    fn sweep_overlay(&mut self) {
-        let o = &mut self.overlay;
-        if o.all_before <= self.first {
-            o.all_before = 0;
-        }
-        if self.first == self.end {
-            o.users.clear();
-            o.deleted.clear();
-        } else if o.users.len() >= o.sweep_users_at.max(64) {
-            o.users.retain(|_, before| *before > self.first);
-            o.sweep_users_at = o.users.len() * 2;
-        }
     }
 
     fn overlay_changed(&mut self) {
@@ -572,35 +663,24 @@ impl ColdLog {
         self.changes
     }
 
-    /// `Channel::disableAllMessages` for the cold messages.
-    pub fn disable_all(&mut self) {
+    /// Greys out the cold messages of `user`, a [`Message::timeout_key`] (a
+    /// timeout or ban), or everyone's (`Channel::disableAllMessages`): in a
+    /// channel that shows more than one chat only those from `chat`, and
+    /// with `since` only what was sent from then on.
+    pub fn grey_out(
+        &mut self,
+        chat: Option<&str>,
+        user: Option<&str>,
+        since: Option<DateTime<Local>>,
+    ) {
         if self.is_empty() {
             return;
         }
-        self.overlay.all_before = self.end;
-        for msg in &mut self.tail {
-            if msg.kind != MessageKind::System && msg.rare.whisper_to.is_none() && !msg.disabled {
-                Arc::make_mut(msg).disabled = true;
-            }
-        }
-        self.overlay_changed();
-    }
-
-    /// Greys out the cold messages of `user`, a [`Message::timeout_key`]
-    /// (a timeout or ban).
-    pub fn disable_user(&mut self, user: &str) {
-        if self.is_empty() {
-            return;
-        }
-        self.overlay.users.insert(user.into(), self.end);
-        for msg in &mut self.tail {
-            if msg.timeout_key() == Some(user)
-                && !msg.moderation_action
-                && msg.rare.whisper_to.is_none()
-                && !msg.disabled
-            {
-                Arc::make_mut(msg).disabled = true;
-            }
+        let before = self.end;
+        self.overlay.grey_out(chat, user, Reach { before, since });
+        let tail_start = self.tail_start();
+        for (number, msg) in (tail_start..).zip(&mut self.tail) {
+            self.overlay.apply_shared(number, msg);
         }
         self.overlay_changed();
     }
@@ -839,8 +919,7 @@ impl ColdLog {
             + self.blocks.len() * (std::mem::size_of::<Block>() + 16)
             + self.pending.capacity()
             + self.tail.capacity() * std::mem::size_of::<Arc<Message>>()
-            + self.overlay.users.len() * 48
-            + self.overlay.deleted.len() * std::mem::size_of::<MessageId>()
+            + self.overlay.memory()
     }
 }
 
@@ -1044,7 +1123,7 @@ pub(crate) mod tests {
             log.push(numbered(i));
         }
         assert!(!log.get(0).unwrap().disabled);
-        log.disable_user("even");
+        log.grey_out(None, Some("even"), None);
         assert!(log.get(0).unwrap().disabled);
         assert!(!log.get(1).unwrap().disabled);
         // In the tail too.
@@ -1067,7 +1146,7 @@ pub(crate) mod tests {
         assert!(found.deleted);
         assert!(log.get(1999).unwrap().deleted);
 
-        log.disable_all();
+        log.grey_out(None, None, None);
         let mut enabled = 0;
         log.for_each(0..2000, &mut |_, m| enabled += usize::from(!m.disabled));
         assert_eq!(enabled, 0);
@@ -1077,6 +1156,136 @@ pub(crate) mod tests {
         // Once the messages are gone, so are the notes about them.
         log.drop_front(2001);
         assert!(log.overlay.is_empty());
+    }
+
+    fn second(n: i64) -> Option<DateTime<Local>> {
+        Some(DateTime::from_timestamp(n, 0)?.into())
+    }
+
+    /// The numbers of the messages `log` shows greyed out.
+    fn greyed_out(log: &ColdLog) -> Vec<u64> {
+        let mut out = Vec::new();
+        log.for_each(log.range(), &mut |n, m| out.extend(m.disabled.then_some(n)));
+        out
+    }
+
+    #[test]
+    fn chats_shown_together_are_told_apart() {
+        let pool = test_pool("chats");
+        let mut log = log(&pool);
+        // Two users in each of two chats: "one" has 0, 1, 4, 5, ...
+        let push = |log: &mut ColdLog, i: usize| {
+            let mut m = Arc::unwrap_or_clone(numbered(i));
+            m.channel = intern::str(["#one", "youtube:UCtwo"][i / 2 % 2]);
+            m.time = second(i as i64).unwrap();
+            let user = m.sender.login.clone();
+            m.set_user_id(user.as_deref());
+            log.push(Arc::new(m));
+        };
+        for i in 0..1000 {
+            push(&mut log, i);
+        }
+        assert!(log.blocks.len() > 2 && !log.tail.is_empty());
+        log.grey_out(Some("One"), Some("even"), None);
+        let mut expected: Vec<u64> = (0..1000).filter(|i| i % 4 == 0).collect();
+        assert_eq!(greyed_out(&log), expected);
+        // Only what the chat still had: from 900 on.
+        log.grey_out(Some("youtube:UCtwo"), Some("odd"), second(900));
+        expected.extend((900..1000).filter(|i| i % 4 == 3));
+        expected.sort_unstable();
+        assert_eq!(greyed_out(&log), expected);
+        // Later messages stay as they are.
+        for i in 1000..1100 {
+            push(&mut log, i);
+        }
+        assert_eq!(greyed_out(&log), expected);
+        // A second timeout has no say in what the first one did.
+        log.grey_out(Some("youtube:UCtwo"), Some("odd"), second(1050));
+        expected.extend((1050..1100).filter(|i| i % 4 == 3));
+        assert_eq!(greyed_out(&log), expected);
+        log.grey_out(Some("youtube:UCtwo"), None, second(1050));
+        expected.extend((1050..1100).filter(|i| i % 4 == 2));
+        expected.sort_unstable();
+        assert_eq!(greyed_out(&log), expected);
+    }
+
+    #[test]
+    fn a_cleared_chat_spares_the_same_lines_on_disk_as_in_memory() {
+        let lines = || {
+            let mut whisper = chat("odd", "w", "psst");
+            whisper.set_whisper_to(Some("me"));
+            let mut redeemed = Message::system("odd redeemed Hydrate 500");
+            redeemed.words.clear();
+            redeemed.set_header(Some(crate::message::Header {
+                kind: crate::message::HeaderKind::ChannelPointReward,
+                words: Vec::new(),
+                reward: None,
+            }));
+            assert!(redeemed.is_redemption_line());
+            [
+                chat("odd", "c", "hi"),
+                Message::system("x"),
+                whisper,
+                redeemed,
+            ]
+        };
+        let greyed_out = |hot: usize| {
+            let mut c = channel("spared", 1000, hot);
+            lines().into_iter().for_each(|m| c.push(m));
+            assert_eq!(c.cold().is_empty(), hot > 1);
+            // The last one is in memory either way.
+            c.push(Message::system("end"));
+            c.disable_all_messages();
+            let mut out = Vec::new();
+            c.for_each_message(&mut |m| out.push(m.disabled));
+            out
+        };
+        assert_eq!(greyed_out(100), [true, false, false, true, false]);
+        assert_eq!(greyed_out(1), greyed_out(100));
+    }
+
+    #[test]
+    fn notes_about_many_users_go_with_their_messages() {
+        let pool = test_pool("notes");
+        let mut log = log(&pool);
+        for i in 0..5000 {
+            log.push(numbered(i));
+            let chat = format!("chat{}", i % 7);
+            // Someone new each time, and someone who comes back.
+            log.grey_out(Some(&chat), Some(&format!("user{i}")), None);
+            log.grey_out(Some(&chat), Some("again"), None);
+            log.grey_out(Some(&chat), None, None);
+            if i >= 100 {
+                log.drop_front(1);
+            }
+        }
+        let overlay = &log.overlay;
+        assert_eq!(overlay.chats.len(), 7);
+        let users = overlay.chats.values().map(|chat| chat.users.len());
+        assert_eq!(users.sum::<usize>(), overlay.users);
+        assert!(overlay.users < 300, "{}", overlay.users);
+        let again = overlay.chats.values().map(|chat| &chat.users["again"]);
+        assert!(again.into_iter().all(|all| all.len() == 1));
+        log.clear();
+        assert!(log.overlay.is_empty());
+        assert_eq!(log.overlay.users, 0);
+    }
+
+    #[test]
+    fn repeated_changes_leave_only_what_still_says_something() {
+        let reach = |before, since| Reach { before, since };
+        let mut all = Vec::new();
+        let mut add = |new: Reach| {
+            new.add_to(&mut all);
+            all.clone()
+        };
+        assert_eq!(add(reach(5, second(1))), [reach(5, second(1))]);
+        assert_eq!(add(reach(5, second(2))), [reach(5, second(1))], "says less");
+        assert_eq!(add(reach(6, second(1))), [reach(6, second(1))], "says more");
+        let both = [reach(6, second(1)), reach(8, second(3))];
+        assert_eq!(add(reach(8, second(3))), both);
+        assert_eq!(add(reach(8, None)), [reach(8, None)], "says it all");
+        assert_eq!(add(reach(8, second(9))), [reach(8, None)]);
     }
 
     #[test]
