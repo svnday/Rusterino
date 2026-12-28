@@ -10,55 +10,58 @@ in the next stable release.
 
 ## Unreleased
 
-- **Less CPU with many busy chats** (GPUI): messages in tabs you aren't looking
-  at redrew the whole window, more than 10 times a second with many busy chats.
-  Now they do so once a second at most, and a tab you open is up to date at
-  once. Their mentions, highlight sounds and tab colors can come up to a second
-  later than before.
+## 0.4.2
+
+Mostly bug fixes, about 90 of them. The ones that matter most come first.
+
+**One change to know about:** two different hotkeys on the same keys, such as
+one for the window and one for the split, now run neither, as in Chatterino.
+Before, both ran. If a hotkey stopped working, give it other keys in Settings >
+Hotkeys.
+
 - **Damaged files no longer start you over** (both renderers): when the file
   with your settings, tabs, commands or user notes was damaged, for example by a
   power cut, Rusterino started with an empty one and later wrote over the
-  backups. Now it takes the newest good backup, tells you, and keeps the damaged
-  file next to it. A file that another program holds no longer uses up the
-  backups, a file that is a link stays one, and a power cut can't damage your
-  saved YouTube or Kick sign-in any more.
-- **Cancel in the settings only takes back what you did there** (both
-  renderers): it also undid what had changed in the main window meanwhile, such
-  as `/hide`, highlights from `/importchatty` or the color of a renamed tab
-  group.
-- **Your hotkeys work everywhere** (both renderers): the message box, user cards
-  and reply windows kept their built-in keys, whatever Settings > Hotkeys said.
-  They follow your hotkeys now, with the ones that came over from Chatterino.
-  Hotkeys with a sign that needs Shift, such as `Shift+|`, never ran and do now,
-  and moderation mode's hotkey works in Kick and YouTube chats too.
-- **More hotkey fixes in the legacy renderer** (egui): new keys for search,
-  settings and zoom had no effect, hotkeys of two key presses did nothing, and
-  one like Alt+X also typed its letter.
-- **Typing goes where you expect** (both renderers): back in a tab with several
-  splits, the split you used last has the keys. After Whisper, Mention or Reply
-  in a user card, search or reply window, you type in the message box that got
-  the text. Before, the rest of a whisper could go to the chat you were looking
-  at. Changing a split's channel ends a reply you had begun, so your next
-  message isn't sent as a reply to the old chat.
-- **Typing in the legacy renderer** (egui): a chat opened from a user card, a
-  search or a link has the keys, and the wheel over the tabs of another window
-  no longer takes them away.
-- **Zoom** (both renderers): Ctrl+wheel zooms over a chat, a user card, a search
-  and the settings, as in Chatterino, and zooming with the wheel or Ctrl and +,
-  - or 0 is kept when you close the app.
-- **Zoom reaches the rest** (GPUI): moderation buttons, client icons, the
-  message box, and the emotes and badges in the overlay grow with it. The wheel
-  no longer scrolls the overlay away from the newest messages.
-- **Chats keep following new messages** (egui): zooming in or making a window or
-  split smaller could stop that.
-- **Nicknames show in chat** (both renderers): the ones from Settings >
-  Nicknames, or brought over from Chatterino, never did. They replace the name
-  in front of messages and in replies, and the search finds messages by them.
-- **Merged splits** (both renderers): replying to, deleting or moderating an
-  older message could act on the wrong chat, and with a long scrollback a late
+  damaged file and the backups of your settings. Now it takes the newest good
+  backup, tells you, and keeps the damaged file next to it. Tabs, commands and
+  user notes have backups from this version on, as the settings already had. A
+  file that another program holds no longer uses up the backups, a file that is
+  a link stays one, and a power cut can't damage your saved YouTube or Kick
+  sign-in any more.
+- **Typing goes where you expect** (both renderers): after Whisper, Mention or
+  Reply in a user card, or Mention in a search or reply window, you type in the
+  message box that got the text. Before, the rest of a whisper could go to the
+  chat you were looking at. Back in a tab with several splits, the split you
+  used last has the keys. Changing a split's channel ends a reply you had begun,
+  so your next message isn't sent as a reply to the old chat.
+- **Your hotkeys work in more places** (both renderers): the message box, user
+  cards and reply windows kept most of their built-in keys, whatever Settings >
+  Hotkeys said. They follow your hotkeys now, with the ones that came over from
+  Chatterino. Hotkeys with a sign that needs Shift, such as `Shift+|`, often
+  didn't run, and those of two key presses, such as `Ctrl+K, T`, never did. Both
+  work now, and moderation mode's hotkey works in Kick and YouTube chats too.
+  Not yet: undo, redo and searching your sent messages in GPUI's message box,
+  and scrolling by hotkey in the legacy renderer.
+- **Ctrl+Enter** (GPUI) sends a message and keeps it in the box, as in
+  Chatterino, and Shift+Enter sends it like Enter. Neither did anything before.
+- **Merged splits** (both renderers): with a long scrollback, Reply did nothing
+  on older messages, older YouTube messages couldn't be deleted, and a late
   message could get lost or show twice. The split now also shows the pinned
   message (egui), polls and predictions, and mods can open the room modes, of
   the chat it sends to.
+- **Less CPU with many busy chats** (GPUI): messages in tabs you aren't looking
+  at redrew the whole window, more than 10 times a second with many busy chats.
+  Now they do so once a second at most, except while a user card, search or
+  similar window is open. A tab you open is up to date at once. Mentions,
+  highlight sounds and tab colors from the other tabs can come up to a second
+  later than before.
+- **Emotes come back** (both renderers): closing a channel and opening it again
+  left its BTTV, FFZ and 7TV emotes as plain text.
+- **Nicknames show in chat** (both renderers): the ones from Settings >
+  Nicknames, or brought over from Chatterino, never did. They replace the name
+  in front of messages and in replies, and the search finds messages by them.
+- **Cancel in the settings** (both renderers) no longer undoes what `/hide`,
+  `/importchatty` or renaming a tab group changed while the settings were open.
 - **YouTube chats** (both renderers): after a connection problem, "Can't reach
   the YouTube chat right now" stayed as the last word although the chat worked
   again, and later problems weren't mentioned. A scheduled stream opened by its
@@ -74,58 +77,77 @@ in the next stable release.
 - **Names in Kick and YouTube chats** (both renderers): completing a name after
   `@` offered the streamer as `kick:name`, which mentions nobody. Channel names
   in filters, in the search's `in:` and in the list of logged channels now match
-  those chats by their plain name, so filters from Chatterino7 work. Highlights
-  imported for one Twitch chat stay in it, also when a Kick chat has the same
-  name.
-- **Emotes come back** (both renderers): closing a channel and opening it again
-  left its BTTV, FFZ and 7TV emotes as plain text.
+  those chats by the name in their link, such as `xqc` or `@handle`, so filters
+  from Chatterino7 work. Highlights imported for one Twitch chat stay in it,
+  also when a Kick chat has the same name.
 - **Mentions tab** (both renderers): messages that were deleted, or whose author
   was timed out, are greyed out or hidden there as in the chat.
 - **Tabs in the background** (both renderers) are only marked for messages that
   pass their split's filters.
 - **Your own commands** (both renderers) can use `{stream.game}` and
-  `{stream.title}`, and commands and buttons that pin a message come over from
-  Chatterino.
-- **Selecting text** (both renderers): a selection no longer jumps to other
-  messages when the one it ends at changes, such as a timeout that becomes "(2
-  times)".
+  `{stream.title}`. Commands and buttons that send a text and pin it, such as
+  `/pin Please read the rules`, come over from Chatterino too: click **Import
+  settings from Chatterino** in Settings > General again to add them.
+- **Moderation mode** (GPUI): while you have no moderation buttons, its button
+  above the chat now opens the settings for them. Before, a click seemed to do
+  nothing.
+- **Zoom** (both renderers): Ctrl+wheel zooms over a chat, a user card, a search
+  and the settings, as in Chatterino. The zoom you set with the wheel or the
+  keyboard is kept when you close the app.
+- **Zoom reaches more** (GPUI): moderation buttons and client icons grow with
+  it, and the message box can get taller. Emotes and badges in the overlay grow
+  with the overlay's own zoom, and the wheel no longer scrolls the overlay away
+  from the newest messages.
+- **Emote list** (both renderers): the wheel scrolls the list of emotes and
+  names. Before, it jumped back to the picked one (egui) or scrolled the chat
+  behind it (GPUI).
+- **Menus and emote picker** (GPUI): menus in a short window are no longer cut
+  off by the title bar, and the emote picker fits into a low split.
+- **Long messages in the message box** (GPUI): their first lines were cut off.
+  The box scrolls to the cursor now.
+- **Selecting text** (both renderers): a selection stays where it is when the
+  message it ends at changes, such as a timeout that becomes "(2 times)".
+  Before, it took all the messages above (GPUI) or lost that line (egui).
 - **Selecting text** (GPUI): it often failed while another split showed an
   animated emote, and in search results, user cards and reply windows it could
   pick another message. A double click in a text field selects the word, and a
-  triple click on a message only the message.
-- **Selecting text in merged splits** (egui) left out lines of the other chat,
-  or took hundreds of lines above.
-- **Search results, user cards and reply windows** (GPUI) have "Go to message",
-  and a search over several chats says which chat each result is from. "Go to
-  message" also finds older messages of a chat with a long scrollback (both
-  renderers).
+  triple click on a message leaves out the time and the name, except where the
+  chat's name stands in front, such as in Mentions.
+- **"Go to message"** (GPUI) is now in the menu of messages in search results,
+  user cards and reply windows. In a search or reply window it takes the place
+  of "Reply to message", as in Chatterino. From these windows it also finds
+  older messages of a chat with a long scrollback (both renderers).
+- **Searching several chats** (GPUI) says which chat each result is from.
 - **Tab groups**: a new group with one chat disappeared as soon as you closed
-  another tab, and could take over the color of an old group with the same name
-  (both renderers). Dragging an open group by its header did nothing, and its
-  pinned chats came back by themselves while a popup window was open (GPUI).
-- **Only show live tabs**: Ctrl+1 to 9 open the tab you count in the tab bar,
-  also when the open tab is offline (both renderers). Hotkeys and closing a tab
-  no longer land on hidden tabs, "Close Group" leaves the group's hidden chats
-  open, and a click on a tab no longer moves or groups it (GPUI).
+  another tab, and could take over the color you had picked for an old group
+  with the same name. "Lock Tab Layout" now also holds for the chats in a group
+  (both renderers). Dragging an open group by its header did nothing, and pinned
+  chats you had hidden with a group's arrow came back by themselves while a
+  popup window was open (GPUI).
+- **Only show live tabs**: Ctrl+1 to 8 open the tab you count in the tab bar
+  (each chat of a group counts) and Ctrl+9 the last one, also when the open tab
+  is offline (both renderers). Ctrl+Tab and closing a tab no longer land on
+  hidden tabs, "Close Group" leaves the group's hidden chats open, and a click
+  on a tab no longer moves or groups it (GPUI).
 - **Several windows** (GPUI): the channel picker, the quick switcher and new
   splits stay in the window and tab you used, and Ctrl+U hides the tabs of that
   window only.
 - **Closing Rusterino** also closes overlays that were still open (GPUI), and
   closing it while it asks about switching the renderer no longer counts as a
   yes (both renderers).
-- **Starting twice in a row** opened the second window with the legacy renderer
-  (both renderers).
-- **Emote list, menus and picker** (GPUI): the wheel scrolls the list of emotes
-  and names without jumping back to the picked one, menus in a short window are
-  no longer cut off by the title bar, and the emote picker fits into a low
-  split.
-- **Long messages in the message box** (GPUI): their first lines were cut off.
-  The box scrolls to the cursor now.
+- **Starting Rusterino a second time before its first window was open** (GPUI)
+  opened the second one with the legacy renderer.
 - **Chats docked over the browser** (both renderers) can't be closed or split by
-  a menu or hotkey any more, which left a window that didn't follow the channel,
-  as in Chatterino.
-- **Logging in again** with the same account takes effect at once, not only
-  after a restart (egui).
+  a menu or hotkey any more, as in Chatterino. Closing one left an empty window
+  that no longer followed the browser's channel.
+- **Legacy renderer** (egui): after changing the tab, you had to click in the
+  chat before you could type. New keys for search, settings and zoom had no
+  effect, and a hotkey like Alt+X also typed its letter. A chat opened from a
+  user card, a search or a link has the keys once its window is in front.
+  Zooming in, or making a window or split smaller, could stop a chat from
+  following new messages. Selecting text in merged splits left out lines of the
+  other chat, or took hundreds of lines above. Logging in again with the same
+  account takes effect at once, not only after a restart.
 
 ## 0.4.1
 
