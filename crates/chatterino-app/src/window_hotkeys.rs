@@ -6,13 +6,13 @@ use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys};
 use eframe::egui;
 
 pub use chatterino_session::hotkeys::{SPLIT_ACTIONS, WindowAction};
-use chatterino_session::hotkeys::{Sequence, of_categories};
+use chatterino_session::hotkeys::{Sequence, of_window};
 
 use crate::settings_dialog::hotkeys::take_presses;
 
 /// The window and split hotkeys this renderer can do.
 pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
-    of_categories(hotkeys, &[Category::Window, Category::Split])
+    of_window(hotkeys)
         .into_iter()
         .filter(|h| match h.category {
             Category::Window => matches!(

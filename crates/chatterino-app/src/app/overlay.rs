@@ -109,7 +109,7 @@ impl ChatterinoApp {
         if rules::knows_activation(level) {
             return;
         }
-        self.session.settings.set(
+        self.session.settings.set_for_good(
             &keys::OVERLAY_KNOWLEDGE_LEVEL,
             rules::acquire_activation(level),
         );

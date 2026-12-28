@@ -69,6 +69,7 @@ use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, Theme, available_themes};
 use chatterino_session::commands::{self, CommandHost, Commands};
 use chatterino_session::merged::{self, MergedChats, shown_channel_name};
+use chatterino_session::pinned::chat_height_under_banners;
 use chatterino_session::split_filters::{FilterRules, HiddenEverywhere};
 use chatterino_session::split_menu::split_channel_name;
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
@@ -935,7 +936,9 @@ impl ChatWindow {
 
     /// `Settings: Renderer` back to egui, then the app starts again.
     fn switch_to_egui(&mut self, cx: &mut Context<Self>) {
-        self.session.settings.set(&keys::RENDERER, Renderer::Egui);
+        self.session
+            .settings
+            .set_for_good(&keys::RENDERER, Renderer::Egui);
         self.session.save_layout();
         // Restarting with the setting unsaved would come right back here.
         if self.session.settings.save() == SaveResult::Failed {
@@ -1027,6 +1030,24 @@ impl ChatWindow {
                 .top(self.slide_offset(id)),
             )
             .into_any_element()
+    }
+
+    /// The pinned message and the polls between a split's header and its
+    /// chat. They scroll where they don't fit.
+    fn banners(&self, split: &Split, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let mut banners: Vec<Div> = self.pinned_banner(split, cx).into_iter().collect();
+        banners.extend(self.poll_banners(split, cx));
+        (!banners.is_empty()).then(|| {
+            div()
+                .id(("banners", split.id))
+                .min_h_0()
+                // Gives way before the message box does.
+                .flex_shrink(1000.0)
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .children(banners)
+        })
     }
 
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
@@ -1133,10 +1154,16 @@ impl ChatWindow {
         // The emote picker lies over the bottom of the chat, above the
         // reply line and the input, while the chat has the room.
         let picker = self.emote_picker(split.id, cx);
+        let banners = self.banners(split, cx);
+        let chat_min_height = banners.as_ref().map_or(0.0, |_| {
+            let zoom = self.style.zoom;
+            let shared = rect.h - header::header_height(zoom) - INPUT_HEIGHT;
+            chat_height_under_banners(shared, zoom)
+        });
         let chat = div()
             .relative()
             .flex_1()
-            .min_h_0()
+            .min_h(px(chat_min_height))
             .w_full()
             .child(chat)
             .children(self.slide_watch(split.id))
@@ -1165,8 +1192,7 @@ impl ChatWindow {
                 move |this, paths: &gpui::ExternalPaths, _, cx| this.files_dropped(id, paths, cx)
             }))
             .child(header)
-            .children(self.pinned_banner(split, cx))
-            .children(self.poll_banners(split, cx))
+            .children(banners)
             .child(chat)
             .children(reply_bar)
             .child(input)

@@ -143,6 +143,21 @@ pub fn short_name(key: &str) -> &str {
     split_key(key).1
 }
 
+/// What people may call a chat of another site: its key or its name there. A
+/// Kick chat goes by its link, which has a "-" for each "_" of the name.
+pub fn names_of(key: &str) -> Vec<String> {
+    let (platform, name) = split_key(key);
+    let mut names = vec![key.to_owned(), name.to_owned()];
+    if platform == Platform::Kick {
+        for (from, to) in [("-", "_"), ("_", "-")] {
+            if name.contains(from) {
+                names.extend([key.replace(from, to), name.replace(from, to)]);
+            }
+        }
+    }
+    names
+}
+
 /// How chat lines name the chat they are from: `#forsen`, or without the
 /// `#` on sites that don't write it.
 pub fn tag(key: &str) -> String {

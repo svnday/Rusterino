@@ -207,10 +207,12 @@ impl Session {
                 let (mut settings, err) = Settings::load(&dir);
                 if let Some(err) = err {
                     tracing::warn!("settings.json: {err}");
-                } else if let Ok(paths) = Paths::new(None) {
-                    crate::import::on_first_start(&paths, &mut settings);
+                } else {
+                    if let Ok(paths) = Paths::new(None) {
+                        crate::import::on_first_start(&paths, &mut settings);
+                    }
+                    crate::import::update_imported(&mut settings);
                 }
-                crate::import::update_imported(&mut settings);
                 settings
             }
             None => Settings::in_memory(),

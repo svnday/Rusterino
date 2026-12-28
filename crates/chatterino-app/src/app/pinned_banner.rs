@@ -7,7 +7,9 @@
 use std::sync::LazyLock;
 
 use chatterino_core::layout::SplitId;
-use chatterino_session::pinned::{PinMenuPick, UNPIN_AFTER, banner_text};
+use chatterino_session::pinned::{
+    PinMenuPick, UNPIN_AFTER, banner_text, chat_height_under_banners,
+};
 use eframe::egui::{self, Color32, RichText, vec2};
 
 use super::ChatterinoApp;
@@ -58,20 +60,44 @@ impl ChatterinoApp {
             .clicked()
     }
 
-    /// Draws the banner at the top of `rect` and returns its height; 0
-    /// when it doesn't show.
-    pub(super) fn pinned_banner_ui(
+    /// Draws the pinned message and the polls at the top of `rect`, which
+    /// they share with the chat, and returns their height. They scroll
+    /// where they don't fit.
+    pub(super) fn banners_ui(
         &mut self,
         ui: &mut egui::Ui,
         split: SplitId,
         channel: &str,
         rect: egui::Rect,
     ) -> f32 {
-        if !self.pinned_banners.get(&split).is_some_and(|b| b.visible()) {
+        let room = rect.height() - chat_height_under_banners(rect.height(), 1.0);
+        if room <= 0.0 {
             return 0.0;
         }
+        let area = egui::Rect::from_min_size(rect.min, vec2(rect.width(), room));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .id_salt(("banners", split)),
+        );
+        let banners = egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .min_scrolled_height(0.0)
+            .show(&mut child, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.pinned_banner_ui(ui, split, channel);
+                self.poll_banners_ui(ui, split, channel);
+            });
+        banners.inner_rect.height()
+    }
+
+    /// Draws the banner, if it shows.
+    fn pinned_banner_ui(&mut self, ui: &mut egui::Ui, split: SplitId, channel: &str) {
+        if !self.pinned_banners.get(&split).is_some_and(|b| b.visible()) {
+            return;
+        }
         let Some(pin) = self.session.services.pinned(channel).cloned() else {
-            return 0.0;
+            return;
         };
         let is_mod = self
             .session
@@ -83,17 +109,10 @@ impl ChatterinoApp {
         let footer = text.footer;
         let countdown = text.countdown;
         let mut pick = None;
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .id_salt(("pinned-banner", split)),
-        );
-        // A short split keeps its input box: the banner stays in `rect`.
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
         let frame = egui::Frame::new()
             .fill(rgba(colors.background))
             .inner_margin(egui::Margin::symmetric(8, 6));
-        let response = frame.show(&mut child, |ui| {
+        let response = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.0;
             // Header row: "Pinned by <user>" [⋮]
@@ -130,7 +149,7 @@ impl ChatterinoApp {
             // The message, up to `messageMaxHeight_` tall.
             egui::ScrollArea::vertical()
                 .id_salt(("pinned-message", split))
-                .max_height(MESSAGE_MAX_HEIGHT.min((rect.height() - 60.0).max(14.0)))
+                .max_height(MESSAGE_MAX_HEIGHT)
                 .show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(&text.message).size(14.5)).wrap());
                 });
@@ -146,10 +165,11 @@ impl ChatterinoApp {
         });
         let banner = response.response.rect;
         // `SplitBanner::paintEvent`'s top border and the bottom border.
-        let painter = ui.painter_at(rect);
+        let painter = ui.painter();
         let stroke = egui::Stroke::new(1.0, rgba(colors.border));
         painter.hline(banner.x_range(), banner.top() + 0.5, stroke);
         painter.hline(banner.x_range(), banner.bottom() + 0.5, stroke);
+        ui.add_space(1.0);
 
         match pick {
             Some(PinMenuPick::Unpin) => pin::unpin_current(self, channel),
@@ -161,6 +181,5 @@ impl ChatterinoApp {
             }
             None => {}
         }
-        (banner.height() + 1.0).min(rect.height().max(0.0))
     }
 }

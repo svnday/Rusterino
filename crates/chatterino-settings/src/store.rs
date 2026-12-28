@@ -152,6 +152,12 @@ impl Settings {
         change(self)
     }
 
+    /// [`Self::set`] that the settings dialog's Cancel doesn't undo, for what
+    /// is changed elsewhere while it may be open.
+    pub fn set_for_good<T: SettingValue + Clone>(&mut self, setting: &Setting<T>, value: T) {
+        self.change_for_good(|settings| settings.set(setting, value.clone()));
+    }
+
     /// Reads the settings file again, replacing every value.
     pub fn reload(&mut self) -> Result<(), LoadError> {
         let Some(path) = self.file.clone() else {

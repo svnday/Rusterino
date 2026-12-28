@@ -380,9 +380,27 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
         if fs::rename(from, to).is_ok() {
             return Ok(());
         }
+        allow_writing(to);
         std::thread::sleep(Duration::from_millis(25));
     }
     fs::rename(from, to)
+}
+
+/// Windows replaces no file that is marked read-only, as those that come from
+/// a CD or an archive can be.
+fn allow_writing(path: &Path) {
+    if !cfg!(windows) {
+        return;
+    }
+    let Ok(mut permissions) = fs::metadata(path).map(|file| file.permissions()) else {
+        return;
+    };
+    if permissions.readonly() {
+        // Only takes the mark off, on Windows.
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
 }
 
 /// Makes the file as it is now the newest backup, and drops the oldest one
@@ -736,6 +754,21 @@ mod tests {
         dir.save(3);
         assert_eq!(dir.names().len(), 3);
         assert_eq!(dir.read("file.json.bkp-1"), "2");
+    }
+
+    #[test]
+    fn a_read_only_file_is_saved_and_backed_up_too() {
+        let dir = Folder::new("read-only");
+        dir.save(0);
+        for value in 1..12 {
+            let mut permissions = fs::metadata(dir.path()).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(dir.path(), permissions).unwrap();
+            dir.save(value);
+            assert_eq!(dir.read("file.json"), value.to_string());
+            assert_eq!(dir.read("file.json.bkp-1"), (value - 1).to_string());
+        }
+        assert_eq!(dir.read("file.json.bkp-9"), "2");
     }
 
     #[test]

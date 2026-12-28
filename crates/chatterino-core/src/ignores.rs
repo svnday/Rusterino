@@ -189,6 +189,17 @@ pub struct IgnoreParams<'a> {
     pub is_broadcaster: bool,
 }
 
+/// Whether `text` tags `name`, which can be of several words. Both are in
+/// lowercase.
+fn tags_words(text: &str, name: &str) -> bool {
+    text.match_indices('@').any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let rest = text[at + 1..].strip_prefix(name);
+        before.is_none_or(char::is_whitespace)
+            && rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    })
+}
+
 impl IgnoreSettings {
     /// Whether `login` is hidden, or `text` tags a hidden user (`@name`).
     pub fn hides_user(&self, login: &str, text: &str) -> bool {
@@ -198,12 +209,18 @@ impl IgnoreSettings {
         if self.hidden_users.contains(&login.to_lowercase()) {
             return true;
         }
-        text.split_whitespace().any(|word| {
+        if !text.contains('@') {
+            return false;
+        }
+        let tags_one = text.split_whitespace().any(|word| {
             word.strip_prefix('@').is_some_and(|name| {
                 let name = name.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
                 self.hidden_users.contains(&name.to_lowercase())
             })
-        })
+        });
+        // Names on YouTube can have spaces.
+        let mut long = self.hidden_users.iter().filter(|name| name.contains(' '));
+        tags_one || long.any(|name| tags_words(&text.to_lowercase(), name))
     }
 
     /// `isIgnoredMessage`: a blocking phrase matches, or the sender is
@@ -554,5 +571,25 @@ mod hidden_tests {
         assert!(s.hides_user("Bob", "hi"));
         assert!(s.hides_user("alice", "hey @Bob, look"));
         assert!(!s.hides_user("alice", "hey bobby"));
+    }
+
+    #[test]
+    fn a_name_of_several_words_is_tagged_with_all_of_them() {
+        let s = IgnoreSettings {
+            hidden_users: ["bob smith".to_owned()].into(),
+            ..Default::default()
+        };
+        for text in ["@Bob Smith", "hey @bob smith, look", "@al @Bob Smith hi"] {
+            assert!(s.hides_user("alice", text), "{text}");
+        }
+        for text in [
+            "@bob",
+            "@bob smithers",
+            "bob smith",
+            "a@bob smith",
+            "@ bob smith",
+        ] {
+            assert!(!s.hides_user("alice", text), "{text}");
+        }
     }
 }
