@@ -115,6 +115,9 @@ struct SplitView {
     arrivals: arrival_flash::Arrivals,
     /// How the rows were marked when last measured.
     marks: Option<Marks>,
+    /// The height that the banners share with the chat, once laid out.
+    banner_room: std::rc::Rc<std::cell::Cell<Option<f32>>>,
+    pin_scroll: pinned::PinScroll,
 }
 
 struct Seen {
@@ -146,6 +149,8 @@ impl SplitView {
             wheel: Default::default(),
             arrivals: Default::default(),
             marks: None,
+            banner_room: Default::default(),
+            pin_scroll: Default::default(),
         }
     }
 
@@ -943,6 +948,7 @@ impl ChatWindow {
         // Restarting with the setting unsaved would come right back here.
         if self.session.settings.save() == SaveResult::Failed {
             tracing::error!("could not save the settings; not restarting");
+            self.stay_in_gpui();
             return;
         }
         match std::env::current_exe() {
@@ -953,13 +959,25 @@ impl ChatWindow {
                 command.env_remove(crate::RENDERER_ENV);
                 if let Err(err) = command.spawn() {
                     tracing::error!("could not restart: {err}");
+                    self.stay_in_gpui();
                     return;
                 }
                 self.app_quits();
                 cx.quit();
             }
-            Err(err) => tracing::error!("could not find the app to restart: {err}"),
+            Err(err) => {
+                tracing::error!("could not find the app to restart: {err}");
+                self.stay_in_gpui();
+            }
         }
+    }
+
+    /// Takes back a switch to egui that didn't work.
+    fn stay_in_gpui(&mut self) {
+        self.session
+            .settings
+            .set_for_good(&keys::RENDERER, Renderer::Gpui);
+        self.session.settings.save();
     }
 
     /// The list of a split's messages with the mouse handling around it.
@@ -1032,22 +1050,49 @@ impl ChatWindow {
             .into_any_element()
     }
 
-    /// The pinned message and the polls between a split's header and its
-    /// chat. They scroll where they don't fit.
-    fn banners(&self, split: &Split, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// What is between a split's header and its message box: the pinned
+    /// message and the polls, and the `chat` under them. The banners scroll
+    /// where they would leave the chat no room.
+    fn banners_and_chat(
+        &self,
+        split: &Split,
+        rect: Rect,
+        chat: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let shared = div().relative().flex_1().min_h_0().w_full();
+        let shared = shared.flex().flex_col();
         let mut banners: Vec<Div> = self.pinned_banner(split, cx).into_iter().collect();
         banners.extend(self.poll_banners(split, cx));
-        (!banners.is_empty()).then(|| {
-            div()
-                .id(("banners", split.id))
-                .min_h_0()
-                // Gives way before the message box does.
-                .flex_shrink(1000.0)
-                .flex()
-                .flex_col()
-                .overflow_y_scroll()
-                .children(banners)
-        })
+        let (false, Some(view)) = (banners.is_empty(), self.splits.get(&split.id)) else {
+            return shared.child(chat);
+        };
+        let zoom = self.style.zoom;
+        // How tall the message box is, is only known once it is laid out: a
+        // guess until then.
+        let room = view.banner_room.get();
+        let room = room.unwrap_or(rect.h - header::header_height(zoom) - INPUT_HEIGHT);
+        let last = view.banner_room.clone();
+        let measure = gpui::canvas(
+            move |bounds, window, _| {
+                let height = f32::from(bounds.size.height);
+                if last.replace(Some(height)) != Some(height) {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let banners = div()
+            .id(("banners", split.id))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .children(banners);
+        shared
+            .child(measure.absolute().inset_0())
+            .child(banners)
+            .child(chat.min_h(px(chat_height_under_banners(room, zoom))))
     }
 
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
@@ -1154,16 +1199,10 @@ impl ChatWindow {
         // The emote picker lies over the bottom of the chat, above the
         // reply line and the input, while the chat has the room.
         let picker = self.emote_picker(split.id, cx);
-        let banners = self.banners(split, cx);
-        let chat_min_height = banners.as_ref().map_or(0.0, |_| {
-            let zoom = self.style.zoom;
-            let shared = rect.h - header::header_height(zoom) - INPUT_HEIGHT;
-            chat_height_under_banners(shared, zoom)
-        });
         let chat = div()
             .relative()
             .flex_1()
-            .min_h(px(chat_min_height))
+            .min_h_0()
             .w_full()
             .child(chat)
             .children(self.slide_watch(split.id))
@@ -1172,6 +1211,7 @@ impl ChatWindow {
             .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
             .children(self.completion_popup(split.id, rect.w - 8.0, cx));
+        let chat = self.banners_and_chat(split, rect, chat, cx);
         div()
             .absolute()
             .left(px(rect.x))
@@ -1192,7 +1232,6 @@ impl ChatWindow {
                 move |this, paths: &gpui::ExternalPaths, _, cx| this.files_dropped(id, paths, cx)
             }))
             .child(header)
-            .children(banners)
             .child(chat)
             .children(reply_bar)
             .child(input)

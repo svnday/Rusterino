@@ -224,8 +224,9 @@ pub fn list_of_users_message(
 }
 
 /// Changes that greyed messages out which a channel remembers, for the
-/// channels that show some of its messages. Those look many times a second.
-const GREYED_OUT_KEPT: usize = 64;
+/// channels that show some of its messages. Those look at least once a
+/// second, and bots can ban many users in that time.
+const GREYED_OUT_KEPT: usize = 1000;
 
 /// A timeout, a cleared chat or a deletion: which messages it greys out.
 #[derive(Debug, Clone)]
@@ -393,16 +394,14 @@ impl Channel {
     }
 
     /// Greys out what `chat` just greyed out, where its messages are merged
-    /// with others'. Those in memory are shared again: only what is on disk
-    /// is left.
-    pub(crate) fn greyed_out_in(&mut self, chat: &str, change: &GreyedOut) {
+    /// with others'.
+    pub(crate) fn grey_out_in(&mut self, chat: &str, change: &GreyedOut) {
         let mut change = change.clone().within(chat);
         if let Which::Message { id, in_memory, .. } = &mut change.what {
             let has = |m: &Arc<Message>| m.id.as_ref() == Some(id);
             *in_memory = self.messages.iter().any(has);
         }
-        self.grey_out_on_disk(&change);
-        self.messages_greyed_out(change);
+        self.grey_out(change);
     }
 
     /// When the oldest chat message the channel has was sent.

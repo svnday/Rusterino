@@ -239,9 +239,11 @@ fn zooming_survives_the_settings_dialogs_cancel_and_a_restart() {
     s.set(&keys::UI_SCALE, 2.0);
     s.set(&keys::EMOTE_SCALE, 3.0);
     zoom_ui(&mut s, 2.1);
+    zoom_overlay(&mut s, 1.3);
     s.restore_snapshot();
     assert_eq!(s.get(&keys::EMOTE_SCALE), 1.0);
     assert_eq!(clamped_ui_scale(&s), 2.1);
+    assert_eq!(clamped_overlay_scale(&s), 1.3);
     assert_eq!(s.save(), SaveResult::Success);
     let (s, _) = Settings::load(&dir);
     assert_eq!(clamped_ui_scale(&s), 2.1);

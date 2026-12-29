@@ -26,11 +26,12 @@ in the next stable release.
   close them any more, as in Chatterino.
 - **Cancel in the settings** (both renderers) also leaves what you muted, the
   live notifications you turned on, tab visibility, "Top most window", "Lock Tab
-  Layout" and streamer mode's hotkey, when you changed them in the main window.
+  Layout", streamer mode's hotkey and the overlay's zoom, when you changed them
+  outside the settings.
 - **`/hide` with a name of several words** (both renderers) hides the messages
   that tag that person too.
 - **Kick names with a `_`** (both renderers), which is a `-` in the link: the
-  search's `in:` and `channel.name` in filters take both.
+  search's `in:` takes both, and so do filters that compare `channel.name`.
 - **Settings in a narrow window or with a big zoom** (egui): the list of sections
   at the right of the General page was squeezed to a few letters. It keeps its
   width now, and scrolls when it is too long.

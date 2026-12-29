@@ -1392,6 +1392,13 @@ mod tests {
                 assert!(passes(key, yes), "{key}: {yes}");
             }
             assert!(!passes(key, r#"channel.name != "some_name""#));
+            let name = crate::platform::short_name(key);
+            for its_own in [
+                format!(r#"{{author.name, channel.name}} endswith "{name}""#),
+                format!(r#"{{channel.name, author.name}} startswith "{key}""#),
+            ] {
+                assert!(passes(key, &its_own), "{key}: {its_own}");
+            }
         }
         assert!(!passes("some_name", r#"channel.name == "some-name""#));
         assert!(!passes("youtube:@a-b", r#"channel.name == "@a_b""#));

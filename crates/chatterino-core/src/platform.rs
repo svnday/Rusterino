@@ -143,11 +143,12 @@ pub fn short_name(key: &str) -> &str {
     split_key(key).1
 }
 
-/// What people may call a chat of another site: its key or its name there. A
-/// Kick chat goes by its link, which has a "-" for each "_" of the name.
+/// What people may call a chat of another site: its key, which comes first,
+/// or its name there, which comes last. A Kick chat goes by its link, which
+/// has a "-" for each "_" of the name.
 pub fn names_of(key: &str) -> Vec<String> {
     let (platform, name) = split_key(key);
-    let mut names = vec![key.to_owned(), name.to_owned()];
+    let mut names = vec![key.to_owned()];
     if platform == Platform::Kick {
         for (from, to) in [("-", "_"), ("_", "-")] {
             if name.contains(from) {
@@ -155,6 +156,7 @@ pub fn names_of(key: &str) -> Vec<String> {
             }
         }
     }
+    names.push(name.to_owned());
     names
 }
 

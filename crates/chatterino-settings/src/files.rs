@@ -426,7 +426,9 @@ fn back_up(path: &Path) {
     }
     let free = (1..BACKUP_SLOTS).find(|n| !backup(path, *n).exists());
     for slot in (0..free.unwrap_or(BACKUP_SLOTS)).rev() {
-        if let Err(err) = fs::rename(backup(path, slot), backup(path, slot + 1)) {
+        let to = backup(path, slot + 1);
+        allow_writing(&to);
+        if let Err(err) = fs::rename(backup(path, slot), to) {
             tracing::warn!("could not move a backup of {}: {err}", path.display());
             return;
         }
@@ -758,17 +760,32 @@ mod tests {
 
     #[test]
     fn a_read_only_file_is_saved_and_backed_up_too() {
+        fn protect(path: &Path) {
+            let mut permissions = fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(path, permissions).unwrap();
+        }
         let dir = Folder::new("read-only");
         dir.save(0);
         for value in 1..12 {
-            let mut permissions = fs::metadata(dir.path()).unwrap().permissions();
-            permissions.set_readonly(true);
-            fs::set_permissions(dir.path(), permissions).unwrap();
+            protect(&dir.path());
             dir.save(value);
             assert_eq!(dir.read("file.json"), value.to_string());
             assert_eq!(dir.read("file.json.bkp-1"), (value - 1).to_string());
         }
         assert_eq!(dir.read("file.json.bkp-9"), "2");
+
+        // Backups that came from a CD too, so not links to the file.
+        for slot in 1..=BACKUP_SLOTS {
+            let path = backup(&dir.path(), slot);
+            let text = fs::read(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, text).unwrap();
+            protect(&path);
+        }
+        dir.save(12);
+        assert_eq!(dir.read("file.json.bkp-1"), "11");
+        assert_eq!(dir.read("file.json.bkp-9"), "3");
     }
 
     #[test]

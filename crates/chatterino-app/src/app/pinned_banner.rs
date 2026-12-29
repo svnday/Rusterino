@@ -30,6 +30,26 @@ static PIN_ICON: LazyLock<Vec<u8>> = LazyLock::new(|| {
         .into_bytes()
 });
 
+/// Draws `banners` below each other at the top of `area`, scrolling if they
+/// don't fit, and returns the height they take.
+fn scrolling(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    area: egui::Rect,
+    banners: impl FnOnce(&mut egui::Ui),
+) -> f32 {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(id));
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .min_scrolled_height(0.0)
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            banners(ui);
+        });
+    // Not the scroll area's `inner_rect`, which is all of `area`.
+    child.min_rect().height()
+}
+
 impl ChatterinoApp {
     /// Brings a split's banner up to date with its channel's pin;
     /// returns whether it shows. Call once a frame, before the header.
@@ -75,20 +95,10 @@ impl ChatterinoApp {
             return 0.0;
         }
         let area = egui::Rect::from_min_size(rect.min, vec2(rect.width(), room));
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(area)
-                .id_salt(("banners", split)),
-        );
-        let banners = egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .min_scrolled_height(0.0)
-            .show(&mut child, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                self.pinned_banner_ui(ui, split, channel);
-                self.poll_banners_ui(ui, split, channel);
-            });
-        banners.inner_rect.height()
+        scrolling(ui, ("banners", split), area, |ui| {
+            self.pinned_banner_ui(ui, split, channel);
+            self.poll_banners_ui(ui, split, channel);
+        })
     }
 
     /// Draws the banner, if it shows.
@@ -180,6 +190,31 @@ impl ChatterinoApp {
                 }
             }
             None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn banners_take_the_height_they_need() {
+        let ctx = egui::Context::default();
+        let area = egui::Rect::from_min_size(egui::pos2(10.0, 30.0), vec2(300.0, 400.0));
+        for (content, height) in [(0.0, 0.0), (28.0, 28.0), (84.0, 84.0), (900.0, 400.0)] {
+            for _ in 0..3 {
+                let mut taken = None;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    taken = Some(scrolling(ui, "banners", area, |ui| {
+                        if content > 0.0 {
+                            ui.allocate_space(vec2(200.0, content));
+                        }
+                    }));
+                });
+                out.textures_delta.clear();
+                assert_eq!(taken, Some(height), "{content}");
+            }
         }
     }
 }
