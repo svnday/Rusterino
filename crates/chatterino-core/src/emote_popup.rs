@@ -279,6 +279,21 @@ pub fn search(channel: &Channel, text: &str) -> Vec<Row> {
     for set in crate::personal_emotes::own_sets(&channel.personal_emotes) {
         add_filtered(&mut rows, &set, &word, &tags, "SevenTV (Personal)");
     }
+    if tags.is_empty() {
+        let word = word.to_lowercase();
+        let style = crate::emoji::style();
+        let emojis: Vec<Arc<Emote>> = crate::emoji::emojis()
+            .emojis()
+            .iter()
+            // Those are all lower case.
+            .filter(|e| e.short_codes[0].contains(&word))
+            .map(|e| e.emote(style))
+            .collect();
+        if !emojis.is_empty() {
+            rows.push(Row::Title("Emojis".to_owned()));
+            rows.push(Row::Emotes(emojis));
+        }
+    }
     rows
 }
 
@@ -379,6 +394,31 @@ mod tests {
         assert!(matches!(&rows[2], Row::Title(t) if t == "BetterTTV (Channel)"));
         assert_eq!(names(&rows[3]), ["LuL", "LUL"]);
         assert!(search(&channel(), "x tag:foo").is_empty());
+    }
+
+    #[test]
+    fn searches_emojis_by_their_first_name() {
+        let codes = |text: &str| -> Vec<String> {
+            let rows = search(&channel(), text);
+            let title = rows
+                .iter()
+                .position(|r| matches!(r, Row::Title(t) if t == "Emojis"));
+            let Some(title) = title else {
+                return Vec::new();
+            };
+            assert_eq!(title + 2, rows.len(), "one list, after the emotes");
+            let Row::Emotes(emojis) = &rows[title + 1] else {
+                panic!("no emojis under the title");
+            };
+            let code = |e: &Arc<Emote>| e.tooltip.lines().next().unwrap().to_owned();
+            emojis.iter().map(code).collect()
+        };
+        assert_eq!(codes("Thinking"), [":thinking_face:"]);
+        assert!(codes("lul").is_empty());
+        assert!(codes("thinking tag:foo").is_empty());
+        // Another name of "+1".
+        assert!(codes("thumbsup").is_empty());
+        assert_eq!(codes("+1")[..2], [":+1:", ":+1_tone1:"]);
     }
 
     fn with_own_emotes() -> Channel {

@@ -137,9 +137,28 @@ impl Session {
     }
 }
 
+/// The height of about five lines of chat.
+const CHAT_MIN_HEIGHT: f32 = 100.0;
+
+/// What the banners under a split's header (pinned message, poll and
+/// prediction) leave the chat of the `height` they share with it: a few
+/// lines, in a very low split half. Banners that need more than the rest
+/// scroll.
+pub fn chat_height_under_banners(height: f32, zoom: f32) -> f32 {
+    (CHAT_MIN_HEIGHT * zoom).min(height / 2.0).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banners_leave_the_chat_some_room() {
+        assert_eq!(chat_height_under_banners(600.0, 1.0), 100.0);
+        assert_eq!(chat_height_under_banners(600.0, 1.5), 150.0);
+        assert_eq!(chat_height_under_banners(80.0, 1.0), 40.0);
+        assert_eq!(chat_height_under_banners(-5.0, 1.0), 0.0);
+    }
 
     #[test]
     fn pin_key_tells_pins_apart() {

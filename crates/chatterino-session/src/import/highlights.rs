@@ -213,18 +213,21 @@ impl Highlights {
 /// Changes the highlights that version 0.4.1 or older brought over for some
 /// chats only, for [`rewrite_chats`]. Just once: a filter that is written so
 /// later means what it says. Those versions didn't note theirs.
+///
+/// Saved right away: an app that closes with something unsaved writes all of
+/// its settings, over what another open copy of the app has saved meanwhile.
 pub fn update_imported(settings: &mut Settings) {
     let before = settings.get(&keys::CURRENT_VERSION);
     settings.set(&keys::CURRENT_VERSION, env!("CARGO_PKG_VERSION").to_owned());
-    if !before.is_empty() {
-        return;
+    if before.is_empty() {
+        let saved = settings.get_raw(HighlightSettings::HIGHLIGHTS_PATH);
+        let mut here = HighlightSettings::from_values(saved, None);
+        if rewrite_chats(&mut here.highlights) > 0 {
+            let value = here.highlights_value();
+            settings.set_raw(HighlightSettings::HIGHLIGHTS_PATH, value);
+        }
     }
-    let saved = settings.get_raw(HighlightSettings::HIGHLIGHTS_PATH);
-    let mut here = HighlightSettings::from_values(saved, None);
-    if rewrite_chats(&mut here.highlights) > 0 {
-        let value = here.highlights_value();
-        settings.set_raw(HighlightSettings::HIGHLIGHTS_PATH, value);
-    }
+    settings.save();
 }
 
 /// Makes highlights that [`Channels::filter`] wrote up to version 0.4.1 say

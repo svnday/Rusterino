@@ -7,7 +7,9 @@
 use std::sync::LazyLock;
 
 use chatterino_core::layout::SplitId;
-use chatterino_session::pinned::{PinMenuPick, UNPIN_AFTER, banner_text};
+use chatterino_session::pinned::{
+    PinMenuPick, UNPIN_AFTER, banner_text, chat_height_under_banners,
+};
 use eframe::egui::{self, Color32, RichText, vec2};
 
 use super::ChatterinoApp;
@@ -27,6 +29,26 @@ static PIN_ICON: LazyLock<Vec<u8>> = LazyLock::new(|| {
         .replace("#424242", "#ffffff")
         .into_bytes()
 });
+
+/// Draws `banners` below each other at the top of `area`, scrolling if they
+/// don't fit, and returns the height they take.
+fn scrolling(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    area: egui::Rect,
+    banners: impl FnOnce(&mut egui::Ui),
+) -> f32 {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(id));
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .min_scrolled_height(0.0)
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            banners(ui);
+        });
+    // Not the scroll area's `inner_rect`, which is all of `area`.
+    child.min_rect().height()
+}
 
 impl ChatterinoApp {
     /// Brings a split's banner up to date with its channel's pin;
@@ -58,20 +80,34 @@ impl ChatterinoApp {
             .clicked()
     }
 
-    /// Draws the banner at the top of `rect` and returns its height; 0
-    /// when it doesn't show.
-    pub(super) fn pinned_banner_ui(
+    /// Draws the pinned message and the polls at the top of `rect`, which
+    /// they share with the chat, and returns their height. They scroll
+    /// where they don't fit.
+    pub(super) fn banners_ui(
         &mut self,
         ui: &mut egui::Ui,
         split: SplitId,
         channel: &str,
         rect: egui::Rect,
     ) -> f32 {
-        if !self.pinned_banners.get(&split).is_some_and(|b| b.visible()) {
+        let room = rect.height() - chat_height_under_banners(rect.height(), 1.0);
+        if room <= 0.0 {
             return 0.0;
         }
+        let area = egui::Rect::from_min_size(rect.min, vec2(rect.width(), room));
+        scrolling(ui, ("banners", split), area, |ui| {
+            self.pinned_banner_ui(ui, split, channel);
+            self.poll_banners_ui(ui, split, channel);
+        })
+    }
+
+    /// Draws the banner, if it shows.
+    fn pinned_banner_ui(&mut self, ui: &mut egui::Ui, split: SplitId, channel: &str) {
+        if !self.pinned_banners.get(&split).is_some_and(|b| b.visible()) {
+            return;
+        }
         let Some(pin) = self.session.services.pinned(channel).cloned() else {
-            return 0.0;
+            return;
         };
         let is_mod = self
             .session
@@ -83,17 +119,10 @@ impl ChatterinoApp {
         let footer = text.footer;
         let countdown = text.countdown;
         let mut pick = None;
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .id_salt(("pinned-banner", split)),
-        );
-        // A short split keeps its input box: the banner stays in `rect`.
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
         let frame = egui::Frame::new()
             .fill(rgba(colors.background))
             .inner_margin(egui::Margin::symmetric(8, 6));
-        let response = frame.show(&mut child, |ui| {
+        let response = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.0;
             // Header row: "Pinned by <user>" [⋮]
@@ -130,7 +159,7 @@ impl ChatterinoApp {
             // The message, up to `messageMaxHeight_` tall.
             egui::ScrollArea::vertical()
                 .id_salt(("pinned-message", split))
-                .max_height(MESSAGE_MAX_HEIGHT.min((rect.height() - 60.0).max(14.0)))
+                .max_height(MESSAGE_MAX_HEIGHT)
                 .show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(&text.message).size(14.5)).wrap());
                 });
@@ -146,10 +175,11 @@ impl ChatterinoApp {
         });
         let banner = response.response.rect;
         // `SplitBanner::paintEvent`'s top border and the bottom border.
-        let painter = ui.painter_at(rect);
+        let painter = ui.painter();
         let stroke = egui::Stroke::new(1.0, rgba(colors.border));
         painter.hline(banner.x_range(), banner.top() + 0.5, stroke);
         painter.hline(banner.x_range(), banner.bottom() + 0.5, stroke);
+        ui.add_space(1.0);
 
         match pick {
             Some(PinMenuPick::Unpin) => pin::unpin_current(self, channel),
@@ -161,6 +191,30 @@ impl ChatterinoApp {
             }
             None => {}
         }
-        (banner.height() + 1.0).min(rect.height().max(0.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn banners_take_the_height_they_need() {
+        let ctx = egui::Context::default();
+        let area = egui::Rect::from_min_size(egui::pos2(10.0, 30.0), vec2(300.0, 400.0));
+        for (content, height) in [(0.0, 0.0), (28.0, 28.0), (84.0, 84.0), (900.0, 400.0)] {
+            for _ in 0..3 {
+                let mut taken = None;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    taken = Some(scrolling(ui, "banners", area, |ui| {
+                        if content > 0.0 {
+                            ui.allocate_space(vec2(200.0, content));
+                        }
+                    }));
+                });
+                out.textures_delta.clear();
+                assert_eq!(taken, Some(height), "{content}");
+            }
+        }
     }
 }

@@ -144,7 +144,9 @@ impl ChatWindow {
         self.focus_input = true;
         if let Some(dont_ask) = answer {
             if dont_ask {
-                self.session.settings.set(&keys::ASK_ON_IMAGE_UPLOAD, false);
+                self.session
+                    .settings
+                    .set_for_good(&keys::ASK_ON_IMAGE_UPLOAD, false);
             }
             self.run_upload(pending);
         }

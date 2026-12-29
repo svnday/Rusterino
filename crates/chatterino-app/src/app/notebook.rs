@@ -293,7 +293,7 @@ impl ChatterinoApp {
     /// The "Tab visibility" entries and the `setTabVisibility` hotkey.
     pub(super) fn set_tab_visibility(&mut self, choice: VisibilityChoice) {
         let hide = choice == VisibilityChoice::Hidden;
-        self.session.settings.set(
+        self.session.settings.set_for_good(
             &keys::TAB_VISIBILITY,
             if choice == VisibilityChoice::LiveOnly {
                 NotebookTabVisibility::LiveOnly
@@ -1357,11 +1357,10 @@ impl ChatterinoApp {
                 }
             }
             Event::CloseGroup(name) => {
+                let (tabs, shown) = (&self.window().tabs, self.visible_tabs());
                 self.notebook.confirm = Some(Confirm {
                     title: "Close Group".to_owned(),
-                    text: format!(
-                        "Are you sure you want to close all tabs in the group \"{name}\"?"
-                    ),
+                    text: tab_groups::close_group_question(tabs, &name, &shown),
                     close: Close::Group(name),
                 });
             }
@@ -1402,8 +1401,14 @@ impl ChatterinoApp {
                 }
             }
             Event::Visibility(choice) => self.set_tab_visibility(choice),
-            Event::Lock(on) => self.session.settings.set(&keys::LOCK_NOTEBOOK_LAYOUT, on),
-            Event::TopMost(on) => self.session.settings.set(&keys::WINDOW_TOP_MOST, on),
+            Event::Lock(on) => self
+                .session
+                .settings
+                .set_for_good(&keys::LOCK_NOTEBOOK_LAYOUT, on),
+            Event::TopMost(on) => self
+                .session
+                .settings
+                .set_for_good(&keys::WINDOW_TOP_MOST, on),
             Event::Sort => {
                 // The menu entry is disabled while the layout is locked.
                 if !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
@@ -1706,7 +1711,7 @@ impl ChatterinoApp {
             if dont_show {
                 self.session
                     .settings
-                    .set(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE, false);
+                    .set_for_good(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE, false);
             }
         }
     }

@@ -67,7 +67,7 @@ pub fn hides(settings: &Settings, key: &Setting<bool>) -> bool {
 /// The `setStreamerMode` hotkey.
 pub fn apply_hotkey(settings: &mut Settings, argument: Option<&str>) {
     match model::hotkey_mode(argument, is_active(settings)) {
-        Ok(mode) => settings.set(&keys::ENABLE_STREAMER_MODE, setting_of(mode)),
+        Ok(mode) => settings.set_for_good(&keys::ENABLE_STREAMER_MODE, setting_of(mode)),
         Err(err) => tracing::warn!("{err}"),
     }
 }

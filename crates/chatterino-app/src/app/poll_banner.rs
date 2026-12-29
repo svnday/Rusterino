@@ -19,15 +19,8 @@ const MUTED: Color32 = Color32::from_rgb(0xad, 0xad, 0xb8);
 const BAR_HEIGHT: f32 = 4.0;
 
 impl ChatterinoApp {
-    /// Draws the split's poll and prediction banners at the top of `rect`
-    /// and returns their height; 0 when none shows.
-    pub(super) fn poll_banners_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        split: SplitId,
-        channel: &str,
-        rect: egui::Rect,
-    ) -> f32 {
+    /// Draws the split's poll and prediction banners, if any shows.
+    pub(super) fn poll_banners_ui(&mut self, ui: &mut egui::Ui, split: SplitId, channel: &str) {
         let dismissed = self.dismissed_polls.entry(split).or_default();
         let banners: Vec<PollBanner> = self
             .session
@@ -35,38 +28,20 @@ impl ChatterinoApp {
             .into_iter()
             .filter(|b| !dismissed.contains(&b.key))
             .collect();
-        let mut top = rect.top();
         for banner in banners {
-            if top >= rect.bottom() - 20.0 {
-                break;
-            }
-            let area = egui::Rect::from_min_max(egui::pos2(rect.left(), top), rect.max);
-            top += self.poll_banner_ui(ui, split, &banner, area);
+            self.poll_banner_ui(ui, split, &banner);
         }
-        top - rect.top()
     }
 
-    fn poll_banner_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        split: SplitId,
-        banner: &PollBanner,
-        rect: egui::Rect,
-    ) -> f32 {
+    fn poll_banner_ui(&mut self, ui: &mut egui::Ui, split: SplitId, banner: &PollBanner) {
         let colors = self.theme.splits.header;
         let accent = rgba(self.theme.accent);
         let track = rgba(colors.border);
         let mut close = false;
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt((
-            "poll-banner",
-            split,
-            &banner.key,
-        )));
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
         let frame = egui::Frame::new()
             .fill(rgba(colors.background))
             .inner_margin(egui::Margin::symmetric(8, 6));
-        let response = frame.show(&mut child, |ui| {
+        let response = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.0;
             // "Poll  ⏱ 01:23" ... [Open on Twitch] [✕]
@@ -130,16 +105,16 @@ impl ChatterinoApp {
             ui.label(RichText::new(&banner.footer).size(12.0).color(MUTED));
         });
         let outer = response.response.rect;
-        let painter = ui.painter_at(rect);
+        let painter = ui.painter();
         let stroke = egui::Stroke::new(1.0, rgba(colors.border));
         painter.hline(outer.x_range(), outer.top() + 0.5, stroke);
         painter.hline(outer.x_range(), outer.bottom() + 0.5, stroke);
+        ui.add_space(1.0);
         if close {
             self.dismissed_polls
                 .entry(split)
                 .or_default()
                 .insert(banner.key.clone());
         }
-        (outer.height() + 1.0).min(rect.height().max(0.0))
     }
 }

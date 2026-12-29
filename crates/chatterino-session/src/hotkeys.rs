@@ -42,8 +42,6 @@ pub enum WindowAction {
     OpenSettings,
     /// `zoom`: `in`, `out` or `reset`.
     Zoom(Option<String>),
-    /// `reopenSplit`: the split closed last comes back.
-    ReopenSplit,
     /// Any other split hotkey (`Split::addShortcuts`) for the focused
     /// split, with its arguments: the ones in [`SPLIT_ACTIONS`], and
     /// `showSearch`, `scrollPage`, `focus` and the like.
@@ -86,7 +84,16 @@ pub fn of_categories(hotkeys: &Hotkeys, categories: &[Category]) -> Vec<Hotkey> 
         .collect()
 }
 
-/// What a window or split hotkey asks for.
+/// The hotkeys of a window and its splits. Those that do nothing in this
+/// app aren't there: another hotkey may be on the same keys.
+pub fn of_window(hotkeys: &Hotkeys) -> Vec<Hotkey> {
+    let mut found = of_categories(hotkeys, &[Category::Window, Category::Split]);
+    found.retain(|hotkey| action_of(hotkey).is_some());
+    found
+}
+
+/// What a window or split hotkey asks for. `None`: nothing that this app
+/// has.
 pub fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
     let arg = || hotkey.arguments.first().cloned();
     match (hotkey.category, hotkey.action.as_str()) {
@@ -106,13 +113,13 @@ pub fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
             "moveTab" => WindowAction::MoveTab(arg()),
             "openSettings" => WindowAction::OpenSettings,
             "zoom" => WindowAction::Zoom(arg()),
-            "reopenSplit" => WindowAction::ReopenSplit,
             _ => return None,
         }),
         (Category::Split, "changeMultichannelContext") => {
             Some(WindowAction::ChangeMultichannelContext(arg()))
         }
         (Category::Split, "reloadEmotes") => Some(WindowAction::ReloadEmotes(arg())),
+        (Category::Split, "debug") => None,
         (Category::Split, name) => Some(WindowAction::Split(
             name.to_owned(),
             hotkey.arguments.clone(),
@@ -712,6 +719,33 @@ mod tests {
             "tab",
         ));
         assert_eq!(pressed(&all), Some(Vec::new()));
+    }
+
+    /// Ctrl+G is "Reopen closed split" and F10 "Show debug popup", unless
+    /// the user has changed them.
+    #[test]
+    fn a_hotkey_that_does_nothing_leaves_its_keys_to_others() {
+        let mut settings = chatterino_settings::Settings::in_memory();
+        let mut all = Hotkeys::load(&mut settings);
+        let run = |keys: &str| {
+            let args = ["/me hi"];
+            Hotkey::new(Category::Split, keys, "runCommand", &args, keys)
+        };
+        for keys in ["Ctrl+G", "F10", "Ctrl+G, X"] {
+            all.append(run(keys));
+        }
+        let hotkeys = of_window(&all);
+        let said = WindowAction::Split("runCommand".to_owned(), vec!["/me hi".to_owned()]);
+        for key in [press("G", true, false), press("F10", false, false)] {
+            let found = Sequence::default().press_in_window(&hotkeys, key, false);
+            assert_eq!(found, Some(vec![said.clone()]), "{key:?}");
+        }
+        // Nobody else's keys are taken.
+        let quit = Hotkey::new(Category::Window, "Ctrl+Q", "quit", &[], "quit");
+        all.append(quit);
+        let ctrl_q = press("Q", true, false);
+        let found = Sequence::default().press_in_window(&of_window(&all), ctrl_q, false);
+        assert_eq!(found, None);
     }
 
     #[test]

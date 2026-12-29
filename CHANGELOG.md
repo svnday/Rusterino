@@ -12,7 +12,7 @@ in the next stable release.
 
 ## 0.4.2
 
-Mostly bug fixes, about 90 of them. The ones that matter most come first.
+Mostly bug fixes, about 100 of them. The ones that matter most come first.
 
 **One change to know about:** two different hotkeys on the same keys, such as
 one for the window and one for the split, now run neither, as in Chatterino.
@@ -60,14 +60,16 @@ Hotkeys.
 - **Nicknames show in chat** (both renderers): the ones from Settings >
   Nicknames, or brought over from Chatterino, never did. They replace the name
   in front of messages and in replies, and the search finds messages by them.
-- **Cancel in the settings** (both renderers) no longer undoes what `/hide`,
-  `/importchatty` or renaming a tab group changed while the settings were open.
+- **Cancel in the settings** (both renderers) no longer undoes what you changed
+  in the main window while the settings were open, such as names you hid with
+  `/hide`, highlights from `/importchatty`, chats you muted, live notifications,
+  the tab visibility, "Lock Tab Layout" or the color of a renamed tab group.
 - **YouTube chats** (both renderers): after a connection problem, "Can't reach
   the YouTube chat right now" stayed as the last word although the chat worked
   again, and later problems weren't mentioned. A scheduled stream opened by its
   link could stay "not live" for the whole stream. Mods can delete a message
   that is greyed out as similar to another one, and `/hide` takes names with
-  spaces.
+  spaces, also for hiding the messages that tag that person.
 - **YouTube quota** (both renderers): "Quota today" counts what you did right
   before closing, and what a second copy of the app used.
 - **Kick chats** (both renderers): F5 and "Reload channel emotes" load the 7TV
@@ -78,10 +80,16 @@ Hotkeys.
   `@` offered the streamer as `kick:name`, which mentions nobody. Channel names
   in filters, in the search's `in:` and in the list of logged channels now match
   those chats by the name in their link, such as `xqc` or `@handle`, so filters
-  from Chatterino7 work. Highlights imported for one Twitch chat stay in it,
-  also when a Kick chat has the same name.
+  from Chatterino7 work. For a Kick name with a `_`, which is a `-` in the link,
+  both work. Highlights imported for one Twitch chat stay in it, also when a
+  Kick chat has the same name.
 - **Mentions tab** (both renderers): messages that were deleted, or whose author
-  was timed out, are greyed out or hidden there as in the chat.
+  was timed out, are greyed out or hidden there as in the chat. With a long
+  scrollback, that now also reaches the older messages there and in merged
+  splits.
+- **Low splits** (both renderers): a pinned message, polls and predictions could
+  cover the whole chat, and in GPUI the message box too. Now a few lines of chat
+  stay in view, and the banners scroll.
 - **Tabs in the background** (both renderers) are only marked for messages that
   pass their split's filters.
 - **Your own commands** (both renderers) can use `{stream.game}` and
@@ -101,6 +109,8 @@ Hotkeys.
 - **Emote list** (both renderers): the wheel scrolls the list of emotes and
   names. Before, it jumped back to the picked one (egui) or scrolled the chat
   behind it (GPUI).
+- **Emojis in the emote picker's search** (both renderers): it only looked
+  through emotes. Now it finds emojis by their name too, as in Chatterino.
 - **Menus and emote picker** (GPUI): menus in a short window are no longer cut
   off by the title bar, and the emote picker fits into a low split.
 - **Long messages in the message box** (GPUI): their first lines were cut off.
@@ -115,8 +125,9 @@ Hotkeys.
   chat's name stands in front, such as in Mentions.
 - **"Go to message"** (GPUI) is now in the menu of messages in search results,
   user cards and reply windows. In a search or reply window it takes the place
-  of "Reply to message", as in Chatterino. From these windows it also finds
-  older messages of a chat with a long scrollback (both renderers).
+  of "Reply to message", as in Chatterino. It also brings the window with the
+  message to the front. From these windows it finds older messages of a chat
+  with a long scrollback too (both renderers).
 - **Searching several chats** (GPUI) says which chat each result is from.
 - **Tab groups**: a new group with one chat disappeared as soon as you closed
   another tab, and could take over the color you had picked for an old group
@@ -126,9 +137,10 @@ Hotkeys.
   popup window was open (GPUI).
 - **Only show live tabs**: Ctrl+1 to 8 open the tab you count in the tab bar
   (each chat of a group counts) and Ctrl+9 the last one, also when the open tab
-  is offline (both renderers). Ctrl+Tab and closing a tab no longer land on
-  hidden tabs, "Close Group" leaves the group's hidden chats open, and a click
-  on a tab no longer moves or groups it (GPUI).
+  is offline. Ctrl+PgUp and Ctrl+PgDown pass over a group's hidden chats (both
+  renderers). Ctrl+Tab and closing a tab no longer land on hidden tabs, "Close
+  Group" leaves the group's hidden chats open and says so, and a click on a tab
+  no longer moves or groups it (GPUI).
 - **Several windows** (GPUI): the channel picker, the quick switcher and new
   splits stay in the window and tab you used, and Ctrl+U hides the tabs of that
   window only.
@@ -138,16 +150,18 @@ Hotkeys.
 - **Starting Rusterino a second time before its first window was open** (GPUI)
   opened the second one with the legacy renderer.
 - **Chats docked over the browser** (both renderers) can't be closed or split by
-  a menu or hotkey any more, as in Chatterino. Closing one left an empty window
-  that no longer followed the browser's channel.
+  a button, menu or hotkey any more, as in Chatterino. Closing one left an empty
+  window that no longer followed the browser's channel.
 - **Legacy renderer** (egui): after changing the tab, you had to click in the
   chat before you could type. New keys for search, settings and zoom had no
   effect, and a hotkey like Alt+X also typed its letter. A chat opened from a
   user card, a search or a link has the keys once its window is in front.
   Zooming in, or making a window or split smaller, could stop a chat from
   following new messages. Selecting text in merged splits left out lines of the
-  other chat, or took hundreds of lines above. Logging in again with the same
-  account takes effect at once, not only after a restart.
+  other chat, or took hundreds of lines above. In a narrow window or with a big
+  zoom, the list of sections in the settings was squeezed to a few letters.
+  Logging in again with the same account takes effect at once, not only after a
+  restart.
 
 ## 0.4.1
 

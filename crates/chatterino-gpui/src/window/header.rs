@@ -187,15 +187,18 @@ impl ChatWindow {
                     this.open_split_menu(split_id, event.position(), cx);
                 },
             )))
-            .child(
-                button("add-split", "+").on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_prompt(PromptKind::AddSplit(Some(split_id)), cx);
-                })),
-            )
-            .child(
-                button("close-split", "×")
-                    .on_click(cx.listener(move |this, _, _, cx| this.close_split(split_id, cx))),
-            )
+            // One docked over a browser stays the only one there.
+            .when(self.window().docked.is_none(), |header| {
+                header
+                    .child(
+                        button("add-split", "+").on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_prompt(PromptKind::AddSplit(Some(split_id)), cx);
+                        })),
+                    )
+                    .child(button("close-split", "×").on_click(
+                        cx.listener(move |this, _, _, cx| this.close_split(split_id, cx)),
+                    ))
+            })
     }
 }
 

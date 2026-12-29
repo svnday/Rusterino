@@ -1023,6 +1023,7 @@ impl ChatterinoApp {
         let index = match target {
             "nextInGroup" | "previousInGroup" => chatterino_core::tab_groups::neighbor_in_group(
                 &self.window().tabs,
+                &self.filter_passes(),
                 self.selected_tab_index(),
                 target == "nextInGroup",
             ),
@@ -1111,7 +1112,9 @@ impl ChatterinoApp {
                     WindowAction::Popup(arg) => self.popup_hotkey(arg.as_deref(), hotkey_split),
                     WindowAction::ToggleLocalR9K => {
                         let hide = self.session.settings.get(&keys::HIDE_SIMILAR);
-                        self.session.settings.set(&keys::HIDE_SIMILAR, !hide);
+                        self.session
+                            .settings
+                            .set_for_good(&keys::HIDE_SIMILAR, !hide);
                     }
                     WindowAction::SetStreamerMode(arg) => {
                         crate::streamer_mode::apply_hotkey(
@@ -1136,8 +1139,6 @@ impl ChatterinoApp {
                             self.zoom_ui(scale);
                         }
                     }
-                    // Not loaded: egui can't reopen splits yet.
-                    WindowAction::ReopenSplit => {}
                 }
             }
         }
@@ -2647,10 +2648,12 @@ impl ChatterinoApp {
                 .layout(egui::Layout::right_to_left(egui::Align::Center))
                 .id_salt(("split-header", id)),
         );
-        if header_ui
-            .small_button("+")
-            .on_hover_text("Add split")
-            .clicked()
+        // One docked over a browser stays the only one there.
+        if self.window().docked.is_none()
+            && header_ui
+                .small_button("+")
+                .on_hover_text("Add split")
+                .clicked()
         {
             action = Some(SplitAction::AddSibling(id));
         }
@@ -2985,10 +2988,7 @@ impl ChatterinoApp {
                 egui::pos2(rect.min.x, body_top),
                 egui::pos2(rect.max.x, rect.max.y - input_height),
             );
-            let pinned = self.pinned_banner_ui(ui, id, &name, area);
-            let area =
-                egui::Rect::from_min_max(egui::pos2(area.min.x, area.min.y + pinned), area.max);
-            body_top + pinned + self.poll_banners_ui(ui, id, &name, area)
+            body_top + self.banners_ui(ui, id, &name, area)
         } else {
             body_top
         };
@@ -3232,7 +3232,9 @@ impl ChatterinoApp {
         }
         if let (Some(dont_ask), Some(pending)) = (choice, pending) {
             if dont_ask {
-                self.session.settings.set(&keys::ASK_ON_IMAGE_UPLOAD, false);
+                self.session
+                    .settings
+                    .set_for_good(&keys::ASK_ON_IMAGE_UPLOAD, false);
             }
             self.run_upload(pending);
         }
@@ -3645,7 +3647,7 @@ impl ChatterinoApp {
                 tracing::error!(%err, "could not restart into the GPUI renderer");
                 self.session
                     .settings
-                    .set(&keys::RENDERER, chatterino_settings::enums::Renderer::Egui);
+                    .set_for_good(&keys::RENDERER, chatterino_settings::enums::Renderer::Egui);
                 self.session.settings.save();
             }
         }

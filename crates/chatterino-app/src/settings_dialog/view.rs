@@ -21,6 +21,9 @@ pub const DESCRIPTION_COLOR: egui::Color32 = egui::Color32::from_rgb(0x99, 0x99,
 const NAV_COLOR: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xdd, 0xf4);
 const NAV_ACTIVE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x00, 0xab, 0xf4);
 
+/// The width of the navigation list.
+const NAV_WIDTH: f32 = 150.0;
+
 /// Per-page UI state that lasts between frames.
 #[derive(Default)]
 pub struct PageView {
@@ -48,47 +51,40 @@ impl PageView {
             chatterino_session::settings_pages::view::filter_with(items, query, settings);
         let mut actions = Vec::new();
 
-        let titles: Vec<(usize, &str)> = items
+        // Labels are white in the C++ dialog (`settings.qss`).
+        ui.visuals_mut().override_text_color = Some(egui::Color32::WHITE);
+        // Each in a place of its own: what doesn't fit on the page scrolls,
+        // and doesn't take the navigation's width.
+        let area = ui.available_rect_before_wrap();
+        let nav_width = if navigation { NAV_WIDTH } else { 0.0 };
+        let (rest, nav) = area.split_left_right_at_x(area.right() - nav_width);
+        let page = rest.with_max_x(rest.right() - 16.0);
+        let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page));
+        let scroll = egui::ScrollArea::both()
+            .id_salt("general-page")
+            .auto_shrink(false)
+            .show(&mut page_ui, |ui| {
+                ui.set_width(page.width() - 12.0);
+                let visible = |n: usize| filtered.visible[n];
+                self.items(ui, items, visible, settings, ctx, &mut actions)
+            });
+        // `updateNavigationHighlighting`: the first group whose title
+        // hasn't scrolled out of view.
+        let top = scroll.inner_rect.top();
+        let tops = &scroll.inner;
+        self.active_group = tops
             .iter()
-            .enumerate()
-            .filter_map(|(n, i)| match i {
-                Item::Title(t) => Some((n, t.as_str())),
-                _ => None,
-            })
-            .collect();
+            .position(|(_, y)| *y + 24.0 > top)
+            .map(|p| tops[p].0)
+            .or_else(|| tops.last().map(|(n, _)| *n))
+            .unwrap_or(0);
 
-        let nav_width = if navigation { 150.0 } else { 0.0 };
-        let content_width = (ui.available_width() - nav_width - 16.0).max(200.0);
-
-        ui.horizontal_top(|ui| {
-            // Labels are white in the C++ dialog (`settings.qss`).
-            ui.visuals_mut().override_text_color = Some(egui::Color32::WHITE);
-            let scroll = egui::ScrollArea::vertical()
-                .id_salt("general-page")
-                .auto_shrink([false, false])
-                .max_width(content_width)
-                .show(ui, |ui| {
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_width(content_width - 12.0);
-                        let visible = |n: usize| filtered.visible[n];
-                        self.items(ui, items, visible, settings, ctx, &mut actions)
-                    })
-                    .inner
-                });
-            // `updateNavigationHighlighting`: the first group whose title
-            // hasn't scrolled out of view.
-            let top = scroll.inner_rect.top();
-            let tops = &scroll.inner;
-            self.active_group = tops
-                .iter()
-                .position(|(_, y)| *y + 24.0 > top)
-                .map(|p| tops[p].0)
-                .or_else(|| tops.last().map(|(n, _)| *n))
-                .unwrap_or(0);
-
-            if navigation {
-                ui.add_space(16.0);
-                ui.vertical(|ui| {
+        if navigation {
+            let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav));
+            egui::ScrollArea::vertical()
+                .id_salt("general-navigation")
+                .auto_shrink(false)
+                .show(&mut nav_ui, |ui| {
                     ui.add_space(6.0);
                     for (n, item) in items.iter().enumerate() {
                         match item {
@@ -115,9 +111,8 @@ impl PageView {
                         }
                     }
                 });
-            }
-            let _ = titles;
-        });
+        }
+        ui.advance_cursor_after_rect(area);
         actions
     }
 
@@ -482,4 +477,64 @@ pub fn rich_label(ui: &mut egui::Ui, rich: &str, color: egui::Color32) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The texts of the General page in a window of this size, with where
+    /// they are and how many lines they take.
+    fn texts(width: f32, height: f32) -> Vec<(String, egui::Rect, usize)> {
+        let ctx = egui::Context::default();
+        let items = chatterino_session::settings_pages::general::layout();
+        let mut view = PageView::default();
+        let mut settings = Settings::default();
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let page = PageContext::default();
+                view.show(ui, &items, "", &mut settings, &page, true);
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        fn collect(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect, usize)>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|shape| collect(shape, texts)),
+                egui::Shape::Text(text) => {
+                    let galley = &text.galley;
+                    let rect = galley.rect.translate(text.pos.to_vec2());
+                    texts.push((galley.text().to_owned(), rect, galley.rows.len()));
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    #[test]
+    fn a_narrow_page_leaves_the_navigation_its_width() {
+        // The dialog as it opens, at zoom 1.4 in the same window, and as
+        // narrow as it gets; without the tabs and margins.
+        for width in [747.0, 485.0, 332.0] {
+            let texts = texts(width, 500.0);
+            // The titles on the page end in a colon.
+            for name in ["Interface", "Emotes", "Messages"] {
+                let link = texts.iter().find(|(text, ..)| text == name);
+                let (_, rect, lines) = link.unwrap_or_else(|| panic!("{name} at {width}"));
+                assert_eq!(*lines, 1, "{name} at {width}");
+                assert_eq!(rect.left(), width - NAV_WIDTH, "{name} at {width}");
+            }
+        }
+    }
 }

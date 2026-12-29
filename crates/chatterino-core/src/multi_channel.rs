@@ -7,8 +7,8 @@
 //! `Arc<Message>`s (no copies) and catches up from their [`MessageLog`]s
 //! when [`MultiChannel::sync`] runs: new messages are appended, greyed out
 //! ones (timeouts, deletions) are greyed out here too, and any other change
-//! (such as history) merges the children again.
-//! What already went to disk ([`crate::cold`]) stays as it was then.
+//! (such as history) merges the children again. To what already went to disk
+//! ([`crate::cold`]) only the former two apply.
 //! Message numbers are unique across channels, so views keep their cached
 //! layouts through a merge.
 
@@ -267,6 +267,21 @@ impl MultiChannel {
                 }
             }
         }
+        // Before anything is added: what comes now looks as it should, and
+        // may have been sent after a timeout.
+        for (child, seen) in children.iter().zip(&self.seen) {
+            let (Some(child), Some(seen)) = (child, seen) else {
+                continue;
+            };
+            let log = child.message_log();
+            if log.channel != seen.channel || log.greyed_out == seen.greyed_out {
+                continue;
+            }
+            share_greyed_out(&mut self.channel, child);
+            for change in child.greyed_out_since(seen.greyed_out) {
+                self.channel.grey_out_in(child, change);
+            }
+        }
         if remerge {
             // Cheap: only the pointers are copied.
             let sources: Vec<Vec<Arc<Message>>> = children
@@ -282,22 +297,6 @@ impl MultiChannel {
             appended.sort_by_key(|m| m.time);
             for msg in appended {
                 self.channel.push_shared(msg);
-            }
-        }
-        for (child, seen) in children.iter().zip(&self.seen) {
-            let (Some(child), Some(seen)) = (child, seen) else {
-                continue;
-            };
-            let log = child.message_log();
-            if log.channel != seen.channel || log.greyed_out == seen.greyed_out {
-                continue;
-            }
-            if !remerge {
-                share_greyed_out(&mut self.channel, child);
-            }
-            for change in child.greyed_out_since(seen.greyed_out) {
-                let change = change.clone().within(&child.name);
-                self.channel.messages_greyed_out(change);
             }
         }
         self.seen = children
@@ -352,9 +351,10 @@ fn merge_newest(sources: &[&[Arc<Message>]], limit: usize) -> Vec<Arc<Message>> 
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, Local};
+    use chrono::{DateTime, Duration, Local};
 
     use super::*;
+    use crate::moderation::ModerationOptions;
 
     fn msg(channel: &str, text: &str, secs: i64) -> Message {
         let mut m = Message::system(text);
@@ -671,6 +671,167 @@ mod tests {
         all.extend(more.iter().map(|&m| m.to_owned()));
         all.sort();
         all
+    }
+
+    #[test]
+    fn timeouts_clears_and_deletions_reach_what_went_to_disk() {
+        let mut chats = ["a", "b"].map(|n| Channel::with_limit(n, 1000));
+        let names = ["a", "b"].map(str::to_owned).to_vec();
+        let mut multi = MultiChannel::new(names, IndicatorMode::default(), 0);
+        multi.channel.set_limit(1000);
+        let pool = crate::cold::tests::test_pool("merged-moderation");
+        multi.channel.use_cold_storage(Some(pool), 10);
+        let sync = |multi: &mut MultiChannel, chats: &[Channel]| {
+            multi.sync(|n| chats.iter().find(|c| c.name == n));
+        };
+        for i in 0..20 {
+            for chat in &mut chats {
+                let login = ["bob", "alice"][i % 2];
+                let id = format!("{}{i}", chat.name);
+                let mut m = crate::cold::tests::chat(login, &id, &id);
+                m.channel = crate::intern::str(&chat.name);
+                m.time = Local::now();
+                chat.push(m);
+            }
+            sync(&mut multi, &chats);
+        }
+        assert_eq!(multi.channel.cold().len(), 30);
+        let changed = |multi: &MultiChannel| {
+            let mut out = Vec::new();
+            let channel = &multi.channel;
+            channel.for_each_message(&mut |m| {
+                if m.disabled {
+                    let mark = if m.deleted { " deleted" } else { "" };
+                    out.push(format!("{}{mark}", m.text));
+                }
+            });
+            out
+        };
+        let options = ModerationOptions::default();
+        assert!(chats[0].delete_message("a1", &options));
+        assert!(chats[1].delete_message("b19", &options));
+        sync(&mut multi, &chats);
+        assert_eq!(changed(&multi), ["a1 deleted", "b19 deleted"]);
+        chats[0].disable_user("bob");
+        sync(&mut multi, &chats);
+        let bobs = |i: i32| i % 2 == 0;
+        let mut expected: Vec<String> = (0..20)
+            .filter(|&i| i == 1 || bobs(i))
+            .map(|i| format!("a{i}{}", if i == 1 { " deleted" } else { "" }))
+            .collect();
+        expected.push("b19 deleted".to_owned());
+        assert_eq!(changed(&multi), expected);
+        chats[1].disable_all_messages();
+        sync(&mut multi, &chats);
+        let of_b = changed(&multi).into_iter().filter(|m| m.starts_with('b'));
+        assert_eq!(of_b.count(), 20);
+        assert_eq!(changed(&multi).len(), 20 + 11);
+    }
+
+    /// A merged split in a tab that isn't open looks less often than its
+    /// chats change.
+    #[test]
+    fn many_timeouts_at_once_end_as_in_the_chats() {
+        let looks = |channel: &Channel| {
+            let mut looks = HashMap::new();
+            channel.for_each_message(&mut |m| {
+                looks.insert(m.text.to_string(), m.disabled);
+            });
+            looks
+        };
+        for of_a in [0, 4, 9, 30] {
+            for of_b in [0, 4, 9, 30] {
+                let pool = crate::cold::tests::test_pool(&format!("late-{of_a}-{of_b}"));
+                let mut chats = ["a", "b"].map(|n| {
+                    let mut chat = Channel::with_limit(n, 1000);
+                    chat.use_cold_storage(Some(pool.clone()), 10);
+                    chat
+                });
+                let names = ["a", "b"].map(str::to_owned).to_vec();
+                let mut multi = MultiChannel::new(names, IndicatorMode::default(), 0);
+                multi.channel.set_limit(1000);
+                multi.channel.use_cold_storage(Some(pool), 10);
+                let mut sent = 0;
+                let mut say = |chat: &mut Channel, login: &str, text: &str| {
+                    let mut m = crate::cold::tests::chat(login, text, text);
+                    m.channel = crate::intern::str(&chat.name);
+                    m.time = DateTime::from_timestamp(sent, 0).unwrap().into();
+                    chat.push(m);
+                    sent += 1;
+                };
+                let user = |i: usize| format!("user{i}");
+                for i in 0..100 {
+                    say(&mut chats[0], &user(i), &format!("before {i}"));
+                    say(&mut chats[1], &user(i), &format!("elsewhere {i}"));
+                    multi.sync(|n| chats.iter().find(|c| c.name == n));
+                }
+                // As a moderator hears of each twice.
+                for i in (0..100).flat_map(|i| [i, i]) {
+                    chats[0].disable_user(&user(i));
+                }
+                say(&mut chats[0], &user(0), "after");
+                for i in 0..of_a {
+                    say(&mut chats[0], "someone", &format!("a {i}"));
+                }
+                for i in 0..of_b {
+                    say(&mut chats[1], "someone", &format!("b {i}"));
+                }
+                multi.sync(|n| chats.iter().find(|c| c.name == n));
+
+                let mut expected = looks(&chats[0]);
+                assert_eq!(expected.values().filter(|&&off| off).count(), 100);
+                expected.extend(looks(&chats[1]));
+                let shown = looks(&multi.channel);
+                assert!(shown.len() > 190, "{}", shown.len());
+                for (text, off) in shown {
+                    assert_eq!(off, expected[&text], "{text}, {of_a} and {of_b} more");
+                }
+            }
+        }
+    }
+
+    /// Only so many deletions of messages on disk are remembered.
+    #[test]
+    fn deletions_of_new_messages_keep_an_older_one_deleted() {
+        let mut chats = ["a", "b"].map(|n| Channel::with_limit(n, 1000));
+        let names = ["a", "b"].map(str::to_owned).to_vec();
+        let mut multi = MultiChannel::new(names, IndicatorMode::default(), 0);
+        multi.channel.set_limit(1000);
+        let pool = crate::cold::tests::test_pool("merged-deletions");
+        multi.channel.use_cold_storage(Some(pool), 10);
+        let options = ModerationOptions::default();
+        let mut sent = 0;
+        let mut say = |chat: &mut Channel, id: &str| {
+            let mut m = crate::cold::tests::chat("someone", id, id);
+            m.channel = crate::intern::str(&chat.name);
+            m.time = DateTime::from_timestamp(sent, 0).unwrap().into();
+            chat.push(m);
+            sent += 1;
+        };
+        let mut old = |chats: &[Channel]| {
+            multi.sync(|n| chats.iter().find(|c| c.name == n));
+            let mut old = None;
+            multi.channel.for_each_message(&mut |m| {
+                if *m.text == *"old" {
+                    old = Some((m.disabled, m.deleted));
+                }
+            });
+            old.expect("the old message is there")
+        };
+        say(&mut chats[0], "old");
+        for i in 0..20 {
+            say(&mut chats[1], &format!("{i}"));
+        }
+        assert_eq!(old(&chats), (false, false));
+        assert!(chats[0].delete_message("old", &options));
+        assert_eq!(old(&chats), (true, true));
+        // By a bot, before the merged chats look again.
+        for i in 0..300 {
+            let id = format!("spam {i}");
+            say(&mut chats[1], &id);
+            assert!(chats[1].delete_message(&id, &options));
+            assert_eq!(old(&chats), (true, true), "after {i}");
+        }
     }
 
     #[test]
