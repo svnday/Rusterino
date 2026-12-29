@@ -30,18 +30,19 @@ Hotkeys.
   sign-in any more.
 - **Typing goes where you expect** (both renderers): after Whisper, Mention or
   Reply in a user card, or Mention in a search or reply window, you type in the
-  message box that got the text. Before, the rest of a whisper could go to the
-  chat you were looking at. Back in a tab with several splits, the split you
+  message box that got the text. Only a reply you had begun in a reply window
+  keeps the keys. Before, the rest of a whisper could go to the chat you were
+  looking at. Back in a tab with several splits, the split you
   used last has the keys. Changing a split's channel ends a reply you had begun,
   so your next message isn't sent as a reply to the old chat.
 - **Your hotkeys work in more places** (both renderers): the message box, user
   cards and reply windows kept most of their built-in keys, whatever Settings >
   Hotkeys said. They follow your hotkeys now, with the ones that came over from
   Chatterino. Hotkeys with a sign that needs Shift, such as `Shift+|`, often
-  didn't run, and those of two key presses, such as `Ctrl+K, T`, never did. Both
+  didn't run, and those of two key presses, such as `Ctrl+J, T`, never did. Both
   work now, and moderation mode's hotkey works in Kick and YouTube chats too.
   Not yet: undo, redo and searching your sent messages in GPUI's message box,
-  and scrolling by hotkey in the legacy renderer.
+  and scrolling or moving to another split by hotkey in the legacy renderer.
 - **Ctrl+Enter** (GPUI) sends a message and keeps it in the box, as in
   Chatterino, and Shift+Enter sends it like Enter. Neither did anything before.
 - **Merged splits** (both renderers): with a long scrollback, Reply did nothing
@@ -92,8 +93,8 @@ Hotkeys.
   stay in view, and the banners scroll.
 - **Tabs in the background** (both renderers) are only marked for messages that
   pass their split's filters.
-- **Your own commands** (both renderers) can use `{stream.game}` and
-  `{stream.title}`. Commands and buttons that send a text and pin it, such as
+- **Your own commands** (both renderers) can use `{stream.title}` and, in Twitch
+  chats, `{stream.game}` while the stream is live. Commands and buttons that send a text and pin it, such as
   `/pin Please read the rules`, come over from Chatterino too: click **Import
   settings from Chatterino** in Settings > General again to add them.
 - **Moderation mode** (GPUI): while you have no moderation buttons, its button
