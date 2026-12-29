@@ -32,9 +32,9 @@ Hotkeys.
   Reply in a user card, or Mention in a search or reply window, you type in the
   message box that got the text. Only a reply you had begun in a reply window
   keeps the keys. Before, the rest of a whisper could go to the chat you were
-  looking at. Back in a tab with several splits, the split you
-  used last has the keys. Changing a split's channel ends a reply you had begun,
-  so your next message isn't sent as a reply to the old chat.
+  looking at. Back in a tab with several splits, the split you used last has the
+  keys. Changing a split's channel ends a reply you had begun, so your next
+  message isn't sent as a reply to the old chat.
 - **Your hotkeys work in more places** (both renderers): the message box, user
   cards and reply windows kept most of their built-in keys, whatever Settings >
   Hotkeys said. They follow your hotkeys now, with the ones that came over from
@@ -94,9 +94,10 @@ Hotkeys.
 - **Tabs in the background** (both renderers) are only marked for messages that
   pass their split's filters.
 - **Your own commands** (both renderers) can use `{stream.title}` and, in Twitch
-  chats, `{stream.game}` while the stream is live. Commands and buttons that send a text and pin it, such as
-  `/pin Please read the rules`, come over from Chatterino too: click **Import
-  settings from Chatterino** in Settings > General again to add them.
+  chats, `{stream.game}` while the stream is live. Commands and buttons that
+  send a text and pin it, such as `/pin Please read the rules`, come over from
+  Chatterino too: click **Import settings from Chatterino** in Settings >
+  General again to add them.
 - **Moderation mode** (GPUI): while you have no moderation buttons, its button
   above the chat now opens the settings for them. Before, a click seemed to do
   nothing.
