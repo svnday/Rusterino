@@ -279,7 +279,7 @@ impl MultiChannel {
             }
             share_greyed_out(&mut self.channel, child);
             for change in child.greyed_out_since(seen.greyed_out) {
-                self.channel.grey_out_in(&child.name, change);
+                self.channel.grey_out_in(child, change);
             }
         }
         if remerge {
@@ -787,6 +787,50 @@ mod tests {
                     assert_eq!(off, expected[&text], "{text}, {of_a} and {of_b} more");
                 }
             }
+        }
+    }
+
+    /// Only so many deletions of messages on disk are remembered.
+    #[test]
+    fn deletions_of_new_messages_keep_an_older_one_deleted() {
+        let mut chats = ["a", "b"].map(|n| Channel::with_limit(n, 1000));
+        let names = ["a", "b"].map(str::to_owned).to_vec();
+        let mut multi = MultiChannel::new(names, IndicatorMode::default(), 0);
+        multi.channel.set_limit(1000);
+        let pool = crate::cold::tests::test_pool("merged-deletions");
+        multi.channel.use_cold_storage(Some(pool), 10);
+        let options = ModerationOptions::default();
+        let mut sent = 0;
+        let mut say = |chat: &mut Channel, id: &str| {
+            let mut m = crate::cold::tests::chat("someone", id, id);
+            m.channel = crate::intern::str(&chat.name);
+            m.time = DateTime::from_timestamp(sent, 0).unwrap().into();
+            chat.push(m);
+            sent += 1;
+        };
+        let mut old = |chats: &[Channel]| {
+            multi.sync(|n| chats.iter().find(|c| c.name == n));
+            let mut old = None;
+            multi.channel.for_each_message(&mut |m| {
+                if *m.text == *"old" {
+                    old = Some((m.disabled, m.deleted));
+                }
+            });
+            old.expect("the old message is there")
+        };
+        say(&mut chats[0], "old");
+        for i in 0..20 {
+            say(&mut chats[1], &format!("{i}"));
+        }
+        assert_eq!(old(&chats), (false, false));
+        assert!(chats[0].delete_message("old", &options));
+        assert_eq!(old(&chats), (true, true));
+        // By a bot, before the merged chats look again.
+        for i in 0..300 {
+            let id = format!("spam {i}");
+            say(&mut chats[1], &id);
+            assert!(chats[1].delete_message(&id, &options));
+            assert_eq!(old(&chats), (true, true), "after {i}");
         }
     }
 

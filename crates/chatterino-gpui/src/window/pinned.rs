@@ -3,7 +3,7 @@
 //! the banner's mod menu. When it shows and what it says comes from
 //! `chatterino_session::pinned`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -53,9 +53,20 @@ pub(super) struct PinScroll {
     handle: ScrollHandle,
     /// The same when the wheel was last turned over it.
     seen: Rc<Cell<Pixels>>,
+    /// The id of the message, while it shows.
+    of: Rc<RefCell<Option<String>>>,
 }
 
 impl PinScroll {
+    /// Starts at the top again when another message shows, or none.
+    fn show(&self, message: Option<&str>) {
+        if self.of.borrow().as_deref() != message {
+            self.of.replace(message.map(str::to_owned));
+            self.handle.set_offset(Default::default());
+            self.seen.take();
+        }
+    }
+
     /// Whether the turn of the wheel that it just got has moved it.
     fn moved(&self) -> bool {
         self.moved_to(-self.handle.offset().y, self.handle.max_offset().y)
@@ -135,11 +146,12 @@ impl ChatWindow {
 
     /// The banner under the header, while it shows.
     pub(super) fn pinned_banner(&self, split: &Split, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.banner_visible(split.id) {
-            return None;
-        }
         let channel = split_channel_name(split)?;
-        let pin = self.session.services.pinned(&channel)?;
+        let pin = self.session.services.pinned(&channel);
+        let pin = pin.filter(|_| self.banner_visible(split.id));
+        let scroll = self.splits.get(&split.id)?.pin_scroll.clone();
+        scroll.show(pin.map(|pin| pin.message_id.as_str()));
+        let pin = pin?;
         let is_mod = self
             .session
             .state
@@ -179,7 +191,6 @@ impl ChatWindow {
             )
             .child(div().flex_1())
             .children(menu);
-        let scroll = self.splits.get(&split_id)?.pin_scroll.clone();
         let message = div()
             .id(("pin-message", split_id))
             .max_h(z(MESSAGE_MAX_HEIGHT))
@@ -268,5 +279,23 @@ mod tests {
         assert!(turn(-52.98, 61.02));
         assert!(!turn(-57.0, 61.02));
         assert!(!turn(57.0, 0.0), "all of it is in view");
+    }
+
+    #[test]
+    fn a_pin_starts_at_the_top() {
+        let scroll = PinScroll::default();
+        let down = gpui::point(px(0.0), px(-57.0));
+        scroll.show(Some("1"));
+        for (next, at) in [(Some("1"), down), (Some("2"), Default::default())] {
+            scroll.handle.set_offset(down);
+            scroll.show(next);
+            assert_eq!(scroll.handle.offset(), at);
+        }
+        // Hidden and shown again.
+        scroll.handle.set_offset(down);
+        scroll.show(None);
+        scroll.show(Some("2"));
+        assert_eq!(scroll.handle.offset(), Default::default());
+        assert!(!scroll.moved_to(px(0.0), px(50.0)));
     }
 }

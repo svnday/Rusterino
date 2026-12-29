@@ -394,12 +394,15 @@ impl Channel {
     }
 
     /// Greys out what `chat` just greyed out, where its messages are merged
-    /// with others'.
-    pub(crate) fn grey_out_in(&mut self, chat: &str, change: &GreyedOut) {
-        let mut change = change.clone().within(chat);
+    /// with others'. Its newest may not be here yet.
+    pub(crate) fn grey_out_in(&mut self, chat: &Channel, change: &GreyedOut) {
+        let mut change = change.clone().within(&chat.name);
         if let Which::Message { id, in_memory, .. } = &mut change.what {
-            let has = |m: &Arc<Message>| m.id.as_ref() == Some(id);
-            *in_memory = self.messages.iter().any(has);
+            let has = |m: &&Arc<Message>| m.id.as_ref() == Some(id);
+            let newest_on_disk = self.cold.max_seq();
+            let to_come = |m: &Arc<Message>| Some(m.seq) > newest_on_disk;
+            *in_memory = self.messages.iter().any(|m| has(&m))
+                || chat.messages.iter().rev().find(has).is_some_and(to_come);
         }
         self.grey_out(change);
     }
