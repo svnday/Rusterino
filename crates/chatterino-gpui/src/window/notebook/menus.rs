@@ -258,12 +258,14 @@ impl ChatWindow {
             MenuEntry::item("Lock Tab Layout", move |this, cx| {
                 this.session
                     .settings
-                    .set(&keys::LOCK_NOTEBOOK_LAYOUT, !locked);
+                    .set_for_good(&keys::LOCK_NOTEBOOK_LAYOUT, !locked);
                 cx.notify();
             })
             .checked(locked),
             MenuEntry::item("Top most window", move |this, cx| {
-                this.session.settings.set(&keys::WINDOW_TOP_MOST, !top_most);
+                this.session
+                    .settings
+                    .set_for_good(&keys::WINDOW_TOP_MOST, !top_most);
                 cx.notify();
             })
             .checked(top_most),
@@ -302,9 +304,10 @@ impl ChatWindow {
         let n = name.to_owned();
         let close = MenuEntry::item("Close Group", move |this, cx| {
             let name = n.clone();
+            let shown = this.visible_tabs();
             this.confirm(
                 "Close Group",
-                format!("Are you sure you want to close all tabs in the group \"{name}\"?"),
+                tab_groups::close_group_question(&this.window().tabs, &name, &shown),
                 vec![
                     button("OK", move |this, cx| this.close_group(&name, cx)),
                     cancel("Cancel"),
@@ -613,7 +616,7 @@ impl ChatWindow {
     /// The "Tab visibility" entries and the hotkey.
     fn set_tab_visibility(&mut self, choice: VisibilityChoice, cx: &mut Context<Self>) {
         let hide = choice == VisibilityChoice::Hidden;
-        self.session.settings.set(
+        self.session.settings.set_for_good(
             &keys::TAB_VISIBILITY,
             if choice == VisibilityChoice::LiveOnly {
                 NotebookTabVisibility::LiveOnly
@@ -643,7 +646,7 @@ impl ChatWindow {
                     button("Don't show again", |this, _| {
                         this.session
                             .settings
-                            .set(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE, false);
+                            .set_for_good(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE, false);
                     }),
                 ],
                 cx,

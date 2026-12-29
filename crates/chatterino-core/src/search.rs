@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
 use crate::message::{Message, MessageKind};
-use crate::platform::short_name;
+use crate::platform::{Platform, names_of};
 
 static PREDICATE: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
     fancy_regex::Regex::new(
@@ -178,11 +178,13 @@ impl Predicate {
             // A chat of another site is found by its name there as well as by
             // its key.
             Kind::Channel(channels) => {
-                let name = short_name(&m.channel);
-                contains_ci(channels, &m.channel)
-                    || (name != &*m.channel
-                        && (contains_ci(channels, name)
-                            || contains_ci(channels, name.trim_start_matches('@'))))
+                if Platform::of(&m.channel) == Platform::Twitch {
+                    return contains_ci(channels, &m.channel);
+                }
+                names_of(&m.channel).iter().any(|name| {
+                    contains_ci(channels, name)
+                        || contains_ci(channels, name.trim_start_matches('@'))
+                })
             }
             Kind::Flags(flags) => {
                 let have = message_flags(m);
@@ -337,6 +339,12 @@ mod tests {
         assert!(!find("in:forsen", &m));
         assert!(!find("in:youtube:xqc", &m));
         assert!(!find("-in:xqc", &m));
+        // The name on Kick is "Some_Name", its link has a "-".
+        m.channel = "kick:some-name".into();
+        for name in ["Some_Name", "some-name", "kick:some_name"] {
+            assert!(find(&format!("in:{name}"), &m), "{name}");
+        }
+        assert!(!find("in:somename", &m));
         m.channel = "youtube:@some.one".into();
         for name in ["some.one", "@some.one", "youtube:@some.one"] {
             assert!(find(&format!("in:{name}"), &m), "{name}");

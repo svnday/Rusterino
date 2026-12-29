@@ -162,7 +162,7 @@ impl ChatWindow {
         if rules::knows_activation(level) {
             return;
         }
-        self.session.settings.set(
+        self.session.settings.set_for_good(
             &keys::OVERLAY_KNOWLEDGE_LEVEL,
             rules::acquire_activation(level),
         );
@@ -285,7 +285,7 @@ impl ChatWindow {
             return;
         };
         let scale = chatterino_settings::clamped_overlay_scale(&self.session.settings);
-        chatterino_settings::set_clamped_overlay_scale(&mut self.session.settings, scale + step);
+        chatterino_settings::zoom_overlay(&mut self.session.settings, scale + step);
         self.remeasure_overlays();
         cx.notify();
     }

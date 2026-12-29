@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use fancy_regex::{Regex, RegexBuilder};
 
 use crate::highlights::Rgba;
-use crate::platform::{Platform, short_name};
+use crate::platform::{Platform, names_of};
 
 /// `TokenType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,8 +532,7 @@ impl Expr {
                 for item in items {
                     match item.execute(ctx) {
                         Value::Chat(key) => {
-                            let name = short_name(&key).to_owned();
-                            values.extend([key, name].map(Value::Str));
+                            values.extend(names_of(&key).into_iter().map(Value::Str));
                         }
                         value => values.push(value),
                     }
@@ -620,18 +619,20 @@ fn int_op(
 /// The result of `op` for a chat that goes by its key and by its name: the
 /// one for its name only if its key finds nothing.
 fn either_name(op: TokenType, key: &str, result: impl Fn(Value) -> Value) -> Value {
-    let by_key = result(Value::Str(key.to_owned()));
-    let found = match (&by_key, op) {
-        // Another chat is one that has neither name.
-        (_, TokenType::Neq) => !by_key.as_bool(),
+    let found = |value: &Value| match (value, op) {
+        // Another chat is one that has none of the names.
+        (_, TokenType::Neq) => !value.as_bool(),
         (Value::Str(text), _) => !text.is_empty(),
-        _ => by_key.as_bool(),
+        _ => value.as_bool(),
     };
-    if found {
-        by_key
-    } else {
-        result(Value::Str(short_name(key).to_owned()))
+    let mut last = Value::Bool(false);
+    for name in names_of(key) {
+        last = result(Value::Str(name));
+        if found(&last) {
+            break;
+        }
     }
+    last
 }
 
 /// `BinaryOperation::execute`.
@@ -1377,6 +1378,30 @@ mod tests {
         ] {
             assert!(!passes("kick:xqc", no), "{no}");
         }
+        // The name on Kick is "Some_Name", its link has a "-".
+        for key in ["kick:some-name", "kick:some_name"] {
+            for yes in [
+                r#"channel.name == "Some_Name""#,
+                r#"channel.name == "some-name""#,
+                r#"channel.name == "kick:some_name""#,
+                r#"{"forsen", "some_name"} contains channel.name"#,
+                r#"{channel.name, author.name} contains "some_name""#,
+                r#"channel.name match r"^some_name$""#,
+                r#"channel.name != "somename""#,
+            ] {
+                assert!(passes(key, yes), "{key}: {yes}");
+            }
+            assert!(!passes(key, r#"channel.name != "some_name""#));
+            let name = crate::platform::short_name(key);
+            for its_own in [
+                format!(r#"{{author.name, channel.name}} endswith "{name}""#),
+                format!(r#"{{channel.name, author.name}} startswith "{key}""#),
+            ] {
+                assert!(passes(key, &its_own), "{key}: {its_own}");
+            }
+        }
+        assert!(!passes("some_name", r#"channel.name == "some-name""#));
+        assert!(!passes("youtube:@a-b", r#"channel.name == "@a_b""#));
         assert!(passes("xqc", r#"channel.name == "xqc""#));
         assert!(!passes("xqc", r#"channel.name == "kick:xqc""#));
         assert!(!passes("xqc", r#"channel.name contains ":""#));

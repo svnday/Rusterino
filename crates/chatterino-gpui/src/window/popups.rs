@@ -349,7 +349,7 @@ impl ChatWindow {
             && w > 0
             && h > 0
         {
-            self.session.settings.set(
+            self.session.settings.set_for_good(
                 &keys::LAST_POPUP_SIZE,
                 Size {
                     width: w as i32,

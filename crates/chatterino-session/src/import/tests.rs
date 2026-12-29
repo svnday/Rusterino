@@ -475,6 +475,28 @@ fn says_what_it_does() {
     );
 }
 
+/// A new version changes something in the settings at its first start.
+#[test]
+fn a_second_open_copy_of_the_app_leaves_what_the_first_saved() {
+    let folders = Folders::new("two-copies");
+    let dir = &folders.own.settings;
+    let list = "/moltorino/hiddenUsers";
+    std::fs::write(dir.join("settings.json"), r#"{ "a": 1 }"#).unwrap();
+    let open = || {
+        let (mut settings, err) = Settings::load(dir);
+        assert!(err.is_none());
+        update_imported(&mut settings);
+        settings
+    };
+    let (mut first, mut second) = (open(), open());
+    first.set_raw(list, json!(["somebody"]));
+    first.save();
+    // It is closed without having changed anything.
+    second.save();
+    assert_eq!(open().get_raw(list), Some(&json!(["somebody"])));
+    assert_eq!(open().get_raw("/a"), Some(&json!(1)));
+}
+
 #[test]
 fn folders_without_settings() {
     let folders = Folders::new("none");

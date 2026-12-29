@@ -3,7 +3,9 @@
 //! the banner's mod menu. When it shows and what it says comes from
 //! `chatterino_session::pinned`.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use chatterino_core::layout::{Split, SplitId};
@@ -12,8 +14,8 @@ use chatterino_session::commands::pin;
 use chatterino_session::pinned::{PinMenuPick, banner_text};
 use chatterino_session::split_menu::split_channel_name;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Image, ImageFormat, SharedString, div, img, prelude::*,
-    px,
+    AnyElement, Context, Div, FontWeight, Image, ImageFormat, Pixels, ScrollHandle, SharedString,
+    div, img, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -43,6 +45,38 @@ fn pin_icon(color: Rgba) -> Arc<Image> {
             Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
         })
         .clone()
+}
+
+/// Where a long pinned message is scrolled to.
+#[derive(Clone, Default)]
+pub(super) struct PinScroll {
+    handle: ScrollHandle,
+    /// The same when the wheel was last turned over it.
+    seen: Rc<Cell<Pixels>>,
+    /// The id of the message, while it shows.
+    of: Rc<RefCell<Option<String>>>,
+}
+
+impl PinScroll {
+    /// Starts at the top again when another message shows, or none.
+    fn show(&self, message: Option<&str>) {
+        if self.of.borrow().as_deref() != message {
+            self.of.replace(message.map(str::to_owned));
+            self.handle.set_offset(Default::default());
+            self.seen.take();
+        }
+    }
+
+    /// Whether the turn of the wheel that it just got has moved it.
+    fn moved(&self) -> bool {
+        self.moved_to(-self.handle.offset().y, self.handle.max_offset().y)
+    }
+
+    fn moved_to(&self, at: Pixels, max: Pixels) -> bool {
+        // Only the next frame puts it back between its ends.
+        let at = at.min(max).max(px(0.0));
+        self.seen.replace(at) != at
+    }
 }
 
 impl ChatWindow {
@@ -112,11 +146,12 @@ impl ChatWindow {
 
     /// The banner under the header, while it shows.
     pub(super) fn pinned_banner(&self, split: &Split, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.banner_visible(split.id) {
-            return None;
-        }
         let channel = split_channel_name(split)?;
-        let pin = self.session.services.pinned(&channel)?;
+        let pin = self.session.services.pinned(&channel);
+        let pin = pin.filter(|_| self.banner_visible(split.id));
+        let scroll = self.splits.get(&split.id)?.pin_scroll.clone();
+        scroll.show(pin.map(|pin| pin.message_id.as_str()));
+        let pin = pin?;
         let is_mod = self
             .session
             .state
@@ -160,6 +195,13 @@ impl ChatWindow {
             .id(("pin-message", split_id))
             .max_h(z(MESSAGE_MAX_HEIGHT))
             .overflow_y_scroll()
+            .track_scroll(&scroll.handle)
+            // The banners around it scroll only when it is at its end.
+            .on_scroll(move |_, _, cx| {
+                if scroll.moved() {
+                    cx.stop_propagation();
+                }
+            })
             .text_size(z(14.5))
             .child(SharedString::from(text.message));
         let footer = div()
@@ -219,5 +261,41 @@ impl ChatWindow {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_pin_scrolls_before_the_banners_do() {
+        let scroll = PinScroll::default();
+        let turn = |at, max| scroll.moved_to(px(at), px(max));
+        assert!(turn(57.0, 61.02));
+        assert!(turn(114.0, 61.02), "the rest of the way");
+        assert!(!turn(118.02, 61.02), "at the end");
+        assert!(turn(4.02, 61.02), "and back");
+        assert!(turn(-52.98, 61.02));
+        assert!(!turn(-57.0, 61.02));
+        assert!(!turn(57.0, 0.0), "all of it is in view");
+    }
+
+    #[test]
+    fn a_pin_starts_at_the_top() {
+        let scroll = PinScroll::default();
+        let down = gpui::point(px(0.0), px(-57.0));
+        scroll.show(Some("1"));
+        for (next, at) in [(Some("1"), down), (Some("2"), Default::default())] {
+            scroll.handle.set_offset(down);
+            scroll.show(next);
+            assert_eq!(scroll.handle.offset(), at);
+        }
+        // Hidden and shown again.
+        scroll.handle.set_offset(down);
+        scroll.show(None);
+        scroll.show(Some("2"));
+        assert_eq!(scroll.handle.offset(), Default::default());
+        assert!(!scroll.moved_to(px(0.0), px(50.0)));
     }
 }

@@ -10,6 +10,31 @@ in the next stable release.
 
 ## Unreleased
 
+- **Older messages in the Mentions tab** (both renderers): with a long scrollback
+  they stayed readable after a timeout or `/clear` in their chat, also in merged
+  splits. Now they are greyed out or hidden like the newer ones.
+- **Low splits** (both renderers): a pinned message, polls and predictions could
+  cover the whole chat, and in GPUI the message box too. Now a few lines of chat
+  stay in view, and the banners scroll.
+- **Emojis in the emote picker's search** (both renderers): it only looked
+  through emotes. Now it finds emojis by their name too, as in Chatterino.
+- **Go to message** (GPUI) brings the window with the message to the front.
+- **Tab groups with "Only show live tabs"** (both renderers): Ctrl+PgUp and
+  Ctrl+PgDown pass over the group's hidden chats, and the question before "Close
+  Group" says that only the visible ones are closed.
+- **Chats docked over the browser** (both renderers) have no buttons to split or
+  close them any more, as in Chatterino.
+- **Cancel in the settings** (both renderers) also leaves what you muted, the
+  live notifications you turned on, tab visibility, "Top most window", "Lock Tab
+  Layout", streamer mode's hotkey and the overlay's zoom, when you changed them
+  outside the settings.
+- **`/hide` with a name of several words** (both renderers) hides the messages
+  that tag that person too.
+- **Kick names with a `_`** (both renderers), which is a `-` in the link: the
+  search's `in:` takes both, and so do filters that compare `channel.name`.
+- **Settings in a narrow window or with a big zoom** (egui): the list of sections
+  at the right of the General page was squeezed to a few letters. It keeps its
+  width now, and scrolls when it is too long.
 - **Less CPU with many busy chats** (GPUI): messages in tabs you aren't looking
   at redrew the whole window, more than 10 times a second with many busy chats.
   Now they do so once a second at most, and a tab you open is up to date at

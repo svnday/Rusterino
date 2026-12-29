@@ -228,11 +228,18 @@ pub fn drop_hint(tabs: &[Tab], drag: &Drag, drop: Option<Drop>, loose: bool) -> 
 }
 
 /// The next (or previous) chat of the tab group the tab at `current` is
-/// in, round the group; `None` outside a group or alone in it.
-pub fn neighbor_in_group(tabs: &[Tab], current: usize, forward: bool) -> Option<usize> {
+/// in, round the group; `None` outside a group or alone in it. Without the
+/// ones that aren't `shown` ("Only show live tabs").
+pub fn neighbor_in_group(
+    tabs: &[Tab],
+    shown: &[bool],
+    current: usize,
+    forward: bool,
+) -> Option<usize> {
     let group = tabs.get(current)?.group.as_deref()?;
+    let is_shown = |i: usize| i == current || shown.get(i).copied().unwrap_or(true);
     let members: Vec<usize> = (0..tabs.len())
-        .filter(|&i| tabs[i].group.as_deref() == Some(group))
+        .filter(|&i| tabs[i].group.as_deref() == Some(group) && is_shown(i))
         .collect();
     let at = members.iter().position(|&i| i == current)?;
     let n = members.len();
@@ -631,6 +638,15 @@ pub fn shown_members_descending(tabs: &[Tab], name: &str, shown: &[bool]) -> Vec
     out
 }
 
+/// What "Close Group" asks. Like "Close Multiple Tabs" it leaves the tabs
+/// that aren't `shown`, and says so if there are any.
+pub fn close_group_question(tabs: &[Tab], name: &str, shown: &[bool]) -> String {
+    let mut members = tabs.iter().zip(shown);
+    let hides_some = members.any(|(tab, shown)| !shown && tab.group.as_deref() == Some(name));
+    let which = if hides_some { "visible tabs" } else { "tabs" };
+    format!("Are you sure you want to close all {which} in the group \"{name}\"?")
+}
+
 /// A free default name for a new group: "Group 1", "Group 2", ...
 pub fn new_group_name(tabs: &[Tab]) -> String {
     (1..)
@@ -997,6 +1013,13 @@ mod tests {
         assert_eq!(shown_members_descending(&t, "c", &[true; 3]), [2, 0]);
         // Closing a group leaves the tabs the bar hides.
         assert_eq!(shown_members_descending(&t, "c", &[true, true, false]), [0]);
+        let asks = |shown: &[bool]| close_group_question(&t, "c", shown);
+        let all = "Are you sure you want to close all tabs in the group \"c\"?";
+        assert_eq!(asks(&[true; 3]), all);
+        // A hidden tab of another group has nothing to do with it.
+        assert_eq!(asks(&[true, false, true]), all);
+        let some = "Are you sure you want to close all visible tabs in the group \"c\"?";
+        assert_eq!(asks(&[true, true, false]), some);
         // A taken name merges the groups.
         assert!(rename_group(&mut t, "b", "c"));
         assert_eq!(group_names(&t), ["c"]);
@@ -1172,10 +1195,17 @@ mod tests {
         tabs[0].group = Some("g".into());
         tabs[2].group = Some("g".into());
         tabs[3].group = Some("g".into());
-        assert_eq!(neighbor_in_group(&tabs, 0, true), Some(2));
-        assert_eq!(neighbor_in_group(&tabs, 3, true), Some(0));
-        assert_eq!(neighbor_in_group(&tabs, 0, false), Some(3));
-        assert_eq!(neighbor_in_group(&tabs, 1, true), None);
+        let all = [true; 4];
+        assert_eq!(neighbor_in_group(&tabs, &all, 0, true), Some(2));
+        assert_eq!(neighbor_in_group(&tabs, &all, 3, true), Some(0));
+        assert_eq!(neighbor_in_group(&tabs, &all, 0, false), Some(3));
+        assert_eq!(neighbor_in_group(&tabs, &all, 1, true), None);
+        // The hidden chats are passed over, also from one of them.
+        let live = [true, true, false, true];
+        assert_eq!(neighbor_in_group(&tabs, &live, 0, true), Some(3));
+        assert_eq!(neighbor_in_group(&tabs, &live, 3, false), Some(0));
+        assert_eq!(neighbor_in_group(&tabs, &live, 2, true), Some(3));
+        assert_eq!(neighbor_in_group(&tabs, &[false; 4], 0, true), None);
     }
 
     #[test]

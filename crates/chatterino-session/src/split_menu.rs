@@ -9,11 +9,11 @@ use chatterino_core::platform::{Platform, split_key};
 use chatterino_core::split_menu::{self, MenuAction, MenuContext, MenuEntry, Toggle};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::hotkeys::{Category, Hotkeys};
-use chatterino_settings::keys;
+use chatterino_settings::{Settings, keys};
 
 use crate::commands::command_env;
 use crate::hotkeys::command_line;
-use crate::notifications::toggle_muted_channel;
+use crate::notifications::{is_muted_channel, toggle_muted_channel};
 use crate::room_modes::room_modes_text;
 use crate::{NOTIFIED_CHANNELS, Session};
 
@@ -48,6 +48,39 @@ pub enum SplitCommand {
         channel: String,
         line: String,
     },
+}
+
+/// Turns the live notifications of `channel` on or off. Like everything
+/// that is done to a split, Cancel in the settings leaves it: "toggle" goes
+/// by what the user sees now, not by what Cancel puts back.
+fn set_notified(settings: &mut Settings, channel: &str, mode: Toggle) {
+    let list = |s: &Settings| s.get_serde::<Vec<String>>(NOTIFIED_CHANNELS);
+    let on = !split_menu::is_notified(&list(settings), channel);
+    settings.change_for_good(|settings| {
+        let mut channels = list(settings);
+        match mode {
+            Toggle::Toggle if split_menu::is_notified(&channels, channel) == on => {}
+            _ => split_menu::set_notification(&mut channels, channel, mode),
+        }
+        settings.set_serde(NOTIFIED_CHANNELS, &channels);
+    });
+    settings.save();
+}
+
+/// Turns the highlight sounds of `channel` on or off, as [`set_notified`]
+/// does the notifications.
+fn set_muted(settings: &mut Settings, channel: &str, mode: Toggle) {
+    let mute = !is_muted_channel(&settings.get(&keys::MUTED_CHANNELS), channel);
+    settings.change_for_good(|settings| {
+        let mut muted = settings.get(&keys::MUTED_CHANNELS);
+        match mode {
+            Toggle::Toggle if is_muted_channel(&muted, channel) == mute => {}
+            Toggle::Toggle => toggle_muted_channel(&mut muted, channel),
+            _ => split_menu::set_muted(&mut muted, channel, mode),
+        }
+        settings.set(&keys::MUTED_CHANNELS, muted);
+    });
+    settings.save();
 }
 
 /// The channel a split shows messages from; for a multi-channel split,
@@ -350,22 +383,17 @@ impl Session {
             }
             MenuAction::ToggleMentionTabHighlights => {
                 let on = self.settings.get(&keys::HIGHLIGHT_MENTIONS);
-                self.settings.set(&keys::HIGHLIGHT_MENTIONS, !on);
+                self.settings.set_for_good(&keys::HIGHLIGHT_MENTIONS, !on);
                 self.settings.save();
                 return None;
             }
             MenuAction::ToggleNotify => {
-                let mut list = self.settings.get_serde::<Vec<String>>(NOTIFIED_CHANNELS);
-                split_menu::toggle_notification(&mut list, &twitch_name?);
-                self.settings.set_serde(NOTIFIED_CHANNELS, &list);
-                self.settings.save();
+                set_notified(&mut self.settings, &twitch_name?, Toggle::Toggle);
                 return None;
             }
             MenuAction::ToggleMuted => {
-                let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
-                toggle_muted_channel(&mut muted, &Channel::normalize_name(&muted_name(split)?));
-                self.settings.set(&keys::MUTED_CHANNELS, muted);
-                self.settings.save();
+                let name = Channel::normalize_name(&muted_name(split)?);
+                set_muted(&mut self.settings, &name, Toggle::Toggle);
                 return None;
             }
         };
@@ -415,17 +443,11 @@ impl Session {
             }
             "openSubscriptionPage" => MenuAction::Subscribe,
             "setChannelNotification" => {
-                let mut list = self.settings.get_serde::<Vec<String>>(NOTIFIED_CHANNELS);
-                split_menu::set_notification(&mut list, &twitch_name?, mode);
-                self.settings.set_serde(NOTIFIED_CHANNELS, &list);
-                self.settings.save();
+                set_notified(&mut self.settings, &twitch_name?, mode);
                 return None;
             }
             "setHighlightSounds" => {
-                let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
-                split_menu::set_muted(&mut muted, &muted_name(split)?, mode);
-                self.settings.set(&keys::MUTED_CHANNELS, muted);
-                self.settings.save();
+                set_muted(&mut self.settings, &muted_name(split)?, mode);
                 return None;
             }
             _ => return None,
@@ -440,6 +462,35 @@ mod tests {
     use chatterino_core::multi_channel::IndicatorMode;
 
     use super::*;
+
+    #[test]
+    fn cancel_in_the_settings_leaves_a_split_as_it_was_set() {
+        let mut settings = Settings::in_memory();
+        let notified = |s: &Settings| s.get_serde::<Vec<String>>(NOTIFIED_CHANNELS);
+        let muted = |s: &Settings| s.get(&keys::MUTED_CHANNELS);
+        settings.save_snapshot();
+        for name in ["a", "b"] {
+            set_notified(&mut settings, name, Toggle::Toggle);
+            set_muted(&mut settings, name, Toggle::Toggle);
+        }
+        set_notified(&mut settings, "a", Toggle::Off);
+        set_muted(&mut settings, "a", Toggle::On);
+        settings.restore_snapshot();
+        assert_eq!(notified(&settings), ["b"]);
+        assert_eq!(muted(&settings), ["b"]);
+
+        // Taken off the lists in the settings, then on again here.
+        settings.save_snapshot();
+        settings.set_serde(NOTIFIED_CHANNELS, &Vec::<String>::new());
+        settings.set(&keys::MUTED_CHANNELS, Vec::new());
+        set_notified(&mut settings, "b", Toggle::Toggle);
+        set_muted(&mut settings, "b", Toggle::Toggle);
+        assert_eq!(notified(&settings), ["b"]);
+        assert_eq!(muted(&settings), ["b"]);
+        settings.restore_snapshot();
+        assert_eq!(notified(&settings), ["b"]);
+        assert_eq!(muted(&settings), ["b"]);
+    }
 
     #[test]
     fn a_multi_split_shows_its_context_channel() {

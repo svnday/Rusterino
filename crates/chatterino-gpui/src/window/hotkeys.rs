@@ -49,7 +49,7 @@ impl ChatWindow {
             let all = Hotkeys::load(&mut self.session.settings);
             self.hotkeys = LoadedHotkeys {
                 generation: Some(generation),
-                hotkeys: hotkeys::of_categories(&all, &[Category::Window, Category::Split]),
+                hotkeys: hotkeys::of_window(&all),
                 sequence: Sequence::default(),
                 input: hotkeys::of_categories(&all, &[Category::SplitInput]).into(),
                 popup: PopupHotkeys::new(&all),
@@ -314,7 +314,9 @@ impl ChatWindow {
             WindowAction::MoveTab(arg) => self.move_selected_tab(arg.as_deref()),
             WindowAction::ToggleLocalR9K => {
                 let hide = self.session.settings.get(&keys::HIDE_SIMILAR);
-                self.session.settings.set(&keys::HIDE_SIMILAR, !hide);
+                self.session
+                    .settings
+                    .set_for_good(&keys::HIDE_SIMILAR, !hide);
             }
             WindowAction::SetStreamerMode(arg) => {
                 streamer_mode::apply_hotkey(&mut self.session.settings, arg.as_deref());
@@ -361,8 +363,6 @@ impl ChatWindow {
                 );
             }
             WindowAction::Zoom(arg) => self.zoom_hotkey(arg.as_deref(), cx),
-            // In neither renderer yet.
-            WindowAction::ReopenSplit => {}
         }
     }
 
@@ -371,6 +371,7 @@ impl ChatWindow {
         let index = match target {
             "nextInGroup" | "previousInGroup" => chatterino_core::tab_groups::neighbor_in_group(
                 &self.window().tabs,
+                &self.filter_passes(),
                 self.selected_tab(),
                 target == "nextInGroup",
             ),

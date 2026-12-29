@@ -249,14 +249,14 @@ impl ChatterinoApp {
         if clicks.gpui {
             self.session
                 .settings
-                .set(&keys::RENDERER, chatterino_settings::enums::Renderer::Gpui);
+                .set_for_good(&keys::RENDERER, chatterino_settings::enums::Renderer::Gpui);
             // The setting may say it already, with egui for this run only.
             if self.session.settings.save() != chatterino_settings::SaveResult::Failed {
                 self.restart_into_gpui();
             } else {
                 self.session
                     .settings
-                    .set(&keys::RENDERER, chatterino_settings::enums::Renderer::Egui);
+                    .set_for_good(&keys::RENDERER, chatterino_settings::enums::Renderer::Egui);
             }
         }
         if clicks.streamer {

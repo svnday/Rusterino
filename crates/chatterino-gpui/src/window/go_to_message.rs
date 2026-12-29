@@ -31,10 +31,10 @@ impl ChatWindow {
     }
 
     /// Scrolls the split `from` when it shows the message, else the first
-    /// split in any window that does, selecting its tab, so the message is
-    /// at the top. Nothing when no chat's split shows it (any more). A link
-    /// in the split's own lines (`own_link`) doesn't lead out of a chat.
-    /// `seq` is the message's number, if known.
+    /// split in any window that does, selecting its tab and raising its
+    /// window, so the message is at the top. Nothing when no chat's split
+    /// shows it (any more). A link in the split's own lines (`own_link`)
+    /// doesn't lead out of a chat. `seq` is the message's number, if known.
     pub(super) fn go_to_message(
         &mut self,
         from: SplitId,
@@ -49,7 +49,7 @@ impl ChatWindow {
         let Some(window) = self.show_split(split, cx) else {
             return;
         };
-        self.select_window(window.0);
+        self.raise_window(window, cx);
         self.scroll_to_message(split, message_id, seq);
         cx.notify();
     }

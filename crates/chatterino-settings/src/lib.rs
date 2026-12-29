@@ -113,6 +113,12 @@ pub fn set_clamped_overlay_scale(settings: &mut Settings, value: f32) {
     settings.set(&keys::OVERLAY_SCALE_FACTOR, value.clamp(0.2, 10.0));
 }
 
+/// Zooming in an overlay window, as [`zoom_ui`] in the others: Cancel in
+/// the settings dialog keeps it.
+pub fn zoom_overlay(settings: &mut Settings, scale: f32) {
+    settings.change_for_good(|settings| set_clamped_overlay_scale(settings, scale));
+}
+
 /// `Settings::shouldSendHelixChat`.
 pub fn should_send_helix_chat(settings: &Settings) -> bool {
     settings.get(&keys::CHAT_SEND_PROTOCOL) == enums::ChatSendProtocol::Helix

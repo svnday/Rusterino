@@ -1601,6 +1601,65 @@ mod tests {
     }
 
     #[test]
+    fn mentions_on_disk_follow_timeouts_and_clears_too() {
+        let mut state = state();
+        let other = "kick:other";
+        state.open(other);
+        state.mentions.set_limit(100);
+        state.mentions.use_cold_storage(None, 2);
+        for i in 0..4 {
+            for key in [KEY, other] {
+                let name = if i % 2 == 0 { "Bob" } else { "Alice" };
+                let text = format!("{key} {i} for me");
+                state.add_site_message(key, &at(i, message(&i.to_string(), name, &text)));
+            }
+        }
+        // What `/mentions` greys out, and a filtered split of it.
+        let mut filtered = FilteredChannel::default();
+        let mut disabled = |state: &ChatState| {
+            let rules = Rules {
+                includes: &|_| true,
+                generation: 0,
+                thread: &|_| None,
+            };
+            filtered.sync(&state.mentions, &rules);
+            let shown = |c: &Channel| -> Vec<String> {
+                let mut out = Vec::new();
+                c.for_each_message(&mut |m| {
+                    let text = m.text.trim_end_matches(" for me").to_owned();
+                    out.extend(m.disabled.then_some(text));
+                });
+                out
+            };
+            let mentions = shown(&state.mentions);
+            assert_eq!(shown(&filtered.channel), mentions, "a split with filters");
+            mentions
+        };
+        assert_eq!(state.mentions.cold().len(), 6);
+        assert!(disabled(&state).is_empty());
+        // Bob of the other chat has nothing to do with it.
+        state.add_site_timeout(KEY, SiteUser::default(), user("Bob"), Some(60));
+        let bob = [format!("{KEY} 0"), format!("{KEY} 2")];
+        assert_eq!(disabled(&state), bob);
+        // This chat has only its last message left, and the line about it.
+        state.channel_mut(other).unwrap().set_limit(2);
+        state.clear_site_chat(other);
+        let mut expected = bob.to_vec();
+        expected.push(format!("{other} 3"));
+        assert_eq!(disabled(&state), expected);
+        state.clear_site_chat(KEY);
+        let mut expected: Vec<String> = (0..4).map(|i| format!("{KEY} {i}")).collect();
+        expected.push(format!("{other} 3"));
+        assert_eq!(disabled(&state), expected);
+        // What comes in later stays as it is, also once it is on disk.
+        for i in 4..8 {
+            let text = format!("{KEY} {i} for me");
+            state.add_site_message(KEY, &at(i, message(&i.to_string(), "Bob", &text)));
+        }
+        assert_eq!(disabled(&state), expected);
+    }
+
+    #[test]
     fn a_filtered_split_hears_of_a_removed_user_too() {
         let mut state = state();
         state.channel_mut(KEY).unwrap().set_limit(2);
