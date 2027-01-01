@@ -428,6 +428,9 @@ pub struct ChatterinoApp {
     /// The splits' overlay windows.
     overlays: overlay::Overlays,
     window_icon: std::sync::Arc<egui::IconData>,
+    /// The main window, whose taskbar button flashes.
+    #[cfg(windows)]
+    main_window: Option<isize>,
 }
 
 impl ChatterinoApp {
@@ -554,6 +557,8 @@ impl ChatterinoApp {
             overlays: Default::default(),
             window_order: vec![selected_window],
             window_icon: crate::window_icon(),
+            #[cfg(windows)]
+            main_window: native_window(cc),
             applied_hotkeys_generation: None,
             session,
         };
@@ -1624,10 +1629,16 @@ impl ChatterinoApp {
         }
     }
 
-    /// `WindowManager::sendAlert`.
+    /// `WindowManager::sendAlert`: flashes the window's taskbar button
+    /// (until it has the focus with "Long alerts").
     fn send_alert(&self) {
-        // "Long alerts": flash until the window has the focus.
-        let kind = if self.session.settings.get(&keys::LONG_ALERTS) {
+        let long = self.session.settings.get(&keys::LONG_ALERTS);
+        #[cfg(windows)]
+        if let Some(window) = self.main_window {
+            chatterino_browser::flash_window(window, long);
+            return;
+        }
+        let kind = if long {
             egui::UserAttentionType::Critical
         } else {
             egui::UserAttentionType::Informational
@@ -3491,6 +3502,16 @@ impl ChatterinoApp {
             self.zoom_ui(scale + change);
         }
         self.end_split_drag();
+    }
+}
+
+/// The `HWND` of eframe's window.
+#[cfg(windows)]
+fn native_window(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+        _ => None,
     }
 }
 

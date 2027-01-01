@@ -1070,6 +1070,7 @@ dependencies = [
  "fastrand",
  "fontdb 0.24.0",
  "image",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "serde",
