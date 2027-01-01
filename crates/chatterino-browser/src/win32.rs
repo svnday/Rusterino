@@ -23,6 +23,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::attach::Rect;
 
+mod flash;
+
+pub use flash::flash_window;
+
 fn hwnd(handle: isize) -> HWND {
     handle as HWND
 }
@@ -302,31 +306,6 @@ pub fn set_frosted_backdrop(window: isize, extend: bool, backdrop: i32) -> (i32,
             size_of::<i32>() as u32,
         );
         (frame, kind)
-    }
-}
-
-/// `QApplication::alert(window, long ? 0 : 2500)`: flashes the window and
-/// its taskbar button, until the window gets the focus when `until_focused`
-/// ("Long alerts"), else about 2.5 seconds. Does nothing for a window
-/// that already has the focus.
-pub fn flash_window(window: isize, until_focused: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx,
-    };
-    let info = FLASHWINFO {
-        cbSize: size_of::<FLASHWINFO>() as u32,
-        hwnd: hwnd(window),
-        dwFlags: if until_focused {
-            FLASHW_ALL | FLASHW_TIMERNOFG
-        } else {
-            FLASHW_ALL
-        },
-        uCount: if until_focused { 0 } else { 5 },
-        dwTimeout: 0,
-    };
-    // SAFETY: `info` is a valid, fully set struct that outlives the call.
-    unsafe {
-        FlashWindowEx(&info);
     }
 }
 

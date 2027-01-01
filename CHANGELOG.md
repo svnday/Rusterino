@@ -10,6 +10,17 @@ in the next stable release.
 
 ## Unreleased
 
+- **Pings stay out of your way** (both renderers): while Rusterino is minimized,
+  a ping flashes the taskbar button and the window stays closed. When the
+  taskbar or another program answers the flash by opening the window, Rusterino
+  now stays minimized, and the keyboard stays with the game or program you are
+  in. A click on the taskbar button, Alt+Tab and the Windows key open it as
+  always. Only a hotkey tool that opens windows for you has to wait a few
+  seconds after a ping. As in Chatterino, just the taskbar button flashes now,
+  not the window's title bar too. In the legacy renderer it stops flashing after
+  about 5 seconds and stays lit, unless you set it to go on until Rusterino is
+  focused.
+
 ## 0.4.2
 
 Mostly bug fixes, about 100 of them. The ones that matter most come first.
